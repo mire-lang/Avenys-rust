@@ -47,9 +47,11 @@
 //
 //  Mire uses a bump-pointer arena allocator for all heap strings. Every
 //  string returned by the runtime is managed unless noted otherwise.
-//  Managed strings have a hidden header with length/capacity metadata.
-//  Individual rt_managed_free() calls are no-ops; the entire arena is
-//  released at program exit via rt_managed_cleanup_all().
+//  Managed strings have a hidden header with length/capacity metadata
+//  and a reference count. The arena is allocated at full size upfront
+//  (1 GB via mmap) to avoid pointer invalidation on growth.
+//  rt_managed_free() decrements refcount and returns string to free-list;
+//  the entire arena is released at program exit via rt_managed_cleanup_all().
 // ═══════════════════════════════════════════════════════════════════════
 
 #define MIRE_STR_MANAGED     1  // allocated via managed allocator
@@ -60,6 +62,7 @@ typedef struct {
     size_t cap;       // allocated capacity (bytes)
     uint32_t flags;   // MIRE_STR_* flags
     uint32_t utf8_cp; // cached codepoint count (valid when MIRE_STR_UTF8_KNOWN set)
+    int32_t refs;     // reference count (0 = unmanaged, >=1 = managed)
     char data[];      // flexible array member — UTF-8 bytes + NUL
 } MireManagedString;
 
@@ -69,14 +72,14 @@ char *rt_managed_from_cstr(const char *src);
 char *rt_managed_ensure_managed(char *ptr);
 char *rt_managed_printf_i64(const char *fmt, long long value);
 char *rt_managed_printf_f64(const char *fmt, double value);
-void  rt_managed_free(char *value);    // no-op (arena lifetime)
-void  rt_managed_cleanup_all(void);    // releases the entire arena
+void  rt_managed_free(char *value);           // decrements refcount, frees when 0
+void  rt_managed_cleanup_all(void);           // releases the entire arena
 int   rt_managed_is_managed(const char *value);
 size_t rt_managed_len(const char *value);
 int   rt_managed_contains(const char *data_ptr);
-void  rt_managed_register(char *data_ptr);   // no-op (ABI compat)
-void  rt_managed_unregister(char *data_ptr); // no-op (ABI compat)
-void  rt_managed_retain(char *data_ptr);     // no-op (ABI compat)
+void  rt_managed_register(char *data_ptr);    // no-op (ABI compat)
+void  rt_managed_unregister(char *data_ptr);  // no-op (ABI compat)
+void  rt_managed_retain(char *data_ptr);      // increments refcount
 
 char *rt_strdup_raw(const char *src);
 char *rt_strdup_raw_n(const char *src, size_t len);
