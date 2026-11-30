@@ -1,6 +1,6 @@
 [project]
 name = "avenys"
-version = "4.4.45"
+version = "4.4.48"
 entry = "tests/mod.mr"
 
 [build]
@@ -17,7 +17,7 @@ cache = "tests/log/bin/.cache"
 
 [dependencies]
 kioto = { path = "../kioto", version = "3.1.0" }
-mire = { path = "../mire", version = "2.1.0-beta" }
+mire = { path = "../mire", version = "2.1.3-beta" }
 sqlite = { path = "../sqlite", version = "0.1.0" }
 
 [c]

@@ -117,8 +117,21 @@ impl MirLower {
     }
 
     /// Record that a local's value escaped and must not be released here.
+    ///
+    /// The name is recorded in *every* open frame, not only the innermost one.
+    /// A local is released by the frame that owns it, and a return from an
+    /// inner scope — the body of a loop, the branch of an `if` — returns a
+    /// local that lives in an enclosing scope. Marking only the innermost frame
+    /// left the owning frame unaware, so the local was released on the return
+    /// path and the caller received a pointer to freed memory.
     pub(crate) fn mark_local_escaped(&mut self, name: &str) {
-        self.frame_mut().escaped_locals.insert(name.to_string());
+        if self.scope_stack.is_empty() {
+            self.scope_stack
+                .push(crate::compiler::mir::lower::ScopeFrame::default());
+        }
+        for frame in self.scope_stack.iter_mut() {
+            frame.escaped_locals.insert(name.to_string());
+        }
     }
 
     /// Stop the innermost scope's exit walk: the rest of the body is not on
@@ -265,11 +278,12 @@ impl MirLower {
 
         match expr {
             E::Identifier(id) => {
+                // Every open frame is searched: the local a return hands back
+                // is usually declared outside the scope the return sits in.
                 let tracked = self
                     .scope_stack
-                    .last()
-                    .map(|frame| frame.owned_locals.iter().any(|(n, _, _)| *n == id.name))
-                    .unwrap_or(false);
+                    .iter()
+                    .any(|frame| frame.owned_locals.iter().any(|(n, _, _)| *n == id.name));
                 if tracked {
                     self.mark_local_escaped(&id.name);
                 }
@@ -280,15 +294,15 @@ impl MirLower {
                 // unaffected.
                 let names: Vec<String> = self
                     .scope_stack
-                    .last()
-                    .map(|frame| {
+                    .iter()
+                    .flat_map(|frame| {
                         frame
                             .owned_locals
                             .iter()
                             .map(|(n, _, _)| n.clone())
-                            .collect()
+                            .collect::<Vec<String>>()
                     })
-                    .unwrap_or_default();
+                    .collect();
                 for name in names {
                     self.mark_local_escaped(&name);
                 }
@@ -310,15 +324,15 @@ impl MirLower {
                 // Indexed reads can yield an interior pointer.
                 let names: Vec<String> = self
                     .scope_stack
-                    .last()
-                    .map(|frame| {
+                    .iter()
+                    .flat_map(|frame| {
                         frame
                             .owned_locals
                             .iter()
                             .map(|(n, _, _)| n.clone())
-                            .collect()
+                            .collect::<Vec<String>>()
                     })
-                    .unwrap_or_default();
+                    .collect();
                 for name in names {
                     self.mark_local_escaped(&name);
                 }

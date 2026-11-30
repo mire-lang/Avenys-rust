@@ -59,6 +59,10 @@ typedef struct pal_ops {
     // Standard input. `stdin_available` returns 1, 0, or -1 if unsupported.
     int64_t (*stdin_read)(void *buf, int64_t capacity);
     int64_t (*stdin_available)(void);
+    // Wait up to `timeout_ms` for input to become ready. Returns 1 when input
+    // is ready, 0 on timeout, or -1 if unsupported. A negative timeout waits
+    // forever.
+    int64_t (*stdin_wait)(int64_t timeout_ms);
     int64_t (*stdin_is_tty)(void);
     // Read one line from the controlling terminal, NUL-terminate, return bytes
     // excluding the terminator, or a negative result when unavailable.
@@ -103,6 +107,9 @@ typedef struct pal_ops {
     int64_t (*channel_create)(void);
     int64_t (*channel_send)(int64_t internal, const void *buf, int64_t length);
     bool (*channel_recv)(int64_t internal, pal_bytes_t *out);
+    // Wait for data on a channel: 1 when data is ready, 0 on timeout, -1 on
+    // error. A negative timeout waits indefinitely.
+    int64_t (*channel_wait)(int64_t internal, int64_t timeout_ms);
     void (*channel_close)(int64_t internal);
 
     // Crypto

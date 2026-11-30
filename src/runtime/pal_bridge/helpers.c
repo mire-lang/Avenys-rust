@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
+#include <pthread.h>
 #include "runtime.h"
 #include "pal.h"
 #include "pal_crypto.h"
@@ -610,6 +611,243 @@ char *rt_proc_capture_argv2(const char *cmd, void *args_vec, const char *cwd, in
     return rt_proc_capture_with_options(cmd, args_vec, cwd, merge_err != 0);
 }
 
+// ── Asynchronous argv-based process ─────────────────────────────────────────
+// A language server cannot stop answering requests while a compiler runs, so
+// the blocking capture above is not enough: the child has to keep running
+// while the program serves other work. A job owns the child and a reader
+// thread; the program starts a job, goes on with its own work, and collects
+// the output once the job reports that it finished.
+//
+// The command and its arguments are still handed over separately, so nothing
+// in an argument can be reinterpreted as shell syntax.
+
+typedef struct rt_proc_job {
+    int64_t id;
+    char **argv;
+    int64_t argc;
+    char *cwd;
+    pal_spawn_flags flags;
+    char *buf;
+    size_t len;
+    size_t cap;
+    int64_t status;
+    volatile int done;
+    volatile int cancelled;
+    volatile int failed;
+    pthread_t thread;
+    struct rt_proc_job *next;
+} rt_proc_job_t;
+
+static pthread_mutex_t g_proc_jobs_lock = PTHREAD_MUTEX_INITIALIZER;
+static rt_proc_job_t *g_proc_jobs = NULL;
+static int64_t g_proc_job_counter = 0;
+
+static void rt_proc_job_append(char *data, size_t length, rt_proc_job_t *job) {
+    if (!data || length == 0) return;
+    if (job->len + length + 1 > job->cap) {
+        size_t required = job->len + length + 1;
+        size_t capacity = job->cap ? job->cap : 4096;
+        while (capacity < required) {
+            if (capacity > SIZE_MAX / 2) { capacity = required; break; }
+            capacity *= 2;
+        }
+        char *grown = (char *)pal_realloc(job->buf, (int64_t)capacity);
+        if (!grown) return;
+        job->buf = grown;
+        job->cap = capacity;
+    }
+    memcpy(job->buf + job->len, data, length);
+    job->len += length;
+}
+
+static rt_proc_job_t *rt_proc_job_find(int64_t id) {
+    rt_proc_job_t *job = g_proc_jobs;
+    while (job) {
+        if (job->id == id) return job;
+        job = job->next;
+    }
+    return NULL;
+}
+
+// Take the job out of the registry. The caller must hold the lock.
+static bool rt_proc_job_unlink(rt_proc_job_t *job) {
+    rt_proc_job_t **link = &g_proc_jobs;
+    while (*link) {
+        if (*link == job) { *link = job->next; return true; }
+        link = &(*link)->next;
+    }
+    return false;
+}
+
+static void rt_proc_job_free(rt_proc_job_t *job) {
+    if (!job) return;
+    if (job->buf) pal_free(job->buf);
+    if (job->cwd) pal_free(job->cwd);
+    if (job->argv) rt_free_argv(job->argv, job->argc);
+    pal_free(job);
+}
+
+// The reader thread owns the child process and its pipe: a PAL resource
+// belongs to the thread that opened it, and the thread that waits for the
+// child is the one that has to use both.
+static void *rt_proc_job_reader(void *argument) {
+    rt_proc_job_t *job = (rt_proc_job_t *)argument;
+
+    pal_process_t process = pal_proc_create_in_directory(
+        (const char **)job->argv, job->cwd, job->flags,
+        PAL_CHANNEL_NULL, PAL_CHANNEL_NULL, PAL_CHANNEL_NULL);
+    if (process.index == PAL_PROCESS_NULL.index &&
+        process.generation == PAL_PROCESS_NULL.generation) {
+        job->status = 127;
+        job->failed = 1;
+        goto finished;
+    }
+
+    pal_channel_t output = pal_proc_stdout(process);
+    if (output.index == PAL_CHANNEL_NULL.index &&
+        output.generation == PAL_CHANNEL_NULL.generation) {
+        job->status = 127;
+        job->failed = 1;
+        pal_proc_close(process);
+        goto finished;
+    }
+
+    // Drain the pipe first: the child cannot exit while its output is still
+    // queued, so the read has to run to the end before the wait. The wait on
+    // the pipe is bounded, because a cancellation has to be noticed even while
+    // the child is quiet.
+    for (;;) {
+        if (job->cancelled) {
+            pal_proc_kill(process);
+            break;
+        }
+        int64_t ready = pal_channel_wait(output, 100);
+        if (ready < 0) break;
+        if (ready == 0) continue;
+        pal_bytes_t chunk = pal_channel_recv(output);
+        if (!chunk.data || chunk.len <= 0) {
+            pal_free(chunk.data);
+            break;
+        }
+        rt_proc_job_append(chunk.data, (size_t)chunk.len, job);
+        pal_free(chunk.data);
+    }
+    job->status = pal_proc_wait(process);
+    pal_channel_close(output);
+    pal_proc_close(process);
+
+finished:
+    pthread_mutex_lock(&g_proc_jobs_lock);
+    job->done = 1;
+    pthread_mutex_unlock(&g_proc_jobs_lock);
+    return NULL;
+}
+
+// Start `cmd` with `args` — an explicit argument vector — and return a job
+// handle. The child runs in the background; use `rt_proc_poll` to ask whether
+// it finished and `rt_proc_take` to collect its output. Returns 0 when the
+// process could not be started.
+int64_t rt_proc_start_argv2(const char *cmd, void *args_vec, const char *cwd, int64_t merge_err) {
+    if (!cmd || !args_vec) return 0;
+    int64_t argc = 0;
+    char **argv = rt_build_argv(cmd, args_vec, &argc);
+    if (!argv) return 0;
+
+    rt_proc_job_t *job = (rt_proc_job_t *)pal_alloc((int64_t)sizeof(rt_proc_job_t));
+    if (!job) {
+        rt_free_argv(argv, argc);
+        return 0;
+    }
+    memset(job, 0, sizeof(*job));
+    job->argv = argv;
+    job->argc = argc;
+    job->status = -1;
+    job->flags = PAL_SPAWN_CAPTURE_STDOUT;
+    if (merge_err) job->flags |= PAL_SPAWN_MERGE_STDERR;
+    if (cwd && cwd[0] != '\0') {
+        size_t length = strlen(cwd);
+        job->cwd = (char *)pal_alloc((int64_t)(length + 1));
+        if (!job->cwd) {
+            rt_free_argv(argv, argc);
+            pal_free(job);
+            return 0;
+        }
+        memcpy(job->cwd, cwd, length + 1);
+    }
+
+    pthread_mutex_lock(&g_proc_jobs_lock);
+    job->id = ++g_proc_job_counter;
+    job->next = g_proc_jobs;
+    g_proc_jobs = job;
+    pthread_mutex_unlock(&g_proc_jobs_lock);
+
+    if (pthread_create(&job->thread, NULL, rt_proc_job_reader, job) != 0) {
+        // Without a reader thread nobody drains the pipe, so the child would
+        // block on its first write. Report the failure instead of hanging.
+        pthread_mutex_lock(&g_proc_jobs_lock);
+        rt_proc_job_unlink(job);
+        pthread_mutex_unlock(&g_proc_jobs_lock);
+        rt_proc_job_free(job);
+        return 0;
+    }
+
+    return job->id;
+}
+
+// 1 when the job has finished and its output is ready, 0 while it is still
+// running, -1 when the handle is unknown.
+int64_t rt_proc_poll(int64_t id) {
+    pthread_mutex_lock(&g_proc_jobs_lock);
+    rt_proc_job_t *job = rt_proc_job_find(id);
+    int64_t result = job ? (job->done ? 1 : 0) : -1;
+    pthread_mutex_unlock(&g_proc_jobs_lock);
+    return result;
+}
+
+// Collect the output of a finished job and release it. The exit status of the
+// child is left for `rt_proc_last_exit`. Returns an empty string when the job
+// is unknown or still running.
+char *rt_proc_take(int64_t id) {
+    bool release = false;
+    rt_proc_job_t *job = NULL;
+    pthread_mutex_lock(&g_proc_jobs_lock);
+    job = rt_proc_job_find(id);
+    if (job && job->done) release = rt_proc_job_unlink(job);
+    pthread_mutex_unlock(&g_proc_jobs_lock);
+    if (!job || !release) return rt_managed_from_cstr("");
+    // The reader owns the process and the pipe; joining it makes sure both
+    // are closed before the job itself goes away.
+    pthread_join(job->thread, NULL);
+    g_last_proc_exit = job->status;
+    char *managed = job->buf ? rt_managed_from_slice(job->buf, job->len)
+                             : rt_managed_from_cstr("");
+    rt_proc_job_free(job);
+    return managed;
+}
+// Stop a running job and release it. The child is terminated, so a build that
+// is no longer needed does not keep the machine busy.
+void rt_proc_cancel(int64_t id) {
+    bool release = false;
+    rt_proc_job_t *job = NULL;
+    pthread_mutex_lock(&g_proc_jobs_lock);
+    job = rt_proc_job_find(id);
+    if (job) {
+        job->cancelled = 1;
+        if (job->done) release = rt_proc_job_unlink(job);
+    }
+    pthread_mutex_unlock(&g_proc_jobs_lock);
+    if (!job) return;
+    // The reader notices the request, stops the child and finishes; the join
+    // waits for that to happen.
+    pthread_join(job->thread, NULL);
+    if (!release) {
+        pthread_mutex_lock(&g_proc_jobs_lock);
+        release = rt_proc_job_unlink(job);
+        pthread_mutex_unlock(&g_proc_jobs_lock);
+    }
+    if (release) rt_proc_job_free(job);
+}
+
 // Read one line from the controlling terminal. No shell, no subprocess.
 // Non-interactive contexts (no /dev/tty) default to "y" so a Y/n prompt can
 // proceed — the same default the shell-based `read ... || echo y` produced.
@@ -942,6 +1180,21 @@ void rt_sbx_set_tool_home(const char *path) {
 
 const char *rt_sbx_get_tool_home(void) {
     return pal_sbx_get_tool_home();
+}
+
+// ── Environment bridge ───────────────────────────────────────────
+// The PAL symbol is `pal_env_get`, and other packages declare that same name
+// with a different Mire type (Kioto declares it as `&str`). Mire keeps one
+// type per symbol name, so two declarations of `pal_env_get` in one program
+// silently disagree about what the call returns. The bridge therefore has a
+// name of its own: `rt_env_get`. The value is [BORROWED] — it belongs to the
+// process environment — and the caller copies it when it needs to keep it.
+const char *rt_env_get(const char *name) {
+    return pal_env_get(name);
+}
+
+const char *rt_env_cwd(void) {
+    return pal_env_cwd();
 }
 
 // ── Shell bridge ───────────────────────────────────────────────

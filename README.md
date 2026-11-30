@@ -1,4 +1,4 @@
-# Avenys v4.4.45
+# Avenys v4.4.48
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -18,6 +18,16 @@ a standard library covering strings, collections, math, filesystem, processes, a
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/install.sh | bash -s -- --mireup
 ```
+
+The repository also provides a local `install/mire-up` wrapper for the same
+Linux quick-install mode. Bash and Zsh completion helpers for `mire` and
+`mire-up` are in `completions/` and `install/completions/`; source the helper
+for your shell to enable them. The Bash helpers read the shell's completion
+variables directly and do not require the `bash-completion` package. To make
+the wrapper available as `mire-up`, put it on `PATH` (for example, symlink it
+into `~/.local/bin/`). For Zsh, install
+the helper files as `_mire` and `_mire-up` in a directory on `fpath`, then run
+`autoload -Uz compinit && compinit`.
 
 ### 2) Interactive installation (choose what to install)
 
@@ -211,13 +221,29 @@ use dasu(kioto::status())
 
 The official registry is at `mire-lang/libs`. Multi-version support:
 - `kioto@2.5.0`, `kioto@3.1.0` (default: 3.1.0)
-- `mire@1.2.4`, `mire@2.1.0-beta` (default: 2.1.0-beta)
+- `mire@1.2.4`, `mire@2.1.3-beta` (default: 2.1.3-beta)
 - `owl@1.6.13` (default: 1.6.13)
 - `sdl@1.0.1`, `sdl@1.3.2`, `sqlite@0.1.0`, `wasm@0.3.0`, `ilogical@0.1.0`
 
 ## Version History
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
+
+### v4.4.48 - 2026-11-30
+**Extern declarations agree, environment bridge**
+- **Conflicting `extern fn` declarations are reported.** The function table keeps one signature per symbol name, so two packages that declared the same C symbol with different Mire types silently overwrote each other and the second package was type-checked against a prototype it never wrote. The conflict now fails with `E0005` at the second declaration, naming the first one; identical redeclarations stay legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process environment under names of their own, so the stdlib no longer declares `pal_env_get` with a type that collides with the one Kioto declares for the same C symbol.
+
+### v4.4.47 - 2026-11-30
+**Ownership, diagnostics and the process PAL**
+- **A value returned from an inner scope stays alive.** The escape bookkeeping only marked the innermost scope, so a local declared outside a loop or a branch and returned from inside it was released on the return path. The caller received a pointer to freed memory: a string came back with a hole in the middle and the compiler that received it as an argument panicked on a non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and column were written back to the error but not to the diagnostic, so every replayed error reported "no source location available" and the SARIF region came out empty.
+- **Background processes.** `rt_proc_start_argv2`, `rt_proc_poll`, `rt_proc_take` and `rt_proc_cancel` run a child without blocking the caller; the reader thread owns the child, so the process slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout, which is what lets a language server read a request without spinning.
+
+### v4.4.46 - 2026-11-29
+**Runtime bootstrap**
+- **Math leaves lower to LLVM arithmetic.** The simple math leaves (`rt_math_leaf_add`, `rt_math_leaf_sub`, `rt_math_leaf_mul`) now emit the LLVM arithmetic instruction directly at the call site instead of forwarding through the runtime leaf wrapper. Hot math loops stop paying a runtime call per operation; outputs are unchanged.
 
 ### v4.4.45 - 2026-11-25
 **Linking, bundling and diagnostics**
