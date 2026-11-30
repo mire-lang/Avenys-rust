@@ -94,7 +94,7 @@ jobs:
           path: owl-src
           ref: main
 
-      - name: Checkout mire stdlib (mire@2.1.3-beta)
+      - name: Checkout mire stdlib (mire@2.1.4-beta)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
