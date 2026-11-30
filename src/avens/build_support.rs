@@ -528,6 +528,37 @@ pub(super) fn find_tcc() -> Option<String> {
     None
 }
 
+/// Localiza clang, el enlazador que entiende `-nostartfiles` y `-nostdlib`.
+///
+/// Un build freestanding lo necesita; el resto de los builds usa tcc.
+///
+/// Orden de preferencia:
+///   1. variable de entorno $CLANG_PATH (si apunta a un ejecutable existente)
+///   2. `clang` en PATH
+///   3. rutas habituales de instalación
+pub(super) fn find_clang() -> Option<String> {
+    if let Ok(env) = std::env::var("CLANG_PATH")
+        && !env.is_empty()
+        && std::path::Path::new(&env).exists()
+    {
+        return Some(env);
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in path_env.split(':') {
+            let p = std::path::Path::new(dir).join("clang");
+            if p.exists() {
+                return Some("clang".to_string());
+            }
+        }
+    }
+    for p in ["/usr/bin/clang", "/usr/local/bin/clang", "/opt/bin/clang"] {
+        if std::path::Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
 /// Cachea el resultado del sondeo de TLS por ruta de compilador.
 static TCC_TLS_CAPABLE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, bool>>,
@@ -1113,7 +1144,7 @@ fn resolve_macro_file(root: &std::path::Path, rel_path: &str) -> Option<std::pat
 //   PAL     = host interaction (pal_file_open, pal_proc_create, pal_channel_send, ...)
 // A program can use PAL without the runtime, or the runtime without PAL.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct UsedSymbols {
@@ -1121,27 +1152,120 @@ pub struct UsedSymbols {
     pub pal: HashSet<String>,
 }
 
+/// Symbols the compiler itself emits that come from the C runtime.
+///
+/// A freestanding build links no runtime and no C library, so a program that
+/// reaches one of these has to bring its own implementation. They are
+/// collected with the `rt_*` helpers so the tier contract covers them too.
+fn is_runtime_libc_symbol(sym: &str) -> bool {
+    matches!(
+        sym,
+        "printf" | "fflush" | "dasu" | "malloc" | "free" | "realloc" | "exit" | "abort"
+    )
+}
+
+/// Put a symbol in the runtime or the PAL set, according to where it comes
+/// from. A symbol that belongs to neither is not a dependency the tier
+/// contract has an opinion about.
+fn classify_symbol(sym: &str, used: &mut UsedSymbols) {
+    if sym.starts_with("pal_") {
+        used.pal.insert(sym.to_string());
+    } else if sym.starts_with("rt_") || sym == "ireru" || is_runtime_libc_symbol(sym) {
+        used.runtime.insert(sym.to_string());
+    }
+}
+
+/// The symbol a call instruction calls, if the line holds one.
+///
+/// Both forms are recognised: `... call ... @sym(` and a call that opens the
+/// line (`call i32 @fflush(ptr null)`).
+fn called_symbol(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let rest = if let Some(pos) = trimmed.find(" call ") {
+        &trimmed[pos + 6..]
+    } else if let Some(rest) = trimmed.strip_prefix("call ") {
+        rest
+    } else {
+        return None;
+    };
+    let at_pos = rest.find('@')?;
+    let after_at = &rest[at_pos + 1..];
+    let paren_pos = after_at.find('(')?;
+    Some(&after_at[..paren_pos])
+}
+
+/// The name of a function the IR defines, from its `define` line.
+fn defined_function_name(define_line: &str) -> Option<String> {
+    let at_pos = define_line.find('@')?;
+    let rest = &define_line[at_pos + 1..];
+    let paren_pos = rest.find('(')?;
+    Some(rest[..paren_pos].to_string())
+}
+
 /// Scan the IR for `call @sym_name(...)` patterns and collect all used symbols.
 /// Returns a set of (runtime, pal) symbol names that are actually invoked.
 pub(crate) fn collect_used_symbols(ir: &str) -> UsedSymbols {
     let mut used = UsedSymbols::default();
     for line in ir.lines() {
-        let trimmed = line.trim();
-        // Match call instructions: `... call ... @sym_name(`
-        // This handles both tail-call form (`call ... @sym(`) and
-        // assignment form (`%r = call ptr @sym(...)`).
-        if let Some(call_pos) = trimmed.find(" call ") {
-            let rest = &trimmed[call_pos + 6..]; // skip " call "
-            if let Some(at_pos) = rest.find('@') {
-                let after_at = &rest[at_pos + 1..];
-                if let Some(paren_pos) = after_at.find('(') {
-                    let sym = &after_at[..paren_pos];
-                    if sym.starts_with("pal_") {
-                        used.pal.insert(sym.to_string());
-                    } else if sym.starts_with("rt_") || sym == "ireru" {
-                        used.runtime.insert(sym.to_string());
-                    }
-                }
+        if let Some(sym) = called_symbol(line) {
+            classify_symbol(sym, &mut used);
+        }
+    }
+    used
+}
+
+/// Collect the symbols reachable from the given roots, following the calls in
+/// the IR.
+///
+/// The compiler injects the standard macros into every project that declares
+/// them, and their bodies call the runtime: `panic` calls `rt_panic_loc`,
+/// `dbg` calls `printf`. A program that never calls them does not need the
+/// runtime, so the freestanding contract asks what is reachable from the
+/// program rather than what the module happens to contain.
+pub(crate) fn reachable_symbols(ir: &str, roots: &[String]) -> UsedSymbols {
+    // Split the module into functions and record what each one calls.
+    let mut calls: HashMap<String, Vec<String>> = HashMap::new();
+    let mut current: Option<(String, Vec<String>)> = None;
+    for line in ir.lines() {
+        if let Some(rest) = line.strip_prefix("define ") {
+            if let Some(name) = defined_function_name(rest) {
+                current = Some((name, Vec::new()));
+            }
+            continue;
+        }
+        let Some((_, called)) = current.as_mut() else {
+            continue;
+        };
+        if line == "}" {
+            let (name, called) = current.take().expect("the function is open");
+            calls.insert(name, called);
+            continue;
+        }
+        if let Some(symbol) = called_symbol(line) {
+            called.push(symbol.to_string());
+        }
+    }
+    if let Some((name, called)) = current.take() {
+        calls.insert(name, called);
+    }
+
+    let mut used = UsedSymbols::default();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = roots.to_vec();
+    while let Some(name) = queue.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let Some(called) = calls.get(&name) else {
+            // Not a function of this module: a symbol from elsewhere.
+            classify_symbol(&name, &mut used);
+            continue;
+        };
+        for symbol in called {
+            if calls.contains_key(symbol) {
+                queue.push(symbol.clone());
+            } else {
+                classify_symbol(symbol, &mut used);
             }
         }
     }

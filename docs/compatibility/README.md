@@ -27,7 +27,7 @@ generated code and no schema compiler. The schema is validated separately in CI.
 | Tier | Behaviour |
 |---|---|
 | `minimal` (default) | Links only the runtime and PAL units the program references. The compiler scans the generated IR, keeps the files it needs, and adds PAL sources only when a PAL symbol is called. |
-| `none` | Links no runtime or PAL sources. The program provides its own start-up and runtime symbols. Requires `nostartfiles`/`nostdlib` in most configurations. |
+| `none` | Links no runtime or PAL sources. The program provides its own runtime symbols, its own C library functions and its own PAL functions; the compiler names the ones that are missing before the link. Requires `nostartfiles`/`nostdlib` in most configurations, and a user-provided `_start` as the entry point. |
 
 There is no `full` tier. It compiled every runtime and PAL source regardless of
 use; measured against `minimal` on the allocation benchmark and the panic

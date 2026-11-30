@@ -173,7 +173,7 @@ pub fn mir_to_llvm_with_filename(
     (out.join("\n"), program.extern_libs.clone())
 }
 
-fn sanitize_fn_name(name: &str) -> String {
+pub(crate) fn sanitize_fn_name(name: &str) -> String {
     let name = canonical_fn_name(name);
     name.split_once('[')
         .map(|(base, rest)| {

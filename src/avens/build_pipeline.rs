@@ -2,7 +2,8 @@ use super::build_support::{
     apply_cfg_filter, collect_c_sources, collect_used_symbols, dedup_llvm_declarations,
     generate_enum_constructors, generate_runtime_declarations, generate_struct_constructors,
     inject_macros, inject_test_harness, minimal_runtime_c_files, neutralise_ignored_tests,
-    precompile_c_object, progress_phase, runtime_base, runtime_c_file_needs_pal, set_c_defs,
+    precompile_c_object, progress_phase, reachable_symbols, runtime_base,
+    runtime_c_file_needs_pal, set_c_defs,
 };
 use super::*;
 use crate::compiler::check_warnings_with_origins;
@@ -12,8 +13,163 @@ use crate::compiler::mir::{
 use crate::error::diagnostic::Diagnostic;
 use crate::loader::load_program_with_cache;
 use crate::parser::ast::Statement;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+
+/// Resolve the `[c]` sources a project declares against the project root.
+///
+/// Returns the sources that exist and the ones that do not. The split lets
+/// the caller decide what a missing source means: the build reports it as an
+/// error, while the freestanding PAL check only looks at what is there.
+fn resolve_user_c_sources(source_path: &Path, sources: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let root = crate::avens::manifest::find_project_root(source_path)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for proj_src in sources {
+        let candidate = if std::path::Path::new(proj_src).is_absolute() {
+            std::path::PathBuf::from(proj_src)
+        } else {
+            root.join(proj_src)
+        };
+        if candidate.exists() {
+            found.push(candidate);
+        } else {
+            missing.push(candidate);
+        }
+    }
+    (found, missing)
+}
+
+/// Does this C source define `symbol`?
+///
+/// The freestanding tier links neither the runtime nor the PAL, so a program
+/// that calls a PAL function has to bring its own implementation. The test
+/// looks for a definition: the symbol at an identifier boundary, followed by
+/// `(`, and not introduced by `extern` on the same line.
+fn c_source_defines_symbol(source: &str, symbol: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(offset) = source[search_from..].find(symbol) {
+        let at = search_from + offset;
+        search_from = at + symbol.len();
+        let before = source[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            // Part of a longer identifier (`pal_cpu_count_extra`).
+            continue;
+        }
+        if !source[at + symbol.len()..].starts_with('(') {
+            // Not a function: a field or a variable of the same name.
+            continue;
+        }
+        let line_start = source[..at].rfind('\n').map(|index| index + 1).unwrap_or(0);
+        if source[line_start..at].contains("extern") {
+            // A declaration; the definition is somewhere else.
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// The functions a program defines, as the IR names them.
+///
+/// The standard macros the project declares are injected into the program and
+/// reach the runtime, so they are not roots: a program that never calls them
+/// does not depend on the runtime. Everything the program defines is a root,
+/// because a program without a `main` (`@[no_main]`) is entered from the
+/// outside and the compiler cannot tell which of its functions runs first.
+fn program_entry_points(program: &crate::parser::ast::Program) -> Vec<String> {
+    program
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Function {
+                name, attributes, ..
+            } if !attributes.iter().any(|attribute| attribute.name == "macro!") => Some(
+                format!(
+                    "fn_{}",
+                    crate::compiler::mir::codegen::sanitize_fn_name(name)
+                ),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Enforce the freestanding contract: `runtime = "none"` links neither the
+/// runtime nor the PAL, so the program has to bring both.
+///
+/// The check runs against the final IR, so it sees every dependency the
+/// compiler itself introduces: a print statement lowers to `printf`, a struct
+/// constructor allocates, and a PAL call names a `pal_*` symbol.
+///
+/// Without it the program reached the linker and failed with
+/// `undefined symbol 'pal_...'`, which says nothing about the tier that
+/// caused it.
+fn check_freestanding_contract(
+    source_path: &Path,
+    options: &BuildOptions,
+    program: &crate::parser::ast::Program,
+    ir: &str,
+) -> Result<()> {
+    if !matches!(options.c_defs.runtime, RuntimeTier::None) {
+        return Ok(());
+    }
+    // The contract is about what the link resolves, so it only concerns a
+    // build that produces a binary. `mire debug --ir` still shows the module
+    // a freestanding program generates.
+    if !options.emit_binary {
+        return Ok(());
+    }
+    let used = reachable_symbols(ir, &program_entry_points(program));
+    if !used.runtime.is_empty() {
+        let mut symbols: Vec<&str> = used.runtime.iter().map(|symbol| symbol.as_str()).collect();
+        symbols.sort();
+        return Err(MireError::new(ErrorKind::Runtime {
+            span: crate::error::Span::unknown(),
+            message: format!(
+                "runtime = \"none\" (freestanding) but program uses runtime symbols: {}. \
+                 The freestanding tier links no runtime and no C library: provide these symbols in a [c] source, \
+                 or set [build].runtime = \"minimal\" to link the built-in runtime.",
+                symbols.join(", ")
+            ),
+        }));
+    }
+    if !used.pal.is_empty() {
+        let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
+        let provided: HashSet<&str> = user_sources
+            .iter()
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .flat_map(|text| {
+                used.pal
+                    .iter()
+                    .filter(move |symbol| c_source_defines_symbol(&text, symbol))
+                    .map(|symbol| symbol.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut missing: Vec<&str> = used
+            .pal
+            .iter()
+            .map(|symbol| symbol.as_str())
+            .filter(|symbol| !provided.contains(symbol))
+            .collect();
+        missing.sort();
+        if !missing.is_empty() {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: format!(
+                    "runtime = \"none\" (freestanding) but program calls PAL symbols that no [c] source provides: {}. \
+                     The freestanding tier links neither the runtime nor the PAL: implement these symbols in a [c] source, \
+                     or set [build].runtime = \"minimal\" to link the built-in PAL.",
+                    missing.join(", ")
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
 
 /// Map a target triple to the PAL platform directory name.
 /// Falls back to "linux" for unknown targets (backward-compatible).
@@ -204,23 +360,19 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 }
             }
         }
-        for proj_src in &options.c_defs.sources {
-            let root = crate::avens::manifest::find_project_root(source_path)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let p = if std::path::Path::new(proj_src).is_absolute() {
-                std::path::PathBuf::from(proj_src)
-            } else {
-                root.join(proj_src)
-            };
-            if p.exists() {
-                files.push(p.to_string_lossy().into_owned());
-            } else {
-                return Err(MireError::new(ErrorKind::Runtime {
-                    span: crate::error::Span::unknown(),
-                    message: format!("C source '{}' declared in [c] was not found", p.display()),
-                }));
-            }
+        let (user_sources, missing_sources) =
+            resolve_user_c_sources(source_path, &options.c_defs.sources);
+        if let Some(missing) = missing_sources.first() {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: format!("C source '{}' declared in [c] was not found", missing.display()),
+            }));
         }
+        files.extend(
+            user_sources
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
         files.sort();
         files.dedup();
         let hash = {
@@ -561,19 +713,10 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     if !matches!(options.c_defs.runtime, RuntimeTier::None) {
         used.runtime.insert("rt_sbx_init".to_string());
     }
-    // Enforce runtime tier contract: runtime="none" means no rt_* calls are allowed.
-    if matches!(options.c_defs.runtime, RuntimeTier::None) && !used.runtime.is_empty() {
-        let mut symbols: Vec<&str> = used.runtime.iter().map(|s| s.as_str()).collect();
-        symbols.sort();
-        return Err(MireError::new(ErrorKind::Runtime {
-            span: crate::error::Span::unknown(),
-            message: format!(
-                "runtime = \"none\" but program uses runtime symbols: {}. \
-                 Set [build].runtime = \"minimal\", or remove these dependencies.",
-                symbols.join(", ")
-            ),
-        }));
-    }
+    // The tier contract itself is enforced further down, against the final IR:
+    // the struct and enum constructors and the entry-point wrapper are
+    // injected after this scan, and they bring runtime dependencies of their
+    // own (a struct constructor allocates, for instance).
     // R3.2 — Selective .c compilation for minimal tier:
     // After IR generation, we know which runtime and PAL symbols are actually used.
     // Filter runtime c_source_files to only needed files, and add PAL files on demand.
@@ -626,19 +769,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             }
         }
         // Always keep user-declared [c] sources
-        for proj_src in &options.c_defs.sources {
-            let root = crate::avens::manifest::find_project_root(source_path)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let p = if std::path::Path::new(proj_src).is_absolute() {
-                std::path::PathBuf::from(proj_src)
-            } else {
-                root.join(proj_src)
-            };
-            if p.exists() {
-                let path_str = p.to_string_lossy().into_owned();
-                if !c_source_files.contains(&path_str) {
-                    c_source_files.push(path_str);
-                }
+        let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
+        for path in user_sources {
+            let path_str = path.to_string_lossy().into_owned();
+            if !c_source_files.contains(&path_str) {
+                c_source_files.push(path_str);
             }
         }
         c_source_files.sort();
@@ -750,6 +885,10 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         }
         ir = dedup_llvm_declarations(&ir);
     }
+    // The freestanding contract is checked against the finished module: the
+    // struct and enum constructors and the entry-point wrapper are injected
+    // above, and they carry runtime dependencies the first scan did not see.
+    check_freestanding_contract(source_path, options, &program, &ir)?;
     if let Some(path) = &ir_path {
         fs::write(path, &ir).map_err(|err| {
             MireError::new(ErrorKind::Runtime {

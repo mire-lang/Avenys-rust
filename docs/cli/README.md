@@ -316,7 +316,22 @@ nostdlib = true
 mire build src/main.mire --release -O3
 ```
 
-Produces a **~15 KB binary** with no external dependencies.
+A freestanding build links no runtime, no PAL and no C library, so the
+program has to provide the entry point itself, in a `[c]` source:
+
+```c
+/* [c] source */
+extern int main(int argc, char **argv);
+
+void _start(void) {
+    int code = main(0, 0);
+    /* leave through the exit syscall of the target */
+}
+```
+
+The result is a static ELF with no interpreter, no dynamic symbols and no
+unresolved symbols. See [Runtime tiers](../rt/README.md) for what the program
+has to provide besides the entry point.
 
 ### Library Build
 
