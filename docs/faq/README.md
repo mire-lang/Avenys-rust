@@ -146,7 +146,22 @@ nostdlib = true
 artifact = "bin"
 ```
 
-Produces a ~15 KB binary with no external dependencies.
+A freestanding build links no Mire runtime, no PAL and no C library. The
+program provides what it uses: the runtime helpers, the C library functions
+the compiler emits, the PAL functions it calls, and the `_start` entry point.
+The compiler checks this before the link and names the symbols that are
+missing. The result is a static ELF with no interpreter, no dynamic symbols
+and no unresolved symbols.
+
+See [Runtime tiers](../rt/README.md) for the full contract.
+
+### Why does my freestanding build report missing symbols?
+
+The `none` tier links neither the runtime nor the PAL, so a program that
+prints, allocates, or calls a PAL function has to implement those functions
+in a `[c]` source. The compiler lists the symbols it could not find. The
+standard macros a project declares are not a problem: the ones the program
+does not call are dropped from the binary.
 
 ### Why is my program segfaulting?
 
@@ -194,7 +209,10 @@ The cache is automatic - it lives in `bin/.cache`. To disable: `mire build --no-
 
 ### How do I optimize for size?
 
-Use `runtime = "none"`, `nostartfiles = true`, `nostdlib = true`, and `-Oz`. Produces ~15 KB binaries.
+Use `runtime = "none"`, `nostartfiles = true`, `nostdlib = true`, and `-Oz`.
+The binary then carries only the code the program reaches, and no C library
+at all. The program has to provide its own entry point; see [How do I use
+zero runtime?](#how-do-i-use-zero-runtime).
 
 ### How do I optimize for speed?
 

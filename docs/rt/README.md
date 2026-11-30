@@ -18,11 +18,11 @@ Mire supports two runtime tiers that control how much of the standard runtime is
 
 | Feature | `minimal` (default) | `none` |
 |---------|---------------------|--------|
-| String/vector/map operations | On demand | No runtime provided |
-| File I/O and process support | On demand through PAL | User provides |
-| Managed memory and safety | Included when used | User provides |
-| PAL | Included when referenced | User provides |
-| Libraries linked | Only those required by selected runtime/PAL code | `-lc` or freestanding |
+| String/vector/map operations | On demand | Not provided; the program brings its own |
+| File I/O and process support | On demand through PAL | Not provided; the program brings its own |
+| Managed memory and safety | Included when used | Not provided; the program brings its own |
+| PAL | Included when referenced | Not provided; the program brings its own |
+| Libraries linked | Only those required by selected runtime/PAL code | The C library, unless `nostdlib` is set |
 
 The legacy value `runtime = "full"` is accepted as an alias for `minimal`;
 it does not force-link otherwise unused runtime or PAL modules. `nostartfiles`,
@@ -55,7 +55,42 @@ nostdlib = true
 artifact = "bin"
 ```
 
-Produces a **~15 KB statically-linked binary** with **zero external dependencies**.
+A freestanding build links no Mire runtime, no PAL, and no C library. What
+the program uses, the program provides:
+
+| The program uses | It has to provide |
+|---|---|
+| Runtime helpers (`rt_*`) | The helper itself, in a `[c]` source |
+| C library calls the compiler emits (`printf`, `fflush`, `malloc`, `free`) | The function itself, in a `[c]` source |
+| PAL calls (`pal_*`) | The PAL function itself, in a `[c]` source |
+
+The compiler checks this before the link and names the symbols that are
+missing, instead of letting the linker report an undefined symbol. Only the
+symbols the program actually reaches are counted, so the standard macros a
+project declares are dropped from the binary when the program does not call
+them.
+
+The entry point is the `_start` the program provides: without a C runtime
+there is nothing to hand control to `main`, and the process entry point must
+not return.
+
+```c
+/* [c] source */
+extern int main(int argc, char **argv);
+
+void _start(void) {
+    int code = main(0, 0);
+    /* leave through the exit syscall of the target */
+}
+```
+
+The result is a static ELF with no interpreter, no dynamic symbols and no
+unresolved symbols. `nostartfiles` requires `runtime = "none"`, and
+`nostdlib` requires `nostartfiles`.
+
+A freestanding link is driven by clang, which understands `-nostartfiles`
+and `-nostdlib`; tcc rejects `-nostartfiles` outright. Set `CLANG_PATH` if
+clang is not on the `PATH`.
 
 ---
 

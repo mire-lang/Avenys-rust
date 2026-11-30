@@ -288,6 +288,11 @@ nostdlib = true
 
 Or use `-Oz` optimization level.
 
+The `none` tier links no runtime, no PAL and no C library, so the program
+has to provide what it uses, including the `_start` entry point. The
+compiler names the symbols it could not find. See [Runtime
+tiers](../rt/README.md).
+
 ### How to build a library?
 
 ```toml

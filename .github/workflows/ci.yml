@@ -87,6 +87,9 @@ jobs:
       - name: Test minimal managed strings through PAL allocation
         run: ./scripts/test-runtime-managed-minimal-pal.sh
 
+      - name: Test the freestanding runtime tier
+        run: ./scripts/test-runtime-none.sh
+
       - name: Checkout kioto (official mire-lang/Kioto main, v3.1.0 modules/ layout)
         uses: actions/checkout@v4
         with:

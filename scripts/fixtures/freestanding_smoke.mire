@@ -1,0 +1,11 @@
+// A freestanding program: no runtime, no C library, no start files.
+//
+// The program owns everything it needs. The entry point is the `_start` in
+// `freestanding_start.c`, which calls the `main` the compiler generates and
+// leaves through the exit syscall.
+
+pub fn main: () :i32 {
+    // The status the entry point hands to the exit syscall. The program has
+    // no way to print, so the status is the only thing it can report.
+    return 7 :i32
+}

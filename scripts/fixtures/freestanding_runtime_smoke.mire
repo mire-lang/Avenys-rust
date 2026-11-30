@@ -1,0 +1,10 @@
+// A program that prints.
+//
+// A print statement lowers to `printf` and `fflush`, which come from the C
+// library. The freestanding tier links no C library, so this build cannot
+// succeed either, and the compiler says so before the link.
+
+pub fn main: () :i32 {
+    dasu("a print needs the C library")
+    return 0 :i32
+}

@@ -206,6 +206,7 @@ pub(super) fn compile_binary_from_ir(
             opt_level,
             source_filename,
             true,
+            false,
         )?;
 
         let mut linker = Command::new("ld.lld");
@@ -280,6 +281,16 @@ pub(super) fn compile_binary_from_ir(
         .as_deref()
         .map(|triple| triple.starts_with("aarch64") || triple.starts_with("riscv64"))
         .unwrap_or(cfg!(any(target_arch = "aarch64", target_arch = "riscv64")));
+    // A build that asks for no start files or no libc cannot be linked by tcc:
+    // tcc rejects `-nostartfiles` outright ("invalid option -- '-nostartfiles'")
+    // and only knows `-nostdlib`. clang understands both, so the freestanding
+    // path is driven by clang.
+    let freestanding_link = c_defs.nostartfiles || c_defs.nostdlib;
+    let is_binary = matches!(c_defs.artifact, super::config::LibType::Bin);
+    // A freestanding binary starts at a user-provided `_start`. Without the C
+    // runtime there is nothing to hand control to `main`, and the process
+    // entry point must not return: a `ret` there jumps to address zero.
+    let freestanding_binary = freestanding_link && is_binary;
     let ir_object = binary_path.with_extension("mire.ir.o");
     lower_ir_to_object(
         ir,
@@ -288,14 +299,18 @@ pub(super) fn compile_binary_from_ir(
         c_defs.cpu.as_deref(),
         opt_level,
         source_filename,
-        !static_executable,
+        !static_executable && !freestanding_binary,
+        freestanding_binary,
     )?;
 
-    // On aarch64/riscv64 tcc's linker rejects the GOT relocations emitted by
-    // LLVM, so drive the link with clang there instead (it understands the
-    // object and supplies the CRT). Elsewhere tcc stays the link driver.
-    let link_program = if static_executable {
-        "clang".to_string()
+    let link_program = if static_executable || freestanding_link {
+        build_support::find_clang().ok_or_else(|| {
+            MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: "clang not found. A freestanding build (nostartfiles/nostdlib) is linked with clang: install clang or set the CLANG_PATH environment variable."
+                    .to_string(),
+            })
+        })?
     } else {
         build_support::find_tcc().ok_or_else(|| {
             MireError::new(ErrorKind::Runtime {
@@ -306,9 +321,12 @@ pub(super) fn compile_binary_from_ir(
         })?
     };
     let mut linker = Command::new(&link_program);
-    if static_executable {
+    if static_executable || freestanding_binary {
         // The IR was lowered non-PIC; pairing it with a PIE link would fail.
-        linker.arg("-no-pie");
+        // `-fno-pie` rather than `-no-pie`: the latter is a link-only spelling
+        // and clang warns that it went unused when the link has no source to
+        // compile, which is the case for a freestanding binary.
+        linker.arg("-fno-pie");
         if let Some(triple) = c_defs.target.as_deref() {
             linker.arg(format!("--target={triple}"));
         }
@@ -367,7 +385,6 @@ pub(super) fn compile_binary_from_ir(
         }
         linker.arg("-nostartfiles");
     }
-
     // True no-libc: skip standard library (libc, libgcc, etc.)
     if c_defs.nostdlib {
         if !is_none_tier {
@@ -397,12 +414,45 @@ pub(super) fn compile_binary_from_ir(
         linker.arg("-ffreestanding");
     }
 
-    linker.arg("-pthread");
+    if freestanding_binary {
+        // No dynamic loader and no C runtime: the result is a static ELF that
+        // starts at the symbol the program provides. `-e` names that symbol;
+        // without it the linker looks for `_start` anyway, but the explicit
+        // form says what the build expects and survives a toolchain whose
+        // default entry differs.
+        linker.arg("-static");
+        linker.arg("-Wl,-e,_start");
+        // A linker that cannot find the entry symbol only warns and falls
+        // back to the first byte of the text segment. The result is a binary
+        // that starts in the middle of whatever function happens to be there,
+        // so the warning has to be the end of the build rather than a note
+        // the user scrolls past.
+        linker.arg("-Wl,--fatal-warnings");
+        // Drop the functions the program never calls. Together with the
+        // per-function sections of the IR object, this keeps the standard
+        // macros -- which reach the runtime -- out of a binary that links no
+        // runtime.
+        linker.arg("-Wl,--gc-sections");
+        // The unwind table header indexes the frames of the program. With the
+        // functions in separate sections the header can point at overlapping
+        // frames, and the linker refuses the result. A freestanding binary
+        // has no unwinder to serve.
+        linker.arg("-Wl,--no-eh-frame-hdr");
+    }
+
+    // A freestanding binary links no C library, so there is no pthread to ask
+    // for. Passing `-pthread` there is harmless for clang but would define
+    // `_REENTRANT` for a program that has no libc headers.
+    if !freestanding_binary {
+        linker.arg("-pthread");
+    }
 
     // `-x ir -` applies to subsequent inputs in clang. Reset the language
     // before passing native .so/.a files, otherwise clang parses archives as
-    // LLVM text and reports a misleading IR syntax error.
-    linker.arg("-x").arg("none");
+    // LLVM text and reports a misleading IR syntax error. The reset is added
+    // where the first native library follows it: clang warns when `-x none`
+    // trails the last input, and a freestanding link has no native library.
+    let mut language_reset = false;
     for (lib_name, lib_path) in extern_libs {
         let clean_name = if lib_name.contains('.') {
             lib_name.rsplit('.').next().unwrap_or(lib_name)
@@ -412,6 +462,10 @@ pub(super) fn compile_binary_from_ir(
         let explicit_native =
             lib_path.ends_with(".so") || lib_path.ends_with(".dylib") || lib_path.ends_with(".a");
         if explicit_native {
+            if !language_reset {
+                linker.arg("-x").arg("none");
+                language_reset = true;
+            }
             let native_path = std::path::Path::new(&lib_path);
             // Resolve to an absolute path so the linker finds the file
             // regardless of the process working directory and regardless of
@@ -452,6 +506,13 @@ pub(super) fn compile_binary_from_ir(
         } else {
             lib
         };
+        // A bundled library may be handed to the linker as an archive or a
+        // shared object rather than as `-lname`, so the language reset has to
+        // be in place before it.
+        if !language_reset {
+            linker.arg("-x").arg("none");
+            language_reset = true;
+        }
         push_bundled_library(
             &mut linker,
             clean_name.trim_start_matches("lib"),
@@ -472,7 +533,7 @@ pub(super) fn compile_binary_from_ir(
         .get_args()
         .map(|a| a.to_os_string())
         .collect::<Vec<_>>();
-    let mut output = run_tcc_link(&link_program, &link_args)?;
+    let mut output = run_link(&link_program, &link_args)?;
     if link_failed_on_gnu_stack_note(&output) {
         output = retry_link_without_gnu_stack_note(&link_program, &link_args, &ir_object)?;
     }
@@ -500,22 +561,31 @@ pub(super) fn compile_binary_from_ir(
         if !extra.is_empty() {
             let mut retry = link_args.clone();
             retry.extend(extra.iter().map(|lib| std::ffi::OsString::from(*lib)));
-            output = run_tcc_link(&link_program, &retry)?;
+            output = run_link(&link_program, &retry)?;
         }
     }
 
     let _ = std::fs::remove_file(&ir_object);
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut message = format!(
+            "{} failed building `{}` (source: {}) with status {}.\nstdout:\n{}\nstderr:\n{}",
+            link_program,
+            binary_path.display(),
+            source_filename,
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            stderr.trim()
+        );
+        if freestanding_binary && stderr.contains("_start") {
+            message.push_str(
+                "\nA freestanding binary starts at `_start`, the symbol the C runtime would normally provide. \
+                 Declare `_start` in a [c] source and let it call the program's `main`.",
+            );
+        }
         return Err(MireError::new(ErrorKind::Runtime {
             span: crate::error::Span::new(1, 1),
-            message: format!(
-                "tcc failed building `{}` (source: {}) with status {}.\nstdout:\n{}\nstderr:\n{}",
-                binary_path.display(),
-                source_filename,
-                output.status,
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            message,
         })
         .with_filename(source_filename.to_string()));
     }
@@ -533,8 +603,8 @@ pub(super) fn compile_binary_from_ir(
     Ok(())
 }
 
-fn run_tcc_link(tcc_path: &str, args: &[std::ffi::OsString]) -> Result<std::process::Output> {
-    Command::new(tcc_path)
+fn run_link(linker_path: &str, args: &[std::ffi::OsString]) -> Result<std::process::Output> {
+    Command::new(linker_path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -543,7 +613,7 @@ fn run_tcc_link(tcc_path: &str, args: &[std::ffi::OsString]) -> Result<std::proc
         .map_err(|err| {
             MireError::new(ErrorKind::Runtime {
                 span: crate::error::Span::unknown(),
-                message: format!("Failed to run tcc: {}", err),
+                message: format!("Failed to run {}: {}", linker_path, err),
             })
         })
 }
@@ -664,7 +734,7 @@ fn retry_link_without_gnu_stack_note(
             ),
         }));
     }
-    run_tcc_link(tcc_path, link_args)
+    run_link(tcc_path, link_args)
 }
 
 fn strip_gnu_stack_note(object: &Path) -> std::io::Result<()> {
@@ -695,6 +765,7 @@ fn lower_ir_to_object(
     opt_level: OptLevel,
     source_filename: &str,
     position_independent: bool,
+    function_sections: bool,
 ) -> Result<()> {
     let mut command = Command::new("llc");
     command
@@ -716,6 +787,13 @@ fn lower_ir_to_object(
         .stderr(Stdio::piped());
     if position_independent {
         command.arg("-relocation-model=pic");
+    }
+    if function_sections {
+        // One section per function, so the linker can drop the functions the
+        // program never calls. A freestanding binary needs this: the standard
+        // macros the project declares reach the runtime, and a binary that
+        // links no runtime cannot resolve them even when nothing calls them.
+        command.arg("-function-sections");
     }
     if let Some(target) = target {
         command.arg("-mtriple").arg(target);
