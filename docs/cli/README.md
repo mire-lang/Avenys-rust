@@ -2,9 +2,9 @@
 
 > Avenys compiler commands, flags, and usage.
 
-Version: **4.4.45**
+Version: **4.4.48**
 Status: **Stable**
-Date: **2026-11-26**
+Date: **2026-11-29**
 
 ---
 
@@ -75,14 +75,6 @@ mire test -j 8                     # Parallel execution
 mire test --log                    # Record metrics
 ```
 
-### `mire check`
-
-Analyze without building a binary.
-
-```bash
-mire check src/main.mire
-```
-
 ### `mire debug`
 
 Emit intermediate representations for debugging.
@@ -106,7 +98,7 @@ mire debug src/main.mire --run     # Run with debug output
 | `--cache-dir <dir>` | Incremental cache location |
 | `--target <triple>` | LLVM target triple |
 | `--cpu <name>` | LLVM CPU for instruction selection (native, x86-64-v3, ...) |
-| `--runtime <tier>` | `minimal` or `none`; `full` is still accepted as an alias of `minimal` |
+| `--runtime <tier>` | `minimal` or `none` |
 | `--artifact <bin\|static\|shared>` | Output type |
 | `--bundle <mode>` | `static` (default), `static-strict` or `dynamic` |
 | `-L, --link <name=path>` | Ecosystem library, repeatable; the legacy `<dir>` form warns `W0061` |
@@ -114,15 +106,31 @@ mire debug src/main.mire --run     # Run with debug output
 | `-H, --hash <sha256:hex>` | Pin the content of the preceding `--link`; mismatch is `E0403` |
 | `-l, --link-lib <name>` | Link a system library by name, repeatable |
 | `--error-format <fmt>` | `human` (default), `short`, `json`, `json-rendered-ansi` or `sarif` |
-| `--message-format <fmt>` | `human` (default) or `json` |
 | `--color <policy>` | `auto` (default), `always` or `never` |
+| `--debug` | Use the debug build profile (the default) |
 | `--release` | Release build |
 | `-O, --opt-level <0-3\|s\|z>` | Optimization level |
 | `--config <file>` | Config file (deprecated once the Owl protocol replaces it) |
-| `--no-analysis-cache` | Disable analysis cache |
 | `--verbose` | Verbose output |
 | `--help` | Show help |
 | `--version` | Show version |
+
+`--message-format human|json` and `--no-analysis-cache` are also accepted by
+the compiler but omitted from its concise help output. The former selects the
+diagnostic envelope; the latter disables analysis caching for a build.
+
+### `mire test` flags
+
+| Flag | Description |
+|------|-------------|
+| `--no-run` | Compile selected tests without executing them |
+| `--jobs, -j <n>` | Set parallel test jobs; `0` uses logical CPU count |
+| `--log` | Write test metrics under `tests/log/` |
+| `--no-categorize` | Disable directory-based test grouping |
+| `--show-warn`, `--sh-warn` | Show warning summary |
+| `--position`, `--pos` | Show warning positions |
+| `-r`, `--release` | Use release optimization for test binaries |
+| `-d`, `--debug` | Use debug optimization for test binaries |
 
 ### Native C Compilation (repeatable)
 
@@ -193,8 +201,21 @@ The CRT libraries (`c`, `m`, `pthread`, `dl`, `rt`, `gcc`, `gcc_s`, `stdc++`,
 | `json-rendered-ansi` | The same JSON plus a `rendered` field holding the coloured human text |
 | `sarif` | SARIF 2.1.0 for GitHub code scanning and other CI viewers |
 
-`--message-format human|json` is the shorter two-value spelling, and
-`--color auto|always|never` overrides terminal detection.
+`--color auto|always|never` overrides terminal detection. The separate
+`--message-format human|json` option is accepted by build/run/debug; it selects
+the diagnostic message envelope independently of `--error-format`.
+
+## Shell completion (Linux)
+
+The repository includes Bash and Zsh completion helpers in `../../completions/`.
+For Bash, source `/path/to/avenys/completions/mire.bash` from `~/.bashrc` and
+`/path/to/avenys/install/completions/mire-up.bash` for the installer wrapper.
+The Bash helpers use `COMP_WORDS` and `COMP_CWORD` directly and do not require
+the `bash-completion` package.
+For Zsh, copy `completions/mire.zsh` and
+`install/completions/mire-up.zsh` to a directory on `fpath` as `_mire` and
+`_mire-up`, then run
+`autoload -Uz compinit && compinit`.
 
 ---
 

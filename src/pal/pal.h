@@ -282,6 +282,10 @@ void pal_file_close(pal_file_t file);
 int64_t pal_stdin_read(void *buffer, int64_t capacity);
 /// Returns 1 when input is ready, 0 when it is not, or -1 if unsupported.
 int64_t pal_stdin_available(void);
+/// Wait up to `timeout_ms` milliseconds for input to become ready. Returns 1
+/// when input is ready, 0 on timeout, or -1 if unsupported. A negative timeout
+/// waits indefinitely.
+int64_t pal_stdin_wait(int64_t timeout_ms);
 /// Returns 1 for a terminal, 0 for a non-terminal, or -1 if unsupported.
 int64_t pal_stdin_is_tty(void);
 /// Read one line from the controlling terminal. NUL-terminates when capacity
@@ -481,6 +485,12 @@ void pal_listener_close(pal_listener_t listener);
 pal_channel_t pal_channel_create(void);
 int64_t pal_channel_send(pal_channel_t ch, const void *buf, int64_t length);
 pal_bytes_t pal_channel_recv(pal_channel_t ch);
+/// Wait for data on a channel. Returns 1 when data is ready, 0 on timeout, or
+/// -1 on error. A negative timeout waits indefinitely.
+int64_t pal_channel_wait(pal_channel_t ch, int64_t timeout_ms);
+/// Hand a channel over to the calling thread, so another thread can read from
+/// it. The previous owner must not use it afterwards.
+pal_channel_t pal_channel_transfer(pal_channel_t ch);
 void pal_channel_close(pal_channel_t ch);
 
 // ── Crypto ─────────────────────────────────────────────────

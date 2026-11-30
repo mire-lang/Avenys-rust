@@ -275,6 +275,21 @@ char   *rt_proc_capture_argv2(const char *cmd, void *args_vec,
                               const char *cwd, int64_t merge_err);
 int64_t rt_proc_last_exit(void);
 
+// Asynchronous argv-based process (no shell). The child runs in the background
+// while the program keeps serving its own work: a language server cannot stop
+// answering requests while a compiler runs.
+//
+//   rt_proc_start_argv2 -> job handle (0 on failure)
+//   rt_proc_poll        -> 1 finished, 0 running, -1 unknown handle
+//   rt_proc_take        -> captured output; the exit code is left in the
+//                          thread-local slot read by rt_proc_last_exit
+//   rt_proc_cancel      -> stop a running child and release the job
+int64_t rt_proc_start_argv2(const char *cmd, void *args_vec,
+                            const char *cwd, int64_t merge_err);
+int64_t rt_proc_poll(int64_t id);
+char   *rt_proc_take(int64_t id);
+void    rt_proc_cancel(int64_t id);
+
 // Read a single line from the controlling terminal (/dev/tty) without a shell.
 // Returns "y" when no controlling terminal is available (non-interactive), so
 // callers can default a Y/n prompt exactly like the old `read ... || echo y`.
@@ -312,6 +327,13 @@ void        rt_sbx_init(void);
 // startup; every other program never gets the capability. Passing NULL revokes.
 void        rt_sbx_set_tool_home(const char *path);
 const char *rt_sbx_get_tool_home(void);
+
+// Environment access. The bridge has a name of its own because the PAL symbol
+// `pal_env_get` is also declared by other packages with a different Mire type;
+// one type per symbol name means the two declarations would disagree. The
+// value is borrowed from the process environment.
+const char *rt_env_get(const char *name);
+const char *rt_env_cwd(void);
 
 // Runtime-gated shell. Returns borrowed thread-local storage (empty on denial
 // or failure — check last_error); the exit status is separate.
@@ -683,6 +705,7 @@ char   *rt_io_read_line(void);
 char   *rt_io_read_bytes(int64_t count);
 char   *rt_io_read_all(void);
 int64_t rt_io_available(void);
+int64_t rt_io_wait(int64_t timeout_ms);
 int64_t rt_io_is_tty(void);
 void rt_runtime_write_panic_location(const char *message, int64_t line,
                                      int64_t column, const char *file);

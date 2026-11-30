@@ -271,7 +271,15 @@ impl From<StoredMireError> for MireError {
         let mut error = MireError::new(value.kind.into());
         error.set_source(value.source);
         error.set_filename(value.filename);
-        error.span = crate::error::Span::new(value.line, value.column);
+        // The position of an error is not always in its kind: the type checker
+        // creates the error without one and fills it in afterwards, so the
+        // stored line and column are the truth. `with_span` moves the
+        // diagnostic to the same place — writing the field alone left the
+        // report pointing nowhere, and a cached build lost the position of
+        // every error it replayed.
+        if value.line != 0 || value.column != 0 {
+            error = error.with_span(crate::error::Span::new(value.line, value.column));
+        }
         error.set_explanation(value.explanation);
         error
     }

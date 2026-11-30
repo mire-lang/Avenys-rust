@@ -289,6 +289,18 @@ static int64_t linux_stdin_available(void) {
     return result > 0 && (descriptor.revents & (POLLIN | POLLHUP)) ? 1 : 0;
 }
 
+// Wait for input instead of polling for it. A program that has work of its own
+// to do between messages — a language server, for instance — needs to wake up
+// on its own schedule, and a spin over `stdin_available` would burn a core.
+static int64_t linux_stdin_wait(int64_t timeout_ms) {
+    if (timeout_ms < 0) timeout_ms = -1;
+    if (timeout_ms > INT_MAX) timeout_ms = INT_MAX;
+    struct pollfd descriptor = { .fd = STDIN_FILENO, .events = POLLIN };
+    int result = poll(&descriptor, 1, (int)timeout_ms);
+    if (result < 0) return errno == EINTR ? 0 : -1;
+    return result > 0 && (descriptor.revents & (POLLIN | POLLHUP)) ? 1 : 0;
+}
+
 static int64_t linux_stdin_is_tty(void) {
     return isatty(STDIN_FILENO) ? 1 : 0;
 }
@@ -895,6 +907,20 @@ static bool linux_channel_recv(int64_t internal, pal_bytes_t *out) {
     return true;
 }
 
+// Wait for data instead of blocking on the read. A reader that also has to
+// watch for a cancellation — a thread draining a child's output — cannot sit
+// in a blocking read, because then it would never notice the request to stop.
+static int64_t linux_channel_wait(int64_t internal, int64_t timeout_ms) {
+    linux_channel_t *ch = (linux_channel_t *)internal;
+    if (!ch || ch->read_fd < 0) return -1;
+    if (timeout_ms < 0) timeout_ms = -1;
+    if (timeout_ms > INT_MAX) timeout_ms = INT_MAX;
+    struct pollfd descriptor = { .fd = ch->read_fd, .events = POLLIN };
+    int result = poll(&descriptor, 1, (int)timeout_ms);
+    if (result < 0) return errno == EINTR ? 0 : -1;
+    return result > 0 ? 1 : 0;
+}
+
 static void linux_channel_close(int64_t internal) {
     linux_channel_t *ch = (linux_channel_t *)internal;
     if (!ch) return;
@@ -1325,6 +1351,7 @@ static const pal_ops_t linux_ops = {
     .file_close = linux_file_close,
     .stdin_read = linux_stdin_read,
     .stdin_available = linux_stdin_available,
+    .stdin_wait = linux_stdin_wait,
     .stdin_is_tty = linux_stdin_is_tty,
     .tty_read_line = linux_tty_read_line,
     .stdio_write = linux_stdio_write,
@@ -1354,6 +1381,7 @@ static const pal_ops_t linux_ops = {
     .channel_create = linux_channel_create,
     .channel_send = linux_channel_send,
     .channel_recv = linux_channel_recv,
+    .channel_wait = linux_channel_wait,
     .channel_close = linux_channel_close,
     .secret_create = linux_secret_create,
     .secret_export_public = linux_secret_export_public,

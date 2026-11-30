@@ -152,6 +152,16 @@ int64_t rt_io_available(void) {
     return io_input_available();
 }
 
+// Wait for input to arrive, up to `timeout_ms` milliseconds. A program that
+// has work of its own between messages — a language server, for instance —
+// sleeps here instead of spinning over `available()`. Returns 1 when input is
+// ready, 0 on timeout.
+int64_t rt_io_wait(int64_t timeout_ms) {
+    if (g_read_pos < g_read_len) return 1;
+    if (g_read_eof) return 0;
+    return pal_stdin_wait(timeout_ms) > 0 ? 1 : 0;
+}
+
 int64_t rt_io_is_tty(void) {
     return pal_stdin_is_tty() > 0 ? 1 : 0;
 }

@@ -1,8 +1,63 @@
 # Changelog
 
+## 4.4.48 - 2026-11-30
+
+### Added
+- **Conflicting `extern fn` declarations are rejected.** The function table keys
+  by name, so two packages declaring the same C symbol with different Mire types
+  silently overwrote each other: the second package was type-checked against a
+  prototype it never wrote, and the error surfaced at an innocent call site
+  ("cannot compare Ref with I64"). The conflicting declaration now fails with
+  `E0005` at the second `extern fn`, naming the first one. Identical
+  redeclarations (the same header reached through two `load` paths) remain
+  legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process
+  environment to the standard library. They have names of their own because
+  `pal_env_get` is also declared by Kioto with a different Mire type; one type
+  per symbol name is the rule the new diagnostic enforces.
+
+### Fixed
+- **PAL declarations shared with Kioto agree again.** `pal::dir_next_name` and
+  `pal::random_fill` now take `&mut str`, the same prototype Kioto uses for the
+  same C functions, instead of a raw `ptr` that two packages could not share.
+
+## 4.4.47 - 2026-11-30
+
+### Added
+- **Background processes.** `rt_proc_start_argv2` starts a child with an
+  explicit argument vector and returns a job handle; `rt_proc_poll` reports
+  whether the job is still running, `rt_proc_take` collects its output and
+  `rt_proc_cancel` stops it. The reader thread owns the child, so the process
+  slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout
+  (`pal_stdin_wait`), so a server can wait for a request without spinning.
+
+### Fixed
+- **A value returned from an inner scope stays alive.** The escape bookkeeping
+  only marked the innermost scope, so a local declared outside a loop or a
+  branch and returned from inside it was released on the return path. The
+  caller received a pointer to freed memory: a string came back with a hole in
+  the middle, and a compiler that received it as an argument panicked on a
+  non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and
+  column were written back to the error but not to the diagnostic, so every
+  replayed error reported "no source location available" and the SARIF region
+  came out empty.
+
+## 4.4.46 - 2026-11-29
+
+### Changed
+- **PAL bootstrap step 2: math leaves lower to LLVM arithmetic.** `rt_math_leaf_add`,
+  `rt_math_leaf_sub` and `rt_math_leaf_mul` calls in Mire now emit the LLVM
+  instruction (`add` / `sub` / `mul`) directly at the call site instead of
+  forwarding through the runtime leaf wrapper, mirroring the vector-leaf
+  substitution. Hot math loops no longer pay a runtime call per operation; the
+  emitted arithmetic is identical, so behaviour and outputs are unchanged.
+
 ## 4.4.45 - 2026-11-25
 
 ### Added
+- Linux Bash and Zsh completion helpers for `mire` and the `mire-up` installer wrapper; the Bash helpers require no `bash-completion` package.
 - **Bundle selection.** `--bundle static|static-strict|dynamic` (default
   `static`). `static` prefers `lib<name>.a` and falls back to the shared object
   with `W0069`; `static-strict` refuses the fallback with `E0404`; `dynamic`
@@ -17,6 +72,7 @@
   `--color auto|always|never`, available on `build`, `run`, `test` and `debug`.
 
 ### Changed
+- CLI and compiler documentation now match the commands and options shown by the v4.4.45 help output.
 - **`-L/--link` now names ecosystem libraries** as `name=path`. The legacy
   linker-directory form still works but reports `W0061`; use `--link-dir <path>`
   for a plain native search directory.

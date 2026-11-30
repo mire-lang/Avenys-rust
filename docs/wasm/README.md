@@ -2,9 +2,9 @@
 
 > Compiling Mire programs to WebAssembly via WASI Preview 1.
 
-Version: **4.4.45**
+Version: **4.4.48**
 Status: **Stable**
-Date: **2026-11-26**
+Date: **2026-11-29**
 
 ---
 

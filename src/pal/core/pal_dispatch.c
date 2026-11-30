@@ -134,6 +134,12 @@ int64_t pal_stdin_available(void) {
     return ops->stdin_available();
 }
 
+int64_t pal_stdin_wait(int64_t timeout_ms) {
+    pal_ensure_init();
+    if (!ops || !ops->stdin_wait) return -1;
+    return ops->stdin_wait(timeout_ms);
+}
+
 int64_t pal_stdin_is_tty(void) {
     pal_ensure_init();
     if (!ops || !ops->stdin_is_tty) return -1;
@@ -601,6 +607,23 @@ pal_bytes_t pal_channel_recv(pal_channel_t ch) {
     if (!internal) { pal_set_error(PAL_ERR_INVALID_HANDLE, "bad handle"); return result; }
     ops->channel_recv(internal, &result);
     return result;
+}
+
+int64_t pal_channel_wait(pal_channel_t ch, int64_t timeout_ms) {
+    if (!ops || !ops->channel_wait) { pal_set_error(PAL_ERR_UNSUPPORTED, "no backend"); return -1; }
+    int64_t internal = (int64_t)pal_core_validate_and_get(ch.index, ch.generation, PAL_RES_CHANNEL);
+    if (!internal) { pal_set_error(PAL_ERR_INVALID_HANDLE, "bad handle"); return -1; }
+    return ops->channel_wait(internal, timeout_ms);
+}
+
+// Hand a channel over to the calling thread. A resource belongs to the thread
+// that opened it, so a thread that reads from a pipe another thread created
+// has to take ownership first.
+pal_channel_t pal_channel_transfer(pal_channel_t ch) {
+    if (pal_core_validate_and_get(ch.index, ch.generation, PAL_RES_CHANNEL)) {
+        pal_core_transfer(ch.index);
+    }
+    return ch;
 }
 
 void pal_channel_close(pal_channel_t ch) {

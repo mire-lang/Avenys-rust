@@ -154,3 +154,49 @@ pub fn a_runtime_pointer_can_be_passed_twice: () :bool {
 }
 
 fn read_len: (p :ptr) :i64 { return 14 }
+
+// A local declared outside a loop and returned from inside it was released on
+// the return path. The escape bookkeeping only looked at the innermost scope,
+// so the local that owned the string was freed while the caller still held it:
+// the string came back with a hole in the middle, and the compiler that
+// received it as a command-line argument panicked on a non-UTF-8 byte.
+fn string_from_loop: (text :&str) :str {
+    set value = str::copy(text) mut
+    set depth = 0 :i64 mut
+    while depth < 4 {
+        set probe = str::concat(value "/probe")
+        if str::len(probe) > 0 { return value }
+        set depth += 1
+    }
+    return ""
+}
+
+@[test]
+pub fn string_returned_from_a_loop_survives: () :bool {
+    set value = string_from_loop("outer-scope")
+    // Churn the allocator so a released block is reused and the damage shows
+    // instead of surviving by allocator luck.
+    set churn = str::concat("churn-", "after")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat(churn str::from::i64(i))
+        set i += 1
+    }
+    return value == "outer-scope" && str::len(value) == 11
+}
+
+fn string_from_branch: () :str {
+    set value = str::copy("branch-scope") mut
+    set guard = 1 :i64
+    if guard == 1 {
+        return value
+    }
+    return ""
+}
+
+@[test]
+pub fn string_returned_from_a_branch_survives: () :bool {
+    set value = string_from_branch()
+    set churn = str::concat("churn-", "branch")
+    return value == "branch-scope" && str::len(value) == 12
+}

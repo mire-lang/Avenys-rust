@@ -1104,3 +1104,34 @@ fn a_return_with_a_value_is_unaffected() {
     let mut program = parse(source).expect("parse should succeed");
     check_program_types(&mut program, source).expect("returning a value is fine");
 }
+
+// ── Conflicting `extern fn` declarations ──────────────────────────────
+//
+// The function table keys by name, so two packages that declare the same C
+// symbol with different Mire types silently overwrite each other. The first
+// declaration loaded used to lose, and the second package was type-checked
+// against a prototype it never wrote: a `ptr` return became `&str`, and a
+// pointer comparison then failed with "cannot compare Ref with I64" pointing
+// at the innocent call site. The conflict has to be reported at the second
+// declaration instead.
+
+#[test]
+fn rejects_extern_redeclaration_with_a_different_signature() {
+    let source = "extern fn pal_env_get: (name: &str) :ptr lib \"c\"\nextern fn pal_env_get: (name: &str) :&str lib \"c\"\n\npub fn main: () {\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("conflicting extern declarations must be rejected");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("pal_env_get") && message.contains("different signature"),
+        "error should name the symbol and the conflict: {message}"
+    );
+}
+
+#[test]
+fn accepts_identical_extern_redeclaration() {
+    let source = "extern fn rt_dup_ok: (a: i64) :i64 lib \"c\"\nextern fn rt_dup_ok: (a: i64) :i64 lib \"c\"\n\npub fn main: () {\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    check_program_types(&mut program, source)
+        .expect("identical redeclarations are the same prototype and must pass");
+}

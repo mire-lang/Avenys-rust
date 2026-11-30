@@ -1226,6 +1226,7 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         || sym.starts_with("rt_io_read")
         || sym == "rt_io_available"
         || sym == "rt_io_is_tty"
+        || sym == "rt_io_wait"
     {
         Some("std/input/input.c")
     } else if sym.starts_with("rt_io_write") || sym == "rt_io_flush" {
@@ -1265,6 +1266,7 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         || sym.starts_with("rt_proc_")
         || sym.starts_with("rt_channel_recv")
         || sym.starts_with("rt_fs_")
+        || sym.starts_with("rt_env_")
         || sym.starts_with("rt_font_")
         || sym.starts_with("rt_web_")
         || sym.starts_with("rt_websocket_")
