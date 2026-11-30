@@ -454,7 +454,7 @@ configure_mor_registry() {
         cat > "$mor_dir/index.toml" << 'EOF'
 [[packages]]
 name = "mire"
-version = "2.1.0-beta"
+version = "2.1.3-beta"
 method = "clone"
 repo = "mire-lang/mire-lib"
 ref = "main"
@@ -753,7 +753,7 @@ install_libraries_direct() {
                     [ ! -L "$destination/kioto@3.1.0" ] || rm "$destination/kioto@3.1.0"
                     ;;
                 mire)
-                    [ ! -L "$destination/mire@2.1.0-beta" ] || rm "$destination/mire@2.1.0-beta"
+                    [ ! -L "$destination/mire@2.1.3-beta" ] || rm "$destination/mire@2.1.3-beta"
                     ;;
             esac
             stop_spinner 0 "$lib installed from source"

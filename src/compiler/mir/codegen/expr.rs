@@ -51,6 +51,36 @@ fn call_target_name(callee: &MirValue) -> Option<&str> {
     }
 }
 
+/// Lower a simple integer math leaf call to the LLVM arithmetic instruction
+/// that computes it directly. `rt_math_leaf_add(a, b) : i64` is pure `a + b`,
+/// `rt_math_leaf_mul(a, b) : i64` is pure `a * b`, and so on, so the call to the
+/// runtime leaf disappears and the compiler emits the instruction at the call
+/// site. Returns `None` for anything that is not a known leaf, which keeps the
+/// compiler on the PAL extern path.
+fn math_leaf_instruction(
+    inst: &MirInst,
+    ctx: &mut LlvmCtx,
+    name: &str,
+    args: &[MirValue],
+) -> Option<String> {
+    let (opcode, ty) = match name {
+        "rt_math_leaf_add" => ("add", "i64"),
+        "rt_math_leaf_sub" => ("sub", "i64"),
+        "rt_math_leaf_mul" => ("mul", "i64"),
+        _ => return None,
+    };
+    if args.len() != 2 {
+        return None;
+    }
+    let (a_s, a_t) = resolve_typed(&args[0], ctx);
+    let (b_s, b_t) = resolve_typed(&args[1], ctx);
+    if a_t != ty || b_t != ty {
+        return None;
+    }
+    let result = tmp_result(ctx, ty, inst.result);
+    Some(format!("%t{} = {} i64 {}, {}", result, opcode, a_s, b_s))
+}
+
 pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
     // ── Inline expansion of vec runtime calls ───────────────────────────
     // Intercept calls to rt_vecs_* and emit LLVM inline code instead of an
@@ -87,6 +117,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
         // Fast memory copy: lower to LLVM memcpy intrinsic
         if name == "rt_memcpy_fast" && args.len() == 3 {
             return compile_memcpy_fast(inst, ctx, args);
+        }
+        // Simple math leaves: lower to LLVM arithmetic instead of a runtime call.
+        // `rt_math_leaf_add(a, b) : i64` is pure `a + b`; the other integer
+        // leaves share the shape, so the substitution drops the runtime call and
+        // its frame from hot paths while the C leaf stays behind the curtain.
+        if let Some(instr) = math_leaf_instruction(inst, ctx, &name, args) {
+            return InstCompile::Normal(vec![instr]);
         }
         let _ = ret_ty;
     }

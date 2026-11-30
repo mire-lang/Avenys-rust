@@ -2,9 +2,9 @@
 
 > Avenys compiler command-line interface, configuration, and pipeline internals.
 
-Version: **4.4.45**
+Version: **4.4.48**
 Status: **Stable**
-Date: **2026-11-26**
+Date: **2026-11-29**
 
 ---
 
@@ -49,12 +49,6 @@ mire test -j 8                     # Parallel test execution
 mire test --log                    # Record metrics
 ```
 
-### `mire check`
-
-```bash
-mire check src/main.mire           # Analyze only, no binary
-```
-
 ### `mire debug`
 
 ```bash
@@ -63,6 +57,10 @@ mire debug src/main.mire --ast     # Emit AST
 mire debug src/main.mire --ir      # Emit LLVM IR
 mire debug src/main.mire --run     # Run with debug output
 ```
+
+The complete command and option reference, including command-specific `test`
+flags, is in the [CLI reference](../cli/README.md). The table below summarizes
+the most common build options.
 
 ### `mire build` flags
 
@@ -75,11 +73,19 @@ mire debug src/main.mire --run     # Run with debug output
 | `--target <triple>` | LLVM target triple |
 | `--runtime <tier>` | minimal/none |
 | `--artifact <bin\|static\|shared>` | Output type |
-| `--release` | Release build |
-| `-O<0-3\|s\|z>` | Optimization level |
+| `--bundle <mode>` | static, static-strict or dynamic ecosystem-library bundling |
+| `-L, --link <name=path>` | Ecosystem library |
+| `-H, --hash <sha256:hex>` | Verify the preceding linked library's digest |
+| `--link-dir <path>` | Native linker search directory |
+| `-l, --link-lib <name>` | Native library |
+| `--debug`, `--release` | Select the build profile |
+| `-O, --opt-level <0-3\|s\|z>` | Optimization level |
+| `--error-format <fmt>` | Diagnostic output format |
+| `--color <policy>` | Diagnostic color policy |
 | `--config <file>` | Configuration file |
-| `--no-analysis-cache` | Disable analysis cache |
 | `--verbose` | Verbose output |
+
+Linux Bash and Zsh completion helpers are documented in the [CLI reference](../cli/README.md).
 
 ---
 
