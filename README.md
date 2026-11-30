@@ -221,7 +221,7 @@ use dasu(kioto::status())
 
 The official registry is at `mire-lang/libs`. Multi-version support:
 - `kioto@2.5.0`, `kioto@3.1.0` (default: 3.1.0)
-- `mire@1.2.4`, `mire@2.1.3-beta` (default: 2.1.3-beta)
+- `mire@1.2.4`, `mire@2.1.4-beta` (default: 2.1.4-beta)
 - `owl@1.6.13` (default: 1.6.13)
 - `sdl@1.0.1`, `sdl@1.3.2`, `sqlite@0.1.0`, `wasm@0.3.0`, `ilogical@0.1.0`
 
