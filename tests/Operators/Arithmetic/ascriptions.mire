@@ -1,0 +1,63 @@
+// An expression with a type ascription has to be converted, not
+// reinterpreted. The ascription lives in the operator's own type slot, so
+// the lowering has to convert the result of the operation into the type
+// the expression carries - otherwise the integer result of a division is
+// stored in a double slot and read back as its own bit pattern.
+
+@[test]
+pub fn integer_remainder_as_double: () :bool {
+    set value = 59 :i64
+    set divisor = 7 :i64
+    set remainder = (value % divisor) :f64
+
+    // Tests that the remainder is the number 3, and not the bit pattern
+    // of the number 3
+    return remainder == 3.0
+}
+
+@[test]
+pub fn integer_quotient_as_double: () :bool {
+    set value = 60 :i64
+    set divisor = 5 :i64
+    set quotient = (value / divisor) :f64
+
+    // Tests that the quotient is the number 12
+    return quotient == 12.0
+}
+
+@[test]
+pub fn integer_sum_as_double: () :bool {
+    set value = 40 :i64
+    set other = 2 :i64
+    set sum = (value + other) :f64
+
+    // Tests that the sum is the number 42
+    return sum == 42.0
+}
+
+@[test]
+pub fn bitwise_and_as_double: () :bool {
+    set value = 255 :i64
+    set masked = (value & 15) :f64
+
+    // Tests that the masked value is the number 15
+    return masked == 15.0
+}
+
+@[test]
+pub fn shift_as_double: () :bool {
+    set value = 3 :i64
+    set shifted = (value << 4) :f64
+
+    // Tests that the shifted value is the number 48
+    return shifted == 48.0
+}
+
+@[test]
+pub fn integer_as_double_keeps_the_number: () :bool {
+    set value = 7 :i64
+    set as_double = value :f64
+
+    // Tests that a plain ascription converts the value
+    return as_double == 7.0
+}

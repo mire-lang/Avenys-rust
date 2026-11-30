@@ -424,7 +424,19 @@ impl MirLower {
 
                     // Continue block: result is available here
                     self.current_block = cont_block;
-                    return MirValue::temp(result);
+                    // The result of an integer division is an integer, but the
+                    // expression may have been ascribed another type - the
+                    // parser records the ascription in the operator's own type
+                    // slot - so the value has to be converted before it is
+                    // stored in a slot of that type.
+                    return self.narrow_arithmetic_result(
+                        MirValue::temp(result),
+                        operator,
+                        left,
+                        right,
+                        data_type,
+                        loc,
+                    );
                 }
 
                 let result = self.new_temp();
@@ -451,28 +463,14 @@ impl MirLower {
                 };
                 let last = self.current_block;
                 self.func.blocks[last].push(Some(result), mir_op, loc);
-                let mut out = MirValue::temp(result);
-                // Arithmetic ops are computed in a promoted width (i64 / float);
-                // narrow the result back to the binary op's declared type.
-                if matches!(operator.as_str(), "+" | "-" | "*" | "/" | "%") {
-                    let left_ty = extract_data_type(left);
-                    let right_ty = extract_data_type(right);
-                    let natural = if is_float_dt(&left_ty) || is_float_dt(&right_ty) {
-                        if left_ty == DataType::F64 || right_ty == DataType::F64 {
-                            DataType::F64
-                        } else {
-                            DataType::F32
-                        }
-                    } else {
-                        DataType::I64
-                    };
-                    if *data_type != DataType::Unknown
-                        && super::stmt::needs_convert(&natural, data_type)
-                    {
-                        out = self.emit_convert(out, &natural, data_type, loc);
-                    }
-                }
-                out
+                self.narrow_arithmetic_result(
+                    MirValue::temp(result),
+                    operator,
+                    left,
+                    right,
+                    data_type,
+                    loc,
+                )
             }
             Expression::Call {
                 name,
@@ -1940,6 +1938,46 @@ impl MirLower {
                 MirValue::Const(MirConst::None)
             }
         }
+    }
+
+    /// Arithmetic and bitwise operators are computed in a promoted width
+    /// (i64 for the integer kinds, f64 when a float takes part), and the
+    /// result is then narrowed back to the type the expression carries.
+    ///
+    /// The parser records an explicit ascription in the operator's own type
+    /// slot, so `(a % b) :f64` arrives here as an integer operation whose
+    /// declared type is a double. Without the conversion the integer result
+    /// would be stored in a double slot and read back as its own bit pattern.
+    fn narrow_arithmetic_result(
+        &mut self,
+        value: MirValue,
+        operator: &str,
+        left: &Expression,
+        right: &Expression,
+        data_type: &DataType,
+        loc: (usize, usize),
+    ) -> MirValue {
+        if !matches!(
+            operator,
+            "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+        ) {
+            return value;
+        }
+        let left_ty = extract_data_type(left);
+        let right_ty = extract_data_type(right);
+        let natural = if is_float_dt(&left_ty) || is_float_dt(&right_ty) {
+            if left_ty == DataType::F64 || right_ty == DataType::F64 {
+                DataType::F64
+            } else {
+                DataType::F32
+            }
+        } else {
+            DataType::I64
+        };
+        if *data_type != DataType::Unknown && super::stmt::needs_convert(&natural, data_type) {
+            return self.emit_convert(value, &natural, data_type, loc);
+        }
+        value
     }
 
     /// Binds the payload identifiers of an enum variant pattern into the current
