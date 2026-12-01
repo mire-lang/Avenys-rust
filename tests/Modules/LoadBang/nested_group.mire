@@ -1,0 +1,17 @@
+// A module that calls a group of its own.
+//
+// The parser normalizes `group::child` to `group.child` while the
+// declaration keeps the `::`. The call has to be given the module prefix
+// the declaration is given, otherwise it does not resolve.
+
+module nested_group
+
+pub fn list: () {
+    pub fn total: (a :i64, b :i64) :i64 {
+        return a + b
+    }
+}
+
+pub fn mean: (a :i64, b :i64) :f64 {
+    return (list::total(a, b) :f64) / 2.0
+}

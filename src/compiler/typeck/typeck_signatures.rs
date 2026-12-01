@@ -78,7 +78,7 @@ impl TypeChecker {
 
     pub(super) fn collect_function_signatures(&mut self, statements: &[Statement]) -> Result<()> {
         self.reject_conflicting_extern_declarations(statements)?;
-        for statement in statements {
+        for (index, statement) in statements.iter().enumerate() {
             match statement {
                 Statement::Function {
                     name,
@@ -88,8 +88,10 @@ impl TypeChecker {
                     return_type,
                     ..
                 } => {
+                    let key = canonical_fn_name(name);
+                    self.record_function_origin(&key, index);
                     self.functions.insert(
-                        canonical_fn_name(name),
+                        key,
                         FunctionSig {
                             type_params: type_params.clone(),
                             type_param_bounds: type_param_bounds.clone(),
