@@ -13,7 +13,6 @@ toml = "0.8"
 libloading = { version = "0.8", optional = true }
 libc = "0.2"
 sysinfo = "0.32"
-inkwell = { version = "0.10", features = ["llvm22-1"] }
 
 [features]
 default = ["std", "ffi"]
