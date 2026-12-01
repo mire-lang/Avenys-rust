@@ -136,6 +136,7 @@ struct TypeChecker {
     function_alias_scopes: Vec<HashMap<String, String>>,
     function_value_sig_scopes: Vec<HashMap<String, FunctionSig>>,
     functions: HashMap<String, FunctionSig>,
+    function_origins: HashMap<String, String>,
     function_return_signatures: HashMap<String, FunctionSig>,
     classes: HashMap<String, ClassSig>,
     enum_variants: HashMap<String, EnumVariantSig>,
@@ -176,6 +177,7 @@ impl TypeChecker {
             function_alias_scopes: vec![HashMap::new()],
             function_value_sig_scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            function_origins: HashMap::new(),
             function_return_signatures: HashMap::new(),
             classes: HashMap::new(),
             enum_variants: HashMap::new(),
@@ -359,6 +361,31 @@ impl TypeChecker {
                 _ => {}
             }
         }
+    }
+
+    /// Remember which file a function was declared in.
+    ///
+    /// The file of the callee is what tells a call into an imported module
+    /// apart from a call a module makes into itself.
+    pub(super) fn record_function_origin(&mut self, key: &str, index: usize) {
+        if let Some(origin) = self.statement_origins.get(index) {
+            self.function_origins.insert(key.to_string(), origin.clone());
+        }
+    }
+
+    /// Whether a call names a function of the file the call is written in.
+    ///
+    /// A module that calls a group of its own writes the group's name, and
+    /// the loader gives that call the module's namespace — the same
+    /// namespace a call from outside the module would use. The file the
+    /// callee was declared in is what tells the two apart.
+    pub(super) fn call_stays_inside_its_file(&self, name: &str) -> bool {
+        let Some(current) = self.current_filename.as_ref() else {
+            return false;
+        };
+        self.function_origins
+            .get(&canonical_fn_name(name))
+            .is_some_and(|origin| origin == current)
     }
 
     fn collect_global_bindings(&mut self, statements: &[Statement], statement_mask: &[bool]) {

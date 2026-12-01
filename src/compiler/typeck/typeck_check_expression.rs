@@ -290,6 +290,11 @@ impl TypeChecker {
                 // A qualified call into a `load!`-imported module is only
                 // allowed when wrapped in `use!`. The qualifier may appear
                 // with `::` (source) or `.` (after renaming).
+                //
+                // A call a module makes into itself is not a call into an
+                // imported module: the loader gives the call the module's own
+                // namespace, which is the namespace a call from outside would
+                // use. The file the callee lives in tells the two apart.
                 if !self.in_use_macro {
                     let qualifier = name
                         .split_once("::")
@@ -297,6 +302,7 @@ impl TypeChecker {
                         .map(|(q, _)| q.to_string());
                     if let Some(qualifier) = qualifier
                         && self.load_local_modules.contains(&qualifier)
+                        && !self.call_stays_inside_its_file(name)
                     {
                         return Err(type_error_at_span(
                             self.current_span,
