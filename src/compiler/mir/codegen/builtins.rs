@@ -8,8 +8,6 @@ pub(crate) fn builtin_to_pal(name: &str) -> Option<&'static str> {
     match name {
         // Math
         "abs" => Some("abs"),
-        "sqrt" => Some("rt_math_sqrt"),
-        "pow" => Some("rt_math_pow"),
         "round" => Some("rt_math_round"),
         "floor" => Some("rt_math_floor"),
         "ceil" => Some("rt_math_ceil"),
@@ -99,8 +97,6 @@ pub(crate) fn pal_extern_decls() -> Vec<String> {
         "declare ptr @rt_u128_to_string(i128)".to_string(),
         "declare i32 @fflush(ptr)".to_string(),
         "declare i64 @abs(i64)".to_string(),
-        "declare double @rt_math_sqrt(double)".to_string(),
-        "declare double @rt_math_pow(double, double)".to_string(),
         "declare i64 @rt_math_round(double)".to_string(),
         "declare i64 @rt_math_floor(double)".to_string(),
         "declare i64 @rt_math_ceil(double)".to_string(),

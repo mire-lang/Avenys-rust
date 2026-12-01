@@ -1,10 +1,19 @@
 #include "runtime.h"
-#include "pal.h"
 #define _GNU_SOURCE
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <float.h>
+
+// The math the runtime still owns.
+//
+// The arithmetic that the language can express is in Mire now: the square
+// root, the power, the exponential, the logarithm, the integer arithmetic
+// and the reductions over a list of numbers all live in `mire::runtime`,
+// and they are the ones a program should call. What is left here is the
+// part the language has no expression for — the trigonometric functions,
+// the error functions, the special values — plus the rounding the
+// compiler's `round`, `floor` and `ceil` builtins reach.
 
 double rt_math_pi(void) { return 3.14159265358979323846; }
 double rt_math_e(void) { return 2.71828182845904523536; }
@@ -13,21 +22,75 @@ double rt_math_tau(void) { return 6.28318530717958647692; }
 double rt_math_sin(double value) { return sin(value); }
 double rt_math_cos(double value) { return cos(value); }
 double rt_math_tan(double value) { return tan(value); }
-double rt_math_sqrt(double value) { return sqrt(value); }
-double rt_math_pow(double base, double exponent) { return pow(base, exponent); }
-double rt_math_log(double value) { return log(value); }
-double rt_math_log10(double value) { return log10(value); }
-double rt_math_exp(double value) { return exp(value); }
 double rt_math_atan2(double y, double x) { return atan2(y, x); }
 double rt_math_asin(double value) { return asin(value); }
 double rt_math_acos(double value) { return acos(value); }
 double rt_math_atan(double value) { return atan(value); }
 
-int64_t rt_math_round(double value) { return (int64_t)llround(value); }
-int64_t rt_math_floor(double value) { return (int64_t)floor(value); }
-int64_t rt_math_ceil(double value) { return (int64_t)ceil(value); }
+// The square root stays here for now. `mire::runtime::math` has its own,
+// written in Mire, and it is the one a program should call; but kioto's
+// statistics and sum modules still name this symbol, and a symbol that a
+// prebuilt package asks for cannot be taken away without breaking it.
+double rt_math_sqrt(double value) { return sqrt(value); }
+
+// ── Rounding ───────────────────────────────────────────────────────────────
+//
+// The compiler's `round`, `floor` and `ceil` builtins reach these three.
+// They are written without libm so that a program that rounds a number does
+// not have to link the math library to do it: `floor`, `ceil` and `llround`
+// are libm members, and a link that needs one of them needs -lm.
+//
+// The rules are libm's own. The floor is the largest integer not greater
+// than the value, the ceiling the smallest integer not less than it, and
+// the round breaks a tie away from zero.
+//
+// A value that is not a number has no integer to give, and the answer is
+// zero. A value too large for an integer saturates at the end of the range,
+// where the old conversion was undefined.
+
+#define RT_MATH_I64_MAX 9223372036854775807LL
+#define RT_MATH_I64_MIN (-9223372036854775807LL - 1)
+// 2^63, the first double that is past the end of the integer range.
+#define RT_MATH_I64_LIMIT 9223372036854775808.0
+
+static int64_t rt_math_truncate_i64(double value) {
+    // The conversion rounds toward zero. The caller has already made sure
+    // the value is inside the range of an integer.
+    return (int64_t)value;
+}
+
+int64_t rt_math_floor(double value) {
+    if (value != value) return 0;
+    if (value >= RT_MATH_I64_LIMIT) return RT_MATH_I64_MAX;
+    if (value < -RT_MATH_I64_LIMIT) return RT_MATH_I64_MIN;
+    int64_t whole = rt_math_truncate_i64(value);
+    if (value < 0.0 && (double)whole != value) whole -= 1;
+    return whole;
+}
+
+int64_t rt_math_ceil(double value) {
+    if (value != value) return 0;
+    if (value >= RT_MATH_I64_LIMIT) return RT_MATH_I64_MAX;
+    if (value < -RT_MATH_I64_LIMIT) return RT_MATH_I64_MIN;
+    int64_t whole = rt_math_truncate_i64(value);
+    if (value > 0.0 && (double)whole != value) whole += 1;
+    return whole;
+}
+
+int64_t rt_math_round(double value) {
+    if (value != value) return 0;
+    if (value >= RT_MATH_I64_LIMIT) return RT_MATH_I64_MAX;
+    if (value < -RT_MATH_I64_LIMIT) return RT_MATH_I64_MIN;
+    int64_t whole = rt_math_truncate_i64(value);
+    // The difference is exact: a double below 2^52 has an exact fractional
+    // part, and a double at or above it has none.
+    double difference = value - (double)whole;
+    if (difference >= 0.5) return whole + 1;
+    if (difference <= -0.5) return whole - 1;
+    return whole;
+}
+
 double rt_math_trunc(double value) { return trunc(value); }
-double rt_math_fabs(double value) { return fabs(value); }
 double rt_math_fmod(double x, double y) { return fmod(x, y); }
 double rt_math_remainder(double x, double y) { return remainder(x, y); }
 double rt_math_fma(double x, double y, double z) { return fma(x, y, z); }
@@ -78,53 +141,6 @@ double rt_math_inf(void) { return INFINITY; }
 double rt_math_neg_inf(void) { return -INFINITY; }
 double rt_math_nan(void) { return NAN; }
 double rt_math_epsilon(void) { return DBL_EPSILON; }
-
-static int64_t gcd_i64(int64_t a, int64_t b) {
-    while (b != 0) {
-        int64_t t = b;
-        b = a % b;
-        a = t;
-    }
-    return a >= 0 ? a : -a;
-}
-
-static int64_t lcm_i64(int64_t a, int64_t b) {
-    if (a == 0 || b == 0) return 0;
-    int64_t g = gcd_i64(a, b);
-    return (a / g) * b;
-}
-
-static int64_t factorial_i64(int64_t n) {
-    int64_t result = 1;
-    for (int64_t i = 2; i <= n; i++) {
-        result *= i;
-    }
-    return result;
-}
-
-int64_t rt_math_gcd(int64_t a, int64_t b) { return gcd_i64(a, b); }
-int64_t rt_math_lcm(int64_t a, int64_t b) { return lcm_i64(a, b); }
-int64_t rt_math_factorial(int64_t n) {
-    if (n < 0) return 0;
-    return factorial_i64(n);
-}
-int64_t rt_math_isqrt(int64_t n) {
-    if (n < 0) return 0;
-    return (int64_t)sqrt((double)n);
-}
-int64_t rt_math_perm(int64_t n, int64_t k) {
-    if (k < 0 || k > n) return 0;
-    return factorial_i64(n) / factorial_i64(n - k);
-}
-int64_t rt_math_comb(int64_t n, int64_t k) {
-    if (k < 0 || k > n) return 0;
-    if (k > n - k) k = n - k;
-    int64_t result = 1;
-    for (int64_t i = 1; i <= k; i++) {
-        result = result * (n - k + i) / i;
-    }
-    return result;
-}
 
 double rt_math_hypot(double x, double y) { return hypot(x, y); }
 
@@ -181,91 +197,6 @@ double rt_math_sumprod(void *p, void *q) {
 // Simple leaf functions for call_overhead benchmark
 int64_t rt_math_leaf_add(int64_t a, int64_t b) { return a + b; }
 int64_t rt_math_leaf_mul(int64_t a, int64_t b) { return a * b; }
-
-int64_t rt_math_sum_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    int64_t total = 0;
-    for (int64_t i = 0; i < len; i++) {
-        total += rt_list_get_i64(list, i);
-    }
-    return total;
-}
-
-int64_t rt_math_min_list_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    if (len <= 0) return 0;
-    int64_t result = rt_list_get_i64(list, 0);
-    for (int64_t i = 1; i < len; i++) {
-        int64_t value = rt_list_get_i64(list, i);
-        if (value < result) result = value;
-    }
-    return result;
-}
-
-int64_t rt_math_max_list_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    if (len <= 0) return 0;
-    int64_t result = rt_list_get_i64(list, 0);
-    for (int64_t i = 1; i < len; i++) {
-        int64_t value = rt_list_get_i64(list, i);
-        if (value > result) result = value;
-    }
-    return result;
-}
-
-double rt_math_mean_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    if (len <= 0) return 0.0;
-    return (double)rt_math_sum_i64(list) / (double)len;
-}
-
-double rt_math_variance_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    if (len <= 0) return 0.0;
-    double mean = rt_math_mean_i64(list);
-    double total = 0.0;
-    for (int64_t i = 0; i < len; i++) {
-        double delta = (double)rt_list_get_i64(list, i) - mean;
-        total += delta * delta;
-    }
-    return total / (double)len;
-}
-
-double rt_math_stddev_i64(void *list) {
-    return sqrt(rt_math_variance_i64(list));
-}
-
-static void sort_i64(int64_t *values, int64_t len) {
-    for (int64_t i = 1; i < len; i++) {
-        int64_t key = values[i];
-        int64_t j = i - 1;
-        while (j >= 0 && values[j] > key) {
-            values[j + 1] = values[j];
-            j--;
-        }
-        values[j + 1] = key;
-    }
-}
-
-double rt_math_median_i64(void *list) {
-    int64_t len = rt_list_len(list);
-    if (len <= 0) return 0.0;
-    if (len > INT64_MAX / (int64_t)sizeof(int64_t)) return 0.0;
-    int64_t *copy = (int64_t *)pal_alloc(len * (int64_t)sizeof(int64_t));
-    if (!copy) return 0.0;
-    for (int64_t i = 0; i < len; i++) {
-        copy[i] = rt_list_get_i64(list, i);
-    }
-    sort_i64(copy, len);
-    double result;
-    if ((len & 1) == 1) {
-        result = (double)copy[len / 2];
-    } else {
-        result = ((double)copy[(len / 2) - 1] + (double)copy[len / 2]) / 2.0;
-    }
-    pal_free(copy);
-    return result;
-}
 
 void *rt_math_range_i64(int64_t end) {
     return rt_math_range_step_i64(0, end, 1);
