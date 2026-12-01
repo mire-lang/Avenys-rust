@@ -2,6 +2,8 @@ pal_channel_close: void (struct pal_handle) -- unsupported C ABI type `struct pa
 pal_channel_create: struct pal_handle () -- unsupported C ABI type `struct pal_handle`
 pal_channel_recv: struct pal_bytes_t (struct pal_handle) -- unsupported C ABI type `struct pal_bytes_t`
 pal_channel_send: int64_t (struct pal_handle, const void *, long) -- unsupported C ABI type `struct pal_handle`
+pal_channel_transfer: struct pal_handle (struct pal_handle) -- unsupported C ABI type `struct pal_handle`
+pal_channel_wait: int64_t (struct pal_handle, long) -- unsupported C ABI type `struct pal_handle`
 pal_dir_close: void (struct pal_handle) -- unsupported C ABI type `struct pal_handle`
 pal_dir_next: struct pal_dir_entry_t (struct pal_handle) -- unsupported C ABI type `struct pal_dir_entry_t`
 pal_dir_next_into: void (struct pal_handle, pal_dir_entry_t *) -- unsupported C ABI type `struct pal_handle`
