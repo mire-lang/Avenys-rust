@@ -37,11 +37,11 @@ PATH="$tmp/mocks:/usr/bin:/bin" \
   bash "$installer_dir/install.sh" --from-source >"$tmp/install.log"
 
 grep -q 'install -y -qq curl wget git build-essential pkg-config' "$tmp/apt.log"
-grep -q 'install -y -qq clang-22 llvm-22 lld-22 llvm-22-dev llvm-22-tools' "$tmp/apt.log"
+grep -q 'install -y -qq clang-23 llvm-23 lld-23 llvm-23-tools' "$tmp/apt.log"
 grep -q -- '-qO- https://apt.llvm.org/llvm.sh' "$tmp/wget.log"
 if grep -q 'llvm-dev' "$tmp/apt.log"; then
-    echo "source installer requested the unpinned llvm-dev package" >&2
+    echo "source installer requested an LLVM development package" >&2
     exit 1
 fi
 
-echo "source installer LLVM 22 package test passed"
+echo "source installer LLVM 23 package test passed"

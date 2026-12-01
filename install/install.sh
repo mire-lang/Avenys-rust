@@ -353,11 +353,13 @@ install_deps() {
             build)
                 $SUDO apt-get install -y -qq curl wget git build-essential pkg-config \
                     libssl-dev libsodium-dev zlib1g-dev libzstd-dev libarchive-dev tcc patchelf
-                # Avenys requires LLVM 22. Add the official LLVM apt repository
-                # so source installs work on Ubuntu releases whose base repos
-                # do not yet provide that major version.
-                wget -qO- https://apt.llvm.org/llvm.sh | $SUDO bash -s -- 22
-                $SUDO apt-get install -y -qq clang-22 llvm-22 lld-22 llvm-22-dev llvm-22-tools
+                # The compiler shells out to the LLVM tools (`opt`, `llc`,
+                # `llvm-ar`) and to clang/lld; it does not link libLLVM. The
+                # tools are enough, and any recent major version works, so no
+                # development package or `llvm-config` is needed. Install the
+                # version the project is tested against.
+                wget -qO- https://apt.llvm.org/llvm.sh | $SUDO bash -s -- 23
+                $SUDO apt-get install -y -qq clang-23 llvm-23 lld-23 llvm-23-tools
                 ;;
             runtime)
                 $SUDO apt-get install -y -qq \
@@ -813,25 +815,20 @@ if [ "$FROM_SOURCE" = "1" ]; then
         printf "\n"
         log_info "Building mire compiler..."
         cd avenys
-        llvm_config=""
-        for candidate in llvm-config-22 llvm-config; do
-            if command -v "$candidate" >/dev/null 2>&1; then
-                candidate_path=$(command -v "$candidate")
-                candidate_version=$("$candidate_path" --version 2>/dev/null || true)
-                case "$candidate_version" in
-                    22|22.*) llvm_config="$candidate_path"; break ;;
-                esac
-            fi
+        # The compiler shells out to the LLVM tools at build time; it does not
+        # link libLLVM, so no development package or `llvm-config` is required.
+        # Accept whatever major version is installed: the IR the compiler emits
+        # is the same for LLVM 22 and 23.
+        missing_llvm=""
+        for tool in opt llc; do
+            command -v "$tool" >/dev/null 2>&1 || missing_llvm="$missing_llvm $tool"
         done
-        if [ -z "$llvm_config" ]; then
-            log_error "LLVM 22 development tools are required to build Mire (install llvm-22-dev/llvm22-devel)"
+        if [ -n "$missing_llvm" ]; then
+            log_error "LLVM tools not found:$missing_llvm (install the llvm package, e.g. llvm/llvm-devel)"
             exit 1
         fi
-        llvm_prefix=$("$llvm_config" --prefix)
-        llvm_version=$("$llvm_config" --version)
-        log_info "Using LLVM $llvm_version from $llvm_prefix"
-        export LLVM_CONFIG_PATH="$llvm_config"
-        export LLVM_SYS_221_PREFIX="$llvm_prefix"
+        llvm_version=$(llc --version 2>/dev/null | awk '/LLVM version/ {print $3; exit}')
+        log_info "Using LLVM tools${llvm_version:+ $llvm_version} from $(command -v llc)"
         cargo build --release
         if [ -f target/release/mire ]; then
             cp target/release/mire "$BIN_DIR/mire"
