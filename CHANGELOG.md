@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **The compiler no longer links LLVM.** `inkwell` was declared in
+  `Cargo.toml` but never used in the source; depending on it pulled in
+  `llvm-sys` and pinned the build to one LLVM major version. The compiler only
+  runs the LLVM tools (`opt`, `llc`, `llvm-ar`) and clang/lld, so any recent
+  LLVM major works and no `llvm-config` or development headers are needed.
+  CI, the source installer and the riscv64 script install LLVM 23 (22 on the
+  riscv64 ports image, which has no 23), the version the compiler is tested
+  with.
+
 ## 4.4.48 - 2026-11-30
 
 ### Added

@@ -16,7 +16,9 @@
 #
 # WHY ubuntu:26.04: apt.llvm.org ships no riscv64 packages, but Ubuntu 26.04
 # (resolute) provides llvm-22 / llvm-22-dev / clang-22 / lld-22 for riscv64 in
-# its ports repo. Inkwell's `llvm22-1` feature requires LLVM >= 22, < 23.
+# its ports repo. The compiler only runs the LLVM tools (`opt`, `llc`,
+# `llvm-ar`); it does not link libLLVM, so the tools' major version is not a
+# build constraint and 22 is fine here.
 
 set -e
 
@@ -48,7 +50,6 @@ if ! command -v rustc >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
-export LLVM_CONFIG_PATH=/usr/bin/llvm-config-22
 
 case "$MODE" in
     compiler)
