@@ -575,6 +575,11 @@ double  rt_math_atan2(double y, double x);
 double  rt_math_asin(double value);
 double  rt_math_acos(double value);
 double  rt_math_sqrt(double value);
+// Compatibility entries: mire-lib 2.1.0-beta still names these two from
+// `mire::aux::pal`, so they stay even though `mire::runtime::math` has the
+// Mire implementations.
+double  rt_math_pow(double base, double exponent);
+double  rt_math_fabs(double value);
 int64_t rt_math_round(double value);
 int64_t rt_math_floor(double value);
 int64_t rt_math_ceil(double value);
