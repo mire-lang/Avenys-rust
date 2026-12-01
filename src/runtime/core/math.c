@@ -33,6 +33,13 @@ double rt_math_atan(double value) { return atan(value); }
 // prebuilt package asks for cannot be taken away without breaking it.
 double rt_math_sqrt(double value) { return sqrt(value); }
 
+// The power and the absolute value stay for the same reason: mire-lib
+// 2.1.0-beta still names `rt_math_pow` and `rt_math_fabs` from
+// `mire::aux::pal`. The new `mire::runtime::math` implements both in Mire,
+// and it is the one a program should call.
+double rt_math_pow(double base, double exponent) { return pow(base, exponent); }
+double rt_math_fabs(double value) { return fabs(value); }
+
 // ── Rounding ───────────────────────────────────────────────────────────────
 //
 // The compiler's `round`, `floor` and `ceil` builtins reach these three.
