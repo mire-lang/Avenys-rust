@@ -1,4 +1,5 @@
 use super::*;
+use crate::canonical_fn_name;
 
 pub(crate) fn prefix_loaded_statements_scoped(
     statements: Vec<ExpandedStatement>,
@@ -575,7 +576,38 @@ impl<'a> ModuleRenamer<'a> {
     }
 
     fn should_prefix(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
-        self.module_symbols.contains(name) && !is_shadowed(scope_stack, name) && !name.contains('.')
+        if self.module_symbols.contains(name) && !is_shadowed(scope_stack, name) && !name.contains('.')
+        {
+            return true;
+        }
+        self.should_prefix_nested_group(name, scope_stack)
+    }
+
+    /// Whether a call to a nested group of this module needs the module prefix.
+    ///
+    /// The parser normalizes `group::child` to `group.child` while the
+    /// declaration keeps the `::`, so the call arrives here spelled with a
+    /// dot and the declaration with two colons. Both name the same symbol,
+    /// and the call needs the prefix the declaration is given — otherwise a
+    /// loaded module cannot call a group of its own.
+    ///
+    /// Only a symbol the module declares itself is eligible. A symbol whose
+    /// name already carries a dot was prefixed by an inner load, and the
+    /// calls that reach it are already spelled the way that prefix made
+    /// them, so they are left alone.
+    fn should_prefix_nested_group(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
+        if !name.contains('.') {
+            return false;
+        }
+        // A local binding of the same name is a value, not a namespace: the
+        // call is a method call on the local and not a call into the group.
+        let head = name.split('.').next().unwrap_or(name);
+        if is_shadowed(scope_stack, head) {
+            return false;
+        }
+        self.module_symbols
+            .iter()
+            .any(|symbol| !symbol.contains('.') && canonical_fn_name(symbol) == name)
     }
 
     pub(super) fn rename_data_type(
@@ -771,4 +803,162 @@ fn statement_bindings(statement: &Statement) -> Vec<String> {
         _ => {}
     }
     bindings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::ast::{DataType, Expression, Identifier, Visibility};
+    use std::path::PathBuf;
+
+    fn function(name: &str, body: Vec<Statement>) -> Statement {
+        Statement::Function {
+            name: name.to_string(),
+            attributes: vec![],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body,
+            return_type: DataType::None,
+            visibility: Visibility::Public,
+            is_method: false,
+            name_line: 0,
+            name_column: 0,
+        }
+    }
+
+    fn call(name: &str) -> Expression {
+        Expression::Call {
+            name: name.to_string(),
+            args: vec![],
+            type_args: vec![],
+            name_line: 0,
+            name_column: 0,
+            data_type: DataType::Unknown,
+        }
+    }
+
+    fn statement_name(statement: &Statement) -> String {
+        match statement {
+            Statement::Function { name, .. } => name.clone(),
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    fn called_name(statement: &Statement) -> String {
+        match statement {
+            Statement::Function {
+                body,
+                ..
+            } => match body.as_slice() {
+                [Statement::Return(Some(Expression::Call { name, .. }))] => name.clone(),
+                _ => panic!("expected a function returning a call, got {statement:?}"),
+            },
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    /// A loaded module calls a group of its own.
+    ///
+    /// The parser normalizes `group::child` to `group.child` while the
+    /// declaration keeps the `::`, so the call has to be given the module
+    /// prefix the declaration is given. Without that the call reaches the
+    /// backend as `group.child` while the function lives at
+    /// `module.group.child`, and the call does not resolve.
+    #[test]
+    fn a_loaded_module_calls_a_group_of_its_own() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![
+            ExpandedStatement {
+                statement: function("list::total", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: function(
+                    "mean",
+                    vec![Statement::Return(Some(call("list.total")))],
+                ),
+                origin,
+            },
+        ];
+
+        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
+            "/pkg/src/math.mire",
+        ));
+
+        assert_eq!(statement_name(&prefixed[0].statement), "math.list::total");
+        assert_eq!(called_name(&prefixed[1].statement), "math.list.total");
+    }
+
+    /// A name that already carries a prefix was prefixed by an inner load and
+    /// must not be prefixed a second time.
+    #[test]
+    fn an_already_prefixed_name_is_not_prefixed_again() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "mean",
+                vec![Statement::Return(Some(call("math.list.total")))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
+            "/pkg/src/math.mire",
+        ));
+
+        assert_eq!(called_name(&prefixed[0].statement), "math.list.total");
+    }
+
+    /// A call into a module the file loaded is not a call into a group of
+    /// this module, and keeps the name the loaded module gave it.
+    #[test]
+    fn a_call_into_a_loaded_module_keeps_its_name() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "total",
+                vec![Statement::Return(Some(call("vec.get.i64")))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
+            "/pkg/src/math.mire",
+        ));
+
+        assert_eq!(called_name(&prefixed[0].statement), "vec.get.i64");
+    }
+
+    /// A local binding of the same name is a value, not a namespace.
+    #[test]
+    fn a_local_binding_shadows_a_group_name() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "mean",
+                vec![Statement::Return(Some(Expression::Identifier(Identifier {
+                    name: "list.total".to_string(),
+                    data_type: DataType::Unknown,
+                    line: 0,
+                    column: 0,
+                })))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
+            "/pkg/src/math.mire",
+        ));
+
+        match &prefixed[0].statement {
+            Statement::Function { body, .. } => match body.as_slice() {
+                [Statement::Return(Some(Expression::Identifier(identifier)))] => {
+                    assert_eq!(identifier.name, "list.total");
+                }
+                _ => panic!("expected an identifier, got {:?}", prefixed[0].statement),
+            },
+            other => panic!("expected an identifier, got {other:?}"),
+        }
+    }
 }
