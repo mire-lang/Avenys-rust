@@ -320,6 +320,12 @@ the complete vector.
 
 ### Math (`rt_math_*`)
 
+The arithmetic the language can express is in Mire now: the square root,
+the power, the exponential, the logarithm, the integer arithmetic and the
+reductions over a list of numbers live in `mire::runtime`. The symbols
+below are the part the language has no expression for, plus the rounding
+the compiler's `round`, `floor` and `ceil` builtins reach.
+
 | Symbol | Return | Description |
 |--------|--------|-------------|
 | `rt_math_pi()` | `f64` | pi |
@@ -328,24 +334,13 @@ the complete vector.
 | `rt_math_sin(value)` | `f64` | Sine |
 | `rt_math_cos(value)` | `f64` | Cosine |
 | `rt_math_tan(value)` | `f64` | Tangent |
-| `rt_math_sqrt(value)` | `f64` | Square root |
-| `rt_math_pow(base, exp)` | `f64` | Power |
-| `rt_math_log(value)` | `f64` | Natural log |
-| `rt_math_log10(value)` | `f64` | Base-10 log |
-| `rt_math_exp(value)` | `f64` | Exponential |
 | `rt_math_atan2(y, x)` | `f64` | Arctangent |
 | `rt_math_asin(value)` | `f64` | Arc sine |
 | `rt_math_acos(value)` | `f64` | Arc cosine |
+| `rt_math_sqrt(value)` | `f64` | Square root (kioto still names it; `mire::runtime::math` has its own) |
 | `rt_math_round(value)` | `i64` | Round |
 | `rt_math_floor(value)` | `i64` | Floor |
 | `rt_math_ceil(value)` | `i64` | Ceiling |
-| `rt_math_sum_i64(list)` | `i64` | Sum |
-| `rt_math_min_list_i64(list)` | `i64` | Min |
-| `rt_math_max_list_i64(list)` | `i64` | Max |
-| `rt_math_mean_i64(list)` | `f64` | Mean |
-| `rt_math_variance_i64(list)` | `f64` | Variance |
-| `rt_math_stddev_i64(list)` | `f64` | Std dev |
-| `rt_math_median_i64(list)` | `f64` | Median |
 | `rt_math_range_i64(end)` | `*mut` | Range |
 | `rt_math_range_between_i64(start, end)` | `*mut` | Range |
 | `rt_math_range_step_i64(start, end, step)` | `*mut` | Range |
@@ -359,13 +354,6 @@ the complete vector.
 | `rt_math_neg_inf()` | `f64` | Negative infinity |
 | `rt_math_nan()` | `f64` | NaN |
 | `rt_math_epsilon()` | `f64` | Epsilon |
-| `rt_math_comb(n, k)` | `i64` | Combinations |
-| `rt_math_factorial(n)` | `i64` | Factorial |
-| `rt_math_gcd(a, b)` | `i64` | GCD |
-| `rt_math_isqrt(n)` | `i64` | Integer sqrt |
-| `rt_math_lcm(a, b)` | `i64` | LCM |
-| `rt_math_perm(n, k)` | `i64` | Permutations |
-| `rt_math_fabs(value)` | `f64` | Absolute value |
 | `rt_math_fmod(x, y)` | `f64` | Modulo |
 | `rt_math_remainder(x, y)` | `f64` | IEEE remainder |
 | `rt_math_trunc(value)` | `f64` | Truncate |

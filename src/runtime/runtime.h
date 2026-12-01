@@ -557,6 +557,12 @@ char   *rt_arr_join(void *arr, int64_t count, const char *sep);
 
 // ═══════════════════════════════════════════════════════════════════════
 //  8. Math operations
+//
+//  The arithmetic the language can express is in Mire now: the square
+//  root, the power, the exponential, the logarithm, the integer arithmetic
+//  and the reductions over a list of numbers live in `mire::runtime`.
+//  What is declared here is the part the language has no expression for,
+//  plus the rounding the compiler's builtins reach.
 // ═══════════════════════════════════════════════════════════════════════
 
 double  rt_math_pi(void);
@@ -565,24 +571,13 @@ double  rt_math_tau(void);
 double  rt_math_sin(double value);
 double  rt_math_cos(double value);
 double  rt_math_tan(double value);
-double  rt_math_sqrt(double value);
-double  rt_math_pow(double base, double exponent);
-double  rt_math_log(double value);
-double  rt_math_log10(double value);
-double  rt_math_exp(double value);
 double  rt_math_atan2(double y, double x);
 double  rt_math_asin(double value);
 double  rt_math_acos(double value);
+double  rt_math_sqrt(double value);
 int64_t rt_math_round(double value);
 int64_t rt_math_floor(double value);
 int64_t rt_math_ceil(double value);
-int64_t rt_math_sum_i64(void *list);
-int64_t rt_math_min_list_i64(void *list);
-int64_t rt_math_max_list_i64(void *list);
-double  rt_math_mean_i64(void *list);
-double  rt_math_variance_i64(void *list);
-double  rt_math_stddev_i64(void *list);
-double  rt_math_median_i64(void *list);
 void   *rt_math_range_i64(int64_t end);
 void   *rt_math_range_between_i64(int64_t start, int64_t end);
 void   *rt_math_range_step_i64(int64_t start, int64_t end, int64_t step);
@@ -605,16 +600,7 @@ double  rt_math_neg_inf(void);
 double  rt_math_nan(void);
 double  rt_math_epsilon(void);
 
-// Number-theoretic functions
-int64_t rt_math_comb(int64_t n, int64_t k);
-int64_t rt_math_factorial(int64_t n);
-int64_t rt_math_gcd(int64_t a, int64_t b);
-int64_t rt_math_isqrt(int64_t n);
-int64_t rt_math_lcm(int64_t a, int64_t b);
-int64_t rt_math_perm(int64_t n, int64_t k);
-
 // Float manipulation
-double  rt_math_fabs(double value);
 double  rt_math_fmod(double x, double y);
 double  rt_math_remainder(double x, double y);
 double  rt_math_trunc(double value);
