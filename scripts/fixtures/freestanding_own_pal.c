@@ -19,5 +19,8 @@ void _start(void) {
                      :
                      : "r"(code)
                      : "edi", "eax", "memory");
-    __builtin_unreachable();
+    /* The syscall never returns. The loop keeps the function well formed for
+     * compilers that do not provide `__builtin_unreachable` (tcc 0.9.27). */
+    for (;;) {
+    }
 }

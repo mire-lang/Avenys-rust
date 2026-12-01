@@ -42,5 +42,8 @@ extern int main(int argc, char **argv);
 void _start(void) {
     int code = main(0, 0);
     MIRE_EXIT(code);
-    __builtin_unreachable();
+    /* The syscall never returns. The loop keeps the function well formed for
+     * compilers that do not provide `__builtin_unreachable` (tcc 0.9.27). */
+    for (;;) {
+    }
 }
