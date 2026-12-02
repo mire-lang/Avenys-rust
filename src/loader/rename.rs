@@ -9,7 +9,7 @@ pub(crate) fn prefix_loaded_statements_scoped(
     let mut symbols_by_prefix: HashMap<String, HashSet<String>> = HashMap::new();
     for statement in &statements {
         let prefix = statement_prefix(module_name, module_path, &statement.origin);
-        if let Some(name) = statement_export_name(&statement.statement) {
+        if let Some(name) = statement_prefixable_name(&statement.statement) {
             symbols_by_prefix
                 .entry(prefix)
                 .or_default()
@@ -33,6 +33,32 @@ pub(crate) fn prefix_loaded_statements_scoped(
             statement
         })
         .collect()
+}
+
+/// The name a top-level declaration contributes to its module's symbol set.
+///
+/// Exported (`pub`) declarations get the module prefix so consumers can reach
+/// them. Private declarations must be prefixed too: a private helper is
+/// module-scoped, and two modules that both define `name_offset` or `close`
+/// would otherwise collapse into a single symbol at link time. Whichever
+/// module happened to be loaded first would silently supply the body for
+/// both, which is exactly the kind of bug that depends on load order.
+fn statement_prefixable_name(statement: &Statement) -> Option<&str> {
+    if let Statement::ExternFunction { lib_name, .. } = statement
+        && lib_name == "c"
+    {
+        // A C extern keeps its symbol name and the renamer never prefixes its
+        // declaration, so it must not enter the set that prefixes calls.
+        return None;
+    }
+    if let Some(name) = statement_export_name(statement) {
+        return Some(name);
+    }
+    match statement {
+        // The entry point is looked up by its bare name.
+        Statement::Function { name, .. } if name != "main" => Some(name.as_str()),
+        _ => None,
+    }
 }
 
 fn statement_prefix(module_name: &str, module_path: &Path, origin: &Path) -> String {
@@ -827,6 +853,22 @@ mod tests {
         }
     }
 
+    fn private_function(name: &str, body: Vec<Statement>) -> Statement {
+        Statement::Function {
+            name: name.to_string(),
+            attributes: vec![],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body,
+            return_type: DataType::None,
+            visibility: Visibility::Private,
+            is_method: false,
+            name_line: 0,
+            name_column: 0,
+        }
+    }
+
     fn call(name: &str) -> Expression {
         Expression::Call {
             name: name.to_string(),
@@ -960,5 +1002,41 @@ mod tests {
             },
             other => panic!("expected an identifier, got {other:?}"),
         }
+    }
+
+    /// Private top-level helpers are module-scoped.
+    ///
+    /// Two modules may legitimately both define a private `helper`. Without a
+    /// prefix the two declarations collapse into one symbol, and whichever
+    /// module was loaded first silently supplies the body for both — a bug
+    /// that depends on load order. The declaration and every call to it must
+    /// carry the module prefix.
+    #[test]
+    fn a_private_helper_is_scoped_to_its_module() {
+        let load = |module: &str| {
+            let path = PathBuf::from(format!("/pkg/src/{module}.mire"));
+            let statements = vec![
+                ExpandedStatement {
+                    statement: private_function("helper", vec![Statement::Return(None)]),
+                    origin: path.clone(),
+                },
+                ExpandedStatement {
+                    statement: private_function(
+                        "caller",
+                        vec![Statement::Return(Some(call("helper")))],
+                    ),
+                    origin: path.clone(),
+                },
+            ];
+            prefix_loaded_statements_scoped(statements, module, &path)
+        };
+
+        let alpha = load("alpha");
+        let beta = load("beta");
+
+        assert_eq!(statement_name(&alpha[0].statement), "alpha.helper");
+        assert_eq!(called_name(&alpha[1].statement), "alpha.helper");
+        assert_eq!(statement_name(&beta[0].statement), "beta.helper");
+        assert_eq!(called_name(&beta[1].statement), "beta.helper");
     }
 }
