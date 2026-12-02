@@ -1039,4 +1039,60 @@ mod tests {
         assert_eq!(statement_name(&beta[0].statement), "beta.helper");
         assert_eq!(called_name(&beta[1].statement), "beta.helper");
     }
+
+    /// A call inside a `use!` wrapper is renamed like any other call.
+    ///
+    /// The wrapper names a symbol of another module, so its own name is left
+    /// alone; the arguments are expressions of the current module, and a
+    /// private helper among them needs the module prefix. Without it the call
+    /// and the declaration carry two different names and the call does not
+    /// resolve.
+    #[test]
+    fn a_private_helper_called_inside_a_use_macro_is_prefixed() {
+        let origin = PathBuf::from("/pkg/src/registry.mire");
+        let statements = vec![
+            ExpandedStatement {
+                statement: private_function("sc", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: private_function(
+                    "caller",
+                    vec![Statement::Return(Some(Expression::UseMacro {
+                        inner: Box::new(Expression::Call {
+                            name: "util::trim_value".to_string(),
+                            args: vec![call("sc")],
+                            type_args: vec![],
+                            name_line: 0,
+                            name_column: 0,
+                            data_type: DataType::Unknown,
+                        }),
+                    }))],
+                ),
+                origin,
+            },
+        ];
+
+        let prefixed = prefix_loaded_statements_scoped(statements, "registry", &PathBuf::from(
+            "/pkg/src/registry.mire",
+        ));
+
+        assert_eq!(statement_name(&prefixed[0].statement), "registry.sc");
+        match &prefixed[1].statement {
+            Statement::Function { body, .. } => match body.as_slice() {
+                [Statement::Return(Some(Expression::UseMacro { inner }))] => match inner.as_ref() {
+                    Expression::Call { name, args, .. } => {
+                        assert_eq!(name, "util::trim_value");
+                        match args.as_slice() {
+                            [Expression::Call { name, .. }] => assert_eq!(name, "registry.sc"),
+                            other => panic!("expected a call, got {other:?}"),
+                        }
+                    }
+                    other => panic!("expected a call, got {other:?}"),
+                },
+                other => panic!("expected a use! expression, got {other:?}"),
+            },
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
 }
