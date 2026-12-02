@@ -1,4 +1,4 @@
-use super::builtins::{builtin_to_pal, compile_pal_builtin};
+use super::builtins::{builtin_pal_target, compile_pal_builtin};
 use super::resolve::{coerce_to, coerce_to_bool, resolve_named_call, resolve_typed};
 use super::types::{llvm_type_str, render_struct_llvm_type};
 use super::{LlvmCtx, VEC_GROW_PUSH_I64, sanitize_fn_name, tmp_extra, tmp_result};
@@ -676,7 +676,9 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                         _ => String::new(),
                     }
                 }
-            } else if name_opt == Some("thread.join") {
+            } else if name_opt == Some("thread.join")
+                && !ctx.defined_fn_names.contains("thread.join")
+            {
                 if args.is_empty() {
                     let result = tmp_result(ctx, "i64", inst.result);
                     format!("%t{result} = call i64 @pal_thread_join(i64 0, ptr null)")
@@ -692,7 +694,7 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                     let result_id = tmp_result(ctx, "i64", inst.result);
                     format!("%t{result_id} = ptrtoint ptr {ret_ptr} to i64")
                 }
-            } else if let Some(llvm_name) = builtin_to_pal(name_opt.unwrap_or("")) {
+            } else if let Some(llvm_name) = builtin_pal_target(name_opt.unwrap_or(""), ctx) {
                 compile_pal_builtin(inst, args, llvm_name, ctx, &mut extra)
             } else if name_opt == Some("call") {
                 // Indirect call via function pointer

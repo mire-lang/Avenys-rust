@@ -1,5 +1,15 @@
+use super::types::llvm_type_str;
 use super::{LlvmCtx, const_str, sanitize_fn_name, tmp_extra, tmp_result};
 use crate::compiler::mir::{MirConst, MirValue};
+
+/// Whether an LLVM type is a whole number.
+///
+/// Only the whole numbers are converted when a call hands an argument to a
+/// parameter of another width: the pointers, the strings and the floating
+/// point values keep the type they were lowered with.
+fn is_integer_type(ty: &str) -> bool {
+    matches!(ty, "i8" | "i16" | "i32" | "i64" | "i128")
+}
 
 pub(crate) fn resolve_typed(val: &MirValue, ctx: &mut LlvmCtx) -> (String, String) {
     match val {
@@ -66,14 +76,30 @@ pub(crate) fn resolve_named_call(
     is_str_return: bool,
 ) -> String {
     let mut arg_strs = Vec::new();
-    for a in args {
+    // The callee tells how wide each of its arguments is, and an argument
+    // of another width is converted before it is handed over: a call passes
+    // its arguments in registers, and a narrower value in a wider register
+    // is not the value the callee asked for.
+    let expected_types = ctx.fn_param_types.get(name).cloned().unwrap_or_default();
+    for (index, a) in args.iter().enumerate() {
         let (v, t) = resolve_typed(a, ctx);
         if t == "i1" {
             let zext = tmp_extra(ctx, "i64");
             extra.push(format!("{} = zext i1 {} to i64", zext, v));
             arg_strs.push(format!("i64 {}", zext));
-        } else {
-            arg_strs.push(format!("{} {}", t, v));
+            continue;
+        }
+        match expected_types.get(index) {
+            Some(expected) => {
+                let expected = llvm_type_str(expected);
+                if expected != t && is_integer_type(&t) && is_integer_type(&expected) {
+                    let converted = coerce_to(&v, &t, &expected, ctx, extra);
+                    arg_strs.push(format!("{} {}", expected, converted));
+                } else {
+                    arg_strs.push(format!("{} {}", t, v));
+                }
+            }
+            None => arg_strs.push(format!("{} {}", t, v)),
         }
     }
     let (fn_name, needs_env) = if let Some(wrapper) = ctx.extern_wrapper_names.get(name) {

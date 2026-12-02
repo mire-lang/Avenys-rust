@@ -3,6 +3,22 @@ use super::types::llvm_type_str;
 use super::{LlvmCtx, tmp_extra, tmp_result};
 use crate::compiler::mir::{MirInst, MirOp, MirValue};
 
+/// The PAL symbol a builtin call lowers to, unless the program defines the
+/// name itself.
+///
+/// A function the program defines wins over the compiler's built-in. The
+/// built-ins below name the symbols the C platform layer exported, and the
+/// standard library now defines those same names in Mire (`cpu.count`,
+/// `random.fill`, `mem.process`, ...): a program that calls `cpu.count`
+/// means the function it wrote, not the symbol the C library happens to
+/// export.
+pub(crate) fn builtin_pal_target(name: &str, ctx: &LlvmCtx) -> Option<&'static str> {
+    if ctx.defined_fn_names.contains(name) {
+        return None;
+    }
+    builtin_to_pal(name)
+}
+
 /// Maps a builtin function name to its PAL/LLVM callee name.
 pub(crate) fn builtin_to_pal(name: &str) -> Option<&'static str> {
     match name {
