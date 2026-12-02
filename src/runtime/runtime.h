@@ -313,6 +313,13 @@ int64_t rt_pal_listener_recv(int64_t listener, char *buffer, int64_t capacity);
 void rt_pal_socket_close(int64_t socket);
 void rt_pal_listener_close(int64_t listener);
 
+// ── The working directory the program started in ───────────────────────────
+// The sandbox root is the directory the program was started in, so the
+// runtime captures it before the user code runs. The value is borrowed: it
+// belongs to the runtime.
+void        rt_capture_startup_cwd(void);
+const char *rt_startup_cwd(void);
+
 // ── Sandbox policy bridges ──
 // The `pal_sbx_*` accessors are [BORROWED]; these `rt_` wrappers exist so they
 // cross into Mire without the compiler treating them as owned buffers. See the
