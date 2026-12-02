@@ -94,12 +94,12 @@ jobs:
           path: owl-src
           ref: fix/owl-dependency-resolve-segfault
 
-      - name: Checkout mire stdlib (mire@2.1.4-beta release branch)
+      - name: Checkout mire stdlib (mire main)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire-src
-          ref: release/2.1.4-beta
+          ref: main
 
       - name: Download compiler artifact for owl build
         uses: actions/download-artifact@v4

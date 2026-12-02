@@ -95,15 +95,14 @@ jobs:
           path: kioto-src
           ref: main
 
-      # The standard library is pinned to its release branch: `main` still
-      # carries 2.1.0-beta, whose `rt_vecs_unique` has no return type and
-      # whose `pal_random_fill` prototype disagrees with Kioto's.
-      - name: Checkout mire stdlib (mire@2.1.4-beta release branch)
+      # The standard library is taken from `main`: 2.1.4-beta is merged there
+      # and carries the whole platform layer written in Mire.
+      - name: Checkout mire stdlib (mire main)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire-src
-          ref: release/2.1.4-beta
+          ref: main
 
       - name: Setup local mire stdlib for tests
         run: |
@@ -229,12 +228,12 @@ jobs:
           path: owl-src
           ref: fix/owl-dependency-resolve-segfault
 
-      - name: Checkout mire stdlib (mire@2.1.4-beta, PAL bindings + nested namespaces)
+      - name: Checkout mire stdlib (mire main, PAL bindings + nested namespaces)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire
-          ref: release/2.1.4-beta
+          ref: main
 
       - name: Setup owl dependencies
         run: |
