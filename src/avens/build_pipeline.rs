@@ -704,13 +704,15 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
     // Scan IR for used symbols (used for both tier enforcement and selective .c compilation).
     let mut used = collect_used_symbols(&ir);
-    // The generated native entry point initializes the sandbox before calling
-    // user code. Keep its runtime source in the selective minimal-runtime set
-    // even though the call is injected below this scan.
+    // The generated native entry point captures the working directory and
+    // initializes the platform layer before calling user code. Keep their
+    // runtime sources in the selective minimal-runtime set even though the
+    // calls are injected below this scan.
     // Not for a freestanding build: there the entry point is emitted without
-    // the handshake, so claiming the symbol made every `none` build report a
+    // the handshake, so claiming the symbols made every `none` build report a
     // runtime dependency it does not have.
     if !matches!(options.c_defs.runtime, RuntimeTier::None) {
+        used.runtime.insert("rt_capture_startup_cwd".to_string());
         used.runtime.insert("rt_sbx_init".to_string());
     }
     // The tier contract itself is enforced further down, against the final IR:
@@ -855,20 +857,25 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 .find(|line| line.contains("define") && line.contains("@fn_main("))
                 .map(|line| line.split_whitespace().nth(1) == Some("void"))
                 .unwrap_or(false);
-            // The sandbox handshake and the argc/argv globals belong to the
+            // The startup handshake and the argc/argv globals belong to the
             // runtime. Emitting them for every tier made `none` unusable: each
-            // program referenced rt_sbx_init, and a tier that links no runtime
-            // sources could never resolve it. A freestanding build gets a bare
-            // entry point that calls user code and nothing else.
+            // program referenced rt_capture_startup_cwd, and a tier that links no
+            // runtime sources could never resolve it. A freestanding build gets a
+            // bare entry point that calls user code and nothing else.
             let freestanding = matches!(options.c_defs.runtime, RuntimeTier::None);
             if !freestanding {
+                ir.push_str("\ndeclare void @rt_capture_startup_cwd()\n");
                 ir.push_str("\ndeclare void @rt_sbx_init()\n");
             }
             ir.push_str("\n\ndefine i32 @main(i32 %argc, ptr %argv) {\n");
             if !freestanding {
-                // Capture the sandbox root before user code can perform any host
-                // filesystem operation. The runtime bridge preserves the PAL's
-                // fail-closed NULL semantics while binding the process to cwd.
+                // Capture the working directory before user code can perform any
+                // host filesystem operation: the sandbox root is the directory
+                // the program was started in.
+                ir.push_str("  call void @rt_capture_startup_cwd()\n");
+                // The platform layer of the C runtime registers its backend
+                // here: the constructor that would do it is not always emitted
+                // by every C compiler.
                 ir.push_str("  call void @rt_sbx_init()\n");
                 ir.push_str("  store i32 %argc, ptr @.argc\n");
                 ir.push_str("  store ptr %argv, ptr @.argv\n");
