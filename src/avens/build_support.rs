@@ -1333,6 +1333,9 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
     //
     if sym.starts_with("rt_time_elapsed_ms") {
         Some("core/time.c")
+    } else if sym.starts_with("rt_startup_cwd") || sym.starts_with("rt_capture_startup_cwd") {
+        // The working directory the program started in.
+        Some("core/startup.c")
     } else if sym.starts_with("rt_math_random") {
         Some("core/random.c")
     } else if sym.starts_with("rt_math_") {
@@ -1459,6 +1462,7 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
             "core/math.c" => &["collections/vec/vecs.c", "core/bytes.c"],
             "core/random.c" => &[],
             "core/time.c" => &["core/strings.c", "memory/allocator/managed.c"],
+            "core/startup.c" => &[],
             "core/mire_types.c" => &[
                 "core/strings.c",
                 "memory/allocator/managed.c",
