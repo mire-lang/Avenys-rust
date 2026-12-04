@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Removed
+- **The C platform layer.** `src/pal/` is gone: the header, the Linux and
+  WASI backends, the dispatch layer and the generated extern inventory. The
+  compiler no longer carries a platform layer of its own, so there is no
+  `pal_*` symbol in the runtime, no platform source to select for a build and
+  no platform directory in the release artifact.
+- **The Python tooling.** `palace/tools/extract_externs.py` and the tests
+  beside it are gone. The extern inventory was a copy of a header that the
+  compiler no longer has; the platform layer is Mire code now, and the
+  standard library's own suite covers it.
+- **The PAL checks in CI.** The ABI inventory, the extern-compile check, the
+  Unix-domain socket smoke test and the runtime smoke tests that went through
+  the platform layer are gone with the layer they tested.
+
 ### Changed
 - **The compiler no longer links LLVM.** `inkwell` was declared in
   `Cargo.toml` but never used in the source; depending on it pulled in
@@ -11,6 +25,22 @@
   CI, the source installer and the riscv64 script install LLVM 23 (22 on the
   riscv64 ports image, which has no 23), the version the compiler is tested
   with.
+- **The platform layer is in the standard library.** It is written in Mire, in
+  `mire/src/pal/`, one file per category, and it reaches the host through the
+  C library. A program loads the category it wants:
+  `load mire::pal::fs`. The compiler is left with the runtime — the language's
+  own services, named `rt_*`.
+- **The runtime is free of platform calls.** The standard streams, the
+  machine primitives, the startup capture, the thread, the font and the
+  WebSocket handshake are the runtime's own now, and they reach the host
+  directly. The runtime's `pal_bridge/` is gone.
+
+### Fixed
+- **A static library builds.** The static path passed `--target` to `llc`,
+  which is not one of llc's options: llc refused the command line and the
+  compiler reported a broken pipe on the IR instead of the option llc
+  complained about. The target is passed as `-mtriple` now, the way every
+  other artifact passes it.
 
 ## 4.4.48 - 2026-11-30
 

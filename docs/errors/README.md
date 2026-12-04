@@ -542,13 +542,15 @@ want.
 - Warnings are **off by default** - enable with `--show-warn`
 - Warnings can be promoted to errors with `-W <code>` or `--warnings-as-errors`
 - Error codes are version-stable within a major release
-- Runtime errors use `PAL_ERR_*` codes from the PAL layer (see [PAL](../pal/README.md))
+- Runtime errors report the code the runtime raised; a program that reaches the
+  platform layer reads the platform's own error codes from
+  `mire::pal::err` (see [The platform layer](../pal/README.md))
 
 ---
 
 ## Related
 
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Compiler CLI](../compiler/README.md)
 - [Avenys Documentation Index](../README.md)
 
