@@ -2,13 +2,12 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "pal.h"
 
 char *rt_io_read_line(void);
 
 char *ireru(const char *prompt) {
     if (prompt && *prompt) {
-        (void)pal_stdio_write(1, prompt, (int64_t)strlen(prompt));
+        (void)rt_stream_write(1, prompt, (int64_t)strlen(prompt));
     }
     // Share the read buffer with the stdin APIs below. Mixing getchar() with
     // descriptor-level reads can hide buffered bytes from rt_io_available().
@@ -40,7 +39,7 @@ static int io_buffer_reserve(char **buffer, size_t *capacity,
         }
         new_capacity *= 2;
     }
-    char *resized = (char *)pal_realloc(*buffer, (int64_t)new_capacity);
+    char *resized = (char *)rt_realloc(*buffer, (int64_t)new_capacity);
     if (!resized) return 0;
     *buffer = resized;
     *capacity = new_capacity;
@@ -50,7 +49,7 @@ static int io_buffer_reserve(char **buffer, size_t *capacity,
 static int64_t io_input_available(void) {
     if (g_read_pos < g_read_len) return 1;
     if (g_read_eof) return 0;
-    return pal_stdin_available() > 0 ? 1 : 0;
+    return rt_stream_available() > 0 ? 1 : 0;
 }
 
 static size_t io_read_fill(void) {
@@ -59,7 +58,7 @@ static size_t io_read_fill(void) {
     g_read_pos = 0;
     g_read_len = 0;
     for (;;) {
-        int64_t got = pal_stdin_read(g_read_buf, sizeof(g_read_buf));
+        int64_t got = rt_stream_read(g_read_buf, sizeof(g_read_buf));
         if (got > 0) {
             g_read_len = (size_t)got;
             return g_read_len;
@@ -91,7 +90,7 @@ static int io_read_peek(const char **out, size_t *out_len) {
 
 char *rt_io_read_line(void) {
     size_t cap = 128, len = 0;
-    char *buf = (char *)pal_alloc((int64_t)cap);
+    char *buf = (char *)rt_malloc((int64_t)cap);
     if (!buf) return rt_managed_from_slice("", 0);
     const char *chunk;
     size_t chunk_len;
@@ -106,13 +105,13 @@ char *rt_io_read_line(void) {
     }
     if (len > 0 && buf[len - 1] == '\r') len--;
     char *result = rt_managed_from_slice(buf, len);
-    pal_free(buf);
+    free(buf);
     return result;
 }
 
 char *rt_io_read_bytes(int64_t count) {
     if (count <= 0) return rt_managed_from_slice("", 0);
-    char *buf = (char *)pal_alloc(count);
+    char *buf = (char *)rt_malloc(count);
     if (!buf) return rt_managed_from_slice("", 0);
     size_t total = 0;
     while (total < (size_t)count) {
@@ -126,13 +125,13 @@ char *rt_io_read_bytes(int64_t count) {
         g_read_pos += take;
     }
     char *result = rt_managed_from_slice(buf, total);
-    pal_free(buf);
+    free(buf);
     return result;
 }
 
 char *rt_io_read_all(void) {
     size_t cap = 8192, len = 0;
-    char *buf = (char *)pal_alloc((int64_t)cap);
+    char *buf = (char *)rt_malloc((int64_t)cap);
     if (!buf) return rt_managed_from_slice("", 0);
     for (;;) {
         const char *chunk;
@@ -144,7 +143,7 @@ char *rt_io_read_all(void) {
         g_read_pos += chunk_len;
     }
     char *result = rt_managed_from_slice(buf, len);
-    pal_free(buf);
+    free(buf);
     return result;
 }
 
@@ -159,9 +158,9 @@ int64_t rt_io_available(void) {
 int64_t rt_io_wait(int64_t timeout_ms) {
     if (g_read_pos < g_read_len) return 1;
     if (g_read_eof) return 0;
-    return pal_stdin_wait(timeout_ms) > 0 ? 1 : 0;
+    return rt_stream_wait(timeout_ms) > 0 ? 1 : 0;
 }
 
 int64_t rt_io_is_tty(void) {
-    return pal_stdin_is_tty() > 0 ? 1 : 0;
+    return rt_stream_is_tty() > 0 ? 1 : 0;
 }

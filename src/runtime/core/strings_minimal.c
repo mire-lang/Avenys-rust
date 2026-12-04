@@ -1,5 +1,4 @@
 #include "runtime.h"
-#include "pal.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,16 +12,16 @@
 
 static void *minimal_allocate(size_t size) {
     if (size > (size_t)INT64_MAX) return NULL;
-    return pal_alloc((int64_t)size);
+    return rt_malloc((int64_t)size);
 }
 
 static void *minimal_reallocate(void *pointer, size_t size) {
     if (size > (size_t)INT64_MAX) return NULL;
-    return pal_realloc(pointer, (int64_t)size);
+    return rt_realloc(pointer, (int64_t)size);
 }
 
 static void minimal_release(void *pointer) {
-    pal_free(pointer);
+    free(pointer);
 }
 
 static char *minimal_duplicate(const char *value) {

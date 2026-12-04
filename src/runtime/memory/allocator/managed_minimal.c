@@ -1,5 +1,4 @@
 #include "runtime.h"
-#include "pal.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -36,7 +35,7 @@ static bool minimal_registry_add(void *ptr) {
         if (g_managed_alloc_cap > SIZE_MAX / 2) return false;
         size_t new_cap = g_managed_alloc_cap ? g_managed_alloc_cap * 2 : MINIMAL_REGISTRY_INITIAL_CAP;
         if (new_cap > (size_t)INT64_MAX / sizeof(void *)) return false;
-        void **new_arr = (void **)pal_realloc(
+        void **new_arr = (void **)rt_realloc(
             g_managed_allocations, (int64_t)(new_cap * sizeof(void *)));
         if (!new_arr) return false;
         g_managed_allocations = new_arr;
@@ -73,7 +72,7 @@ char *rt_strdup_raw(const char *src) {
     if (!src) src = "";
     size_t len = strlen(src);
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     memcpy(out, src, len + 1);
     return out;
@@ -81,7 +80,7 @@ char *rt_strdup_raw(const char *src) {
 
 char *rt_strdup_raw_n(const char *src, size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     if (len) memcpy(out, src, len);
     out[len] = '\0';
@@ -91,7 +90,7 @@ char *rt_strdup_raw_n(const char *src, size_t len) {
 char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
     int needed = snprintf(NULL, 0, fmt, value);
     if (needed < 0) return rt_strdup_raw("");
-    char *out = (char *)pal_alloc((int64_t)needed + 1);
+    char *out = (char *)rt_malloc((int64_t)needed + 1);
     if (!out) return rt_strdup_raw("");
     snprintf(out, (size_t)needed + 1, fmt, value);
     return out;
@@ -99,11 +98,11 @@ char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
 
 char *rt_managed_alloc(size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     out[len] = '\0';
     if (!minimal_registry_add(out)) {
-        pal_free(out);
+        free(out);
         return NULL;
     }
     return out;
@@ -153,7 +152,7 @@ void rt_managed_free(char *value) {
         return;
     }
     minimal_registry_remove(value);
-    pal_free(value);
+    free(value);
 }
 
 void rt_managed_cleanup_all(void) {}
