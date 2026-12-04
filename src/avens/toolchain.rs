@@ -694,23 +694,87 @@ fn link_failed_on_gnu_stack_note(output: &std::process::Output) -> bool {
     stderr.contains("section type conflict") && stderr.contains(".note.GNU-stack")
 }
 
-/// Drop `.note.GNU-stack` from the IR object and run the same link again.
+/// A number that tells one link attempt's scratch directory from another's.
+///
+/// The scratch directory holds the stripped copies of the archives on the link
+/// line, and it is removed when the link is done. Two links that ran at the
+/// same time - a test suite building several binaries - shared one directory
+/// when it was named after the process alone, and the first link to finish
+/// took the copies the second link was still using away from it.
+fn next_gnu_stack_scratch_id() -> u64 {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Drop `.note.GNU-stack` from every object and archive on the link line and
+/// run the same link again.
+///
+/// The note is the disagreement: LLVM writes it as a PROGBITS section, the C
+/// library's startup objects write it as a NOTE section, and tcc merges the
+/// two by name and refuses the pair. The IR object is one half of it; an
+/// archive that contributes a member is the other, because the member carries
+/// the note the compiler that built the archive wrote.
+///
+/// An archive belongs to the project, so it is copied rather than rewritten:
+/// the copy is what the link sees, and the file on disk stays as it was.
 fn retry_link_without_gnu_stack_note(
     tcc_path: &str,
     link_args: &[std::ffi::OsString],
     ir_object: &Path,
 ) -> Result<std::process::Output> {
-    if let Err(err) = strip_gnu_stack_note(ir_object) {
-        return Err(MireError::new(ErrorKind::Runtime {
-            span: crate::error::Span::unknown(),
-            message: format!(
-                "tcc rejected the LLVM object over .note.GNU-stack and the section \
-                 could not be removed: {}",
-                err
-            ),
-        }));
+    let scratch = std::env::temp_dir().join(format!(
+        "mire-gnu-stack-{}-{}",
+        std::process::id(),
+        next_gnu_stack_scratch_id()
+    ));
+    let _ = std::fs::create_dir_all(&scratch);
+    let mut replacement: Vec<std::ffi::OsString> = Vec::with_capacity(link_args.len());
+    for arg in link_args {
+        let path = Path::new(arg);
+        let is_object = path.is_file()
+            && matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("o") | Some("a")
+            );
+        if !is_object {
+            replacement.push(arg.clone());
+            continue;
+        }
+        if path == ir_object {
+            // The IR object is the compiler's own scratch file: it can be
+            // rewritten in place.
+            if let Err(err) = strip_gnu_stack_note(path) {
+                let _ = std::fs::remove_dir_all(&scratch);
+                return Err(MireError::new(ErrorKind::Runtime {
+                    span: crate::error::Span::unknown(),
+                    message: format!(
+                        "tcc rejected the LLVM object over .note.GNU-stack and the section \
+                         could not be removed: {}",
+                        err
+                    ),
+                }));
+            }
+            replacement.push(arg.clone());
+            continue;
+        }
+        // The archive is the project's own file: it is copied into the scratch
+        // directory and the copy is stripped.
+        let Some(name) = path.file_name() else {
+            replacement.push(arg.clone());
+            continue;
+        };
+        let copy = scratch.join(name);
+        let stripped = std::fs::copy(path, &copy)
+            .ok()
+            .filter(|_| strip_gnu_stack_note(&copy).is_ok());
+        match stripped {
+            Some(_) => replacement.push(copy.into_os_string()),
+            None => replacement.push(arg.clone()),
+        }
     }
-    run_link(tcc_path, link_args)
+    let output = run_link(tcc_path, &replacement);
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(output?)
 }
 
 fn strip_gnu_stack_note(object: &Path) -> std::io::Result<()> {
