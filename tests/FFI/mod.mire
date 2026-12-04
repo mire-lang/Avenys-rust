@@ -125,11 +125,11 @@ pub fn ffi_ptr_add_of_null_stays_null: () :bool {
 // authorising the tool home is a SECOND root rather than a widening of the
 // first. These tests pin both halves: the exception is narrow, and it does not
 // become a general escape.
+//
+// The policy lives in the standard library now, in `mire::pal::sbx`: it is
+// written in Mire and reaches the machine through the C library.
 
-extern fn rt_sbx_get_root: () :str lib "c"
-extern fn rt_sbx_set_tool_home: (path :&str) lib "c"
-extern fn rt_sbx_get_tool_home: () :str lib "c"
-extern fn pal_sbx_permit: (path :&str) :bool lib "c"
+load mire::pal::sbx
 
 // A path under the tool home is allowed ONLY once the home has been authorised.
 // Before that, the default is to deny, which is what every program that never
@@ -137,7 +137,7 @@ extern fn pal_sbx_permit: (path :&str) :bool lib "c"
 @[test]
 pub fn sbx_the_tool_home_is_denied_until_it_is_authorised: () :bool {
     set home = "/tmp" :str
-    return !pal_sbx_permit(home)
+    return !sbx::permit(home)
 }
 
 @[test]
@@ -145,42 +145,42 @@ pub fn sbx_authorising_the_tool_home_permits_it: () :bool {
     /! A directory that exists, because the grant is stored resolved and a path
         whose deepest existing ancestor is "/" would collapse to just that. !/
     set home = "/tmp" :str
-    rt_sbx_set_tool_home(home)
-    set got = rt_sbx_get_tool_home()
+    sbx::set_tool_home(home)
+    set got = sbx::tool_home()
     if got != home { return false }
-    return pal_sbx_permit(home)
+    return sbx::permit(home)
 }
 
 @[test]
 pub fn sbx_authorising_one_home_does_not_open_another: () :bool {
     set home = "/tmp" :str
     set other = "/var/owl_probe_elsewhere" :str
-    rt_sbx_set_tool_home(home)
-    return !pal_sbx_permit(other)
+    sbx::set_tool_home(home)
+    return !sbx::permit(other)
 }
 
 @[test]
 pub fn sbx_traversal_out_of_the_tool_home_is_still_refused: () :bool {
     set home = "/tmp" :str
-    rt_sbx_set_tool_home(home)
+    sbx::set_tool_home(home)
     /! Lexical normalisation happens before the prefix test, so this is a
         denial on the text and not on the filesystem. !/
-    return !pal_sbx_permit("/tmp/../../../etc")
+    return !sbx::permit("/tmp/../../../etc")
 }
 
 @[test]
 pub fn sbx_a_sibling_of_the_tool_home_is_not_under_it: () :bool {
     set home = "/tmp" :str
-    rt_sbx_set_tool_home(home)
+    sbx::set_tool_home(home)
     /! "/tmpX" shares the prefix as a string but is a different
         directory; the prefix test has to require the separator. !/
-    return !pal_sbx_permit("/tmpX")
+    return !sbx::permit("/tmpX")
 }
 
 @[test]
 pub fn sbx_revoking_the_tool_home_denies_it_again: () :bool {
     set home = "/tmp" :str
-    rt_sbx_set_tool_home(home)
-    rt_sbx_set_tool_home("")
-    return !pal_sbx_permit(home)
+    sbx::set_tool_home(home)
+    sbx::set_tool_home("")
+    return !sbx::permit(home)
 }

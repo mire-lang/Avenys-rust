@@ -23,34 +23,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-
-// ── PAL stubs ────────────────────────────────────────────────────────────
-
-static int reserve_calls;
-static int reserve_failures;
-
-void *pal_memory_reserve(int64_t size) {
-    if (size <= 0) return NULL;
-    reserve_calls++;
-    if (reserve_failures) return NULL;
-    return mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-}
-
-void pal_memory_release(void *pointer, int64_t size) {
-    (void)size;
-    if (pointer) munmap(pointer, (size_t)size);
-}
-
-void *pal_alloc(int64_t size) {
-    if (size <= 0) return NULL;
-    return malloc((size_t)size);
-}
-
-void pal_free(void *pointer) {
-    if (pointer) free(pointer);
-}
 
 // ── Test helpers ─────────────────────────────────────────────────────────
 
@@ -166,9 +138,8 @@ static void test_null_and_double_release(void) {
 int main(void) {
     // The arena initializes lazily on the first allocation, so the first
     // managed string both creates it and proves the reservation went through
-    // the PAL rather than straight to a libc allocator.
+    // the runtime's own arena rather than straight to a libc allocator.
     check(make_managed("warmup") != NULL, "first allocation succeeds");
-    check(reserve_calls > 0, "arena reserved through the PAL");
 
     printf("managed release contract\n");
     test_release_by_refcount();

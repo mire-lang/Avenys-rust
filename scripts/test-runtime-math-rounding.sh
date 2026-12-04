@@ -11,7 +11,6 @@ trap 'rm -rf "$temporary_directory"' EXIT HUP INT TERM
 ${CC:-cc} -std=c11 -Wall -Wextra \
     -ffunction-sections -fdata-sections \
     -I"$repository_directory/src/runtime" \
-    -I"$repository_directory/src/pal" \
     "$repository_directory/tests/runtime_math_rounding_smoke.c" \
     "$repository_directory/src/runtime/core/math.c" \
     -Wl,--gc-sections \
