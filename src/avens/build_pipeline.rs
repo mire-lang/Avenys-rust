@@ -411,7 +411,8 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     let phase_load = build_start.elapsed().as_millis() as u64;
     progress_phase("load", source_filename, phase_load, phase_load);
     let source_file_hash = source_hash(source);
-    let dep_fingerprint = dependency_fingerprint(&loaded.files);
+    let policy = cache.policy();
+    let dep_fingerprint = dependency_fingerprint(&loaded.files, policy);
     if options.debug_dump
         && let Some(report) =
             cache.analysis_invalidation_report(source_path, source_file_hash, &loaded.program)
@@ -443,6 +444,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             options.c_defs.cflags,
             options.c_defs.libs,
         ),
+        policy,
     );
 
     if let Some(entry) = cache.build_entry(

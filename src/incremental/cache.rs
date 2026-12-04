@@ -663,6 +663,10 @@ fn collect_referenced_blobs(base_dir: &Path) -> Result<HashSet<String>> {
 pub struct IncrementalCache {
     cache_dir: PathBuf,
     settings: CacheSettings,
+    /// The security policy in force when the cache was opened. The keys of
+    /// the cached answers carry it: an answer under another policy is an
+    /// answer to another question.
+    policy: u64,
     // In-memory state (hot cache). Cold entries live as meta files on disk.
     files: HashMap<String, FileMeta>,
     analyses: HashMap<String, AnalysisMeta>,
@@ -741,6 +745,7 @@ impl IncrementalCache {
         Ok(Self {
             cache_dir,
             settings,
+            policy: security_fingerprint(),
             files,
             analyses,
             builds,
@@ -752,8 +757,12 @@ impl IncrementalCache {
         })
     }
 
-    pub fn save(&mut self) -> Result<()> {
-        for key in self.files.keys() {
+    /// The security policy in force when the cache was opened.
+    pub fn policy(&self) -> u64 {
+        self.policy
+    }
+
+    pub fn save(&mut self) -> Result<()> {        for key in self.files.keys() {
             if let Some(meta) = self.files.get(key) {
                 write_file_meta(&self.cache_dir, key, meta)?;
             }
@@ -933,7 +942,7 @@ impl IncrementalCache {
         }
 
         let key = analysis_cache_key(source_path, source_hash, dep_fingerprint);
-        let latest_key = latest_analysis_key(source_path);
+        let latest_key = latest_analysis_key(source_path, self.policy);
         let units = analysis_units_for_program(program);
         let stored = StoredAnalysisPayload {
             outcome: StoredAnalysisOutcome::Success(StoredAnalyzedProgram {
@@ -1004,7 +1013,7 @@ impl IncrementalCache {
         }
 
         let key = analysis_cache_key(source_path, source_hash, dep_fingerprint);
-        let latest_key = latest_analysis_key(source_path);
+        let latest_key = latest_analysis_key(source_path, self.policy);
         let units = analysis_units_for_program(program);
         let stored = StoredAnalysisPayload {
             outcome: StoredAnalysisOutcome::Error(error.into()),
@@ -1076,7 +1085,7 @@ impl IncrementalCache {
         source_path: &Path,
         _source_hash: u64,
     ) -> Option<CachedAnalysisSnapshot> {
-        let key = latest_analysis_key(source_path);
+        let key = latest_analysis_key(source_path, self.policy);
         let meta = self.analyses.get(&key)?;
         let blob = read_blob(
             &self.cache_dir,
@@ -1289,7 +1298,7 @@ impl IncrementalCache {
         source_path: &Path,
         _source_hash: u64,
     ) -> Option<Vec<AnalysisUnitMetadata>> {
-        let key = latest_analysis_key(source_path);
+        let key = latest_analysis_key(source_path, self.policy);
         let meta = self.analyses.get(&key)?;
         let blob = read_blob(
             &self.cache_dir,
