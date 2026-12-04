@@ -229,6 +229,13 @@ The official registry is at `mire-lang/libs`. Multi-version support:
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 
+### Unreleased
+**The platform layer moves to the standard library**
+- **The C platform layer is gone.** `src/pal/` is deleted, and with it the `pal_*` symbols in the runtime. The compiler keeps the runtime — the language's own services, named `rt_*` — and nothing else.
+- **The platform layer is in the standard library.** It is written in Mire, in `mire/src/pal/`, one file per category: `load mire::pal::fs` and the calls are `fs::exists(path)`. It reaches the host through the C library.
+- **The Python tooling is gone.** The extern inventory was a copy of a header that no longer exists; the standard library's own suite covers the layer now.
+- **A static library builds.** The static path passed `--target` to `llc`, which is not one of llc's options, and the compiler reported a broken pipe instead of the option llc complained about.
+
 ### v4.4.48 - 2026-11-30
 **Extern declarations agree, environment bridge**
 - **Conflicting `extern fn` declarations are reported.** The function table keeps one signature per symbol name, so two packages that declared the same C symbol with different Mire types silently overwrote each other and the second package was type-checked against a prototype it never wrote. The conflict now fails with `E0005` at the second declaration, naming the first one; identical redeclarations stay legal.

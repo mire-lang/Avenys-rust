@@ -1,6 +1,6 @@
 # Avenys Documentation
 
-> Complete reference for the Avenys compiler, the Mire programming language, and the PAL/runtime infrastructure.
+> Complete reference for the Avenys compiler, the Mire programming language, and the runtime infrastructure.
 
 Version: **4.4.48**
 Status: **Stable**
@@ -21,7 +21,7 @@ This directory contains all reference documentation for the Avenys/Mire toolchai
 | 4 | [Errors](errors/README.md) | All compiler error and warning codes |
 | 5 | [FAQ](faq/README.md) | Frequently asked questions |
 | 6 | [Libraries](lib/README.md) | Library creation, dependencies, Owl integration |
-| 7 | [PAL](pal/README.md) | Platform Abstraction Layer with tests |
+| 7 | [Platform layer](pal/README.md) | The platform layer, in the Mire standard library |
 | 8 | [Runtime](rt/README.md) | Runtime tiers and verified symbol reference |
 | 9 | [Syntax](syntax/README.md) | Language syntax topics |
 | 10 | [WASM](wasm/README.md) | WebAssembly and WASI support |
@@ -39,7 +39,7 @@ This directory contains all reference documentation for the Avenys/Mire toolchai
 
 ## Symbols verified against source
 
-All runtime symbols documented in the [RT section](rt/README.md) are extracted directly from `src/runtime/runtime.h`. All PAL symbols are extracted from `src/pal/pal.h`. All error codes are extracted from `src/error/diagnostic.rs`. Every documented symbol exists in the compiled source.
+All runtime symbols documented in the [RT section](rt/README.md) are extracted directly from `src/runtime/runtime.h`. The platform layer is documented in the [platform section](pal/README.md), and it lives in the Mire standard library, in `mire/src/pal/`. All error codes are extracted from `src/error/diagnostic.rs`. Every documented symbol exists in the compiled source.
 
 ---
 

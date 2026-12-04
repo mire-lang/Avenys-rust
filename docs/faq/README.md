@@ -41,7 +41,7 @@ owl run
 Check that all dependencies are in `--lib-dir` or `owl.toml [dependencies]`. Common causes:
 - Missing `load` statements in source
 - Stale `bin/.cache` - run `rm -rf bin/.cache`
-- Incompatible PAL ABI version
+- A standard library that does not publish the category the program loads
 
 ### What does "use of undefined value '@foo'" mean?
 
@@ -54,7 +54,7 @@ Use `mire debug --ir` to inspect the generated IR.
 
 ### Why does `mire build` produce a very large binary?
 
-Check `[build].runtime` in `owl.toml`. `runtime = "minimal"` links only the runtime and PAL units your program actually references. Use `runtime = "none"` to reduce size further. There is no `full` tier: it was removed after measurement showed it produced the same binary behavior at roughly 74% of the size, so `runtime = "full"` now resolves to `minimal`.
+Check `[build].runtime` in `owl.toml`. `runtime = "minimal"` links only the runtime units your program actually references. Use `runtime = "none"` to reduce size further. There is no `full` tier: it was removed after measurement showed it produced the same binary behavior at roughly 74% of the size, so `runtime = "full"` now resolves to `minimal`.
 
 ### How do I debug compilation errors?
 
@@ -127,14 +127,16 @@ match result {
 The runtime tier controls which `rt_*` functions are linked into your binary. Two
 tiers: `minimal` and `none`.
 
-`minimal` is demand-driven. The compiler scans the generated IR, keeps only the
-runtime units the program references, and adds PAL sources only when a PAL
-symbol is actually called. A third tier, `full`, used to compile every runtime
-and PAL source regardless of use. It was measured against `minimal` on the C2
+`minimal` is demand-driven. The compiler scans the generated IR and keeps only the
+runtime units the program references. A third tier, `full`, used to compile every
+runtime source regardless of use. It was measured against `minimal` on the C2
 allocation kernel and the panic diagnostic smoke — identical output, identical
 diagnostics, roughly 74% of the binary size, and no measurable runtime
 difference — and removed. A configuration that still says `runtime = "full"`
 resolves to `minimal` rather than failing.
+
+The platform layer is not part of any tier: it lives in the Mire standard
+library, in Mire code, and the compiler has no platform sources to select.
 
 ### How do I use zero runtime?
 
@@ -146,9 +148,10 @@ nostdlib = true
 artifact = "bin"
 ```
 
-A freestanding build links no Mire runtime, no PAL and no C library. The
+A freestanding build links no Mire runtime and no C library. The
 program provides what it uses: the runtime helpers, the C library functions
-the compiler emits, the PAL functions it calls, and the `_start` entry point.
+the compiler emits, the C library functions the platform layer calls, and the
+`_start` entry point.
 The compiler checks this before the link and names the symbols that are
 missing. The result is a static ELF with no interpreter, no dynamic symbols
 and no unresolved symbols.
@@ -157,8 +160,8 @@ See [Runtime tiers](../rt/README.md) for the full contract.
 
 ### Why does my freestanding build report missing symbols?
 
-The `none` tier links neither the runtime nor the PAL, so a program that
-prints, allocates, or calls a PAL function has to implement those functions
+The `none` tier links neither the runtime nor the C library, so a program that
+prints, allocates, or calls the platform layer has to implement those functions
 in a `[c]` source. The compiler lists the symbols it could not find. The
 standard macros a project declares are not a problem: the ones the program
 does not call are dropped from the binary.
@@ -249,7 +252,7 @@ perf stat ./bin/release/main
 
 - [Compiler CLI](../compiler/README.md)
 - [Runtime Config](../rt/README.md)
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Avenys/Mire Docs Index](../README.md)
 
 ---
