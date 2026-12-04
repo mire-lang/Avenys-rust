@@ -49,8 +49,9 @@ processor count and the entropy come from WASI where WASI has them.
 
 The platform layer lives in the Mire standard library and reaches the host
 through the C library. The categories that need a host the C library does not
-have — processes, sockets, Unix-domain sockets — have no meaning under WASI
-and are not implemented. See [The platform layer](../pal/README.md).
+have — processes, sockets, Unix-domain sockets — do not link under WASI:
+`fork`, `socket` and `bind` are not in the C library there. See [The platform
+layer](../pal/README.md).
 
 ---
 

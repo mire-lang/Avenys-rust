@@ -51,9 +51,9 @@ standard streams, the panic hook. Those symbols are named `rt_*` and live in
 | names | `fs::exists` | `rt_managed_from_slice` |
 
 The platform layer calls libc through `extern fn ... lib "c"` declarations that
-live in one place, `mire/src/pal/host.mire`. The runtime bindings that the
-platform layer uses — the managed allocator and the byte accessors — are
-declared in `mire/src/aux/pal`.
+live in one place, `mire/src/pal/host.mire`. The runtime symbols it reaches —
+the managed allocator and the byte accessors — are declared beside them, so
+the layer's own surface is one file.
 
 ---
 
@@ -248,9 +248,10 @@ The `extern_libs` list must contain `"c"`.
 ## The WASI target
 
 A WebAssembly program reaches the host through the WASI preview 1 imports.
-The runtime's stream, machine and thread modules have WASI variants; the
+The runtime's stream, machine and thread modules have WASI variants. The
 platform layer's host-only categories — processes, sockets, Unix-domain
-sockets — have no meaning there and are not implemented.
+sockets — do not link under WASI: the C library there has no `fork`, no
+`socket` and no `bind`.
 
 See [WASI](../wasm/README.md) for the import table.
 
