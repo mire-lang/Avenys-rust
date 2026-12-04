@@ -67,6 +67,36 @@ impl TypeChecker {
         }
     }
 
+    /// Leave the innermost scope without handing its bindings to the parent.
+    ///
+    /// A function body is a scope of its own: its parameters and its locals
+    /// belong to the function and are gone when it returns. `pop_scope`
+    /// merges a block into its parent, which is what a block wants, but a
+    /// function must not do that: the merge made every later function see
+    /// the names of an earlier one. A leaked name that is also the prefix
+    /// of a module turned a qualified call (`secret.secret_bytes`) into a
+    /// method call on the leaked variable.
+    pub(super) fn discard_scope(&mut self) {
+        if self.scopes.len() > 1 {
+            self.scopes.pop();
+        }
+        if self.struct_scopes.len() > 1 {
+            self.struct_scopes.pop();
+        }
+        if self.ref_scopes.len() > 1 {
+            self.ref_scopes.pop();
+        }
+        if self.function_alias_scopes.len() > 1 {
+            self.function_alias_scopes.pop();
+        }
+        if self.function_value_sig_scopes.len() > 1 {
+            self.function_value_sig_scopes.pop();
+        }
+        if self.constant_scopes.len() > 1 {
+            self.constant_scopes.pop();
+        }
+    }
+
     pub(super) fn insert_var(&mut self, name: String, data_type: DataType, is_mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, (data_type, is_mutable));
