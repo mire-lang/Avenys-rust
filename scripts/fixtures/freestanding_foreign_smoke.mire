@@ -1,0 +1,16 @@
+// A program that reaches for a symbol the compiler does not provide.
+//
+// The freestanding tier links neither the runtime nor the C library, so this
+// build cannot succeed: the symbol has to come from a [c] source the project
+// declares. The compiler says so before the link, instead of letting the
+// linker report an undefined symbol.
+
+extern fn foreign_count: () :i64 lib "c"
+
+pub fn main: () :i32 {
+    set count = foreign_count()
+    if count == 0 {
+        return 1 :i32
+    }
+    return 0 :i32
+}
