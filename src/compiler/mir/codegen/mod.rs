@@ -8,7 +8,7 @@ use self::types::llvm_type_str;
 use self::wrapper::{collect_used_extern_wrappers, generate_extern_wrapper};
 
 use crate::avens::config::RuntimeTier;
-use crate::avens::{collect_used_symbols, filter_pal_decls};
+use crate::avens::{collect_used_symbols, filter_runtime_decls};
 
 pub(crate) mod builtins;
 pub(crate) mod expr;
@@ -167,7 +167,7 @@ pub fn mir_to_llvm_with_filename(
     // every declaration unconditionally linked symbols no program referenced;
     // measurement found no benefit over emitting only what is used.
     let used = collect_used_symbols(&out.join("\n"));
-    out.extend(filter_pal_decls(&used.pal));
+    out.extend(filter_runtime_decls(&used.runtime));
     out.push(String::new());
     for (name, ty) in &program.globals {
         out.push(format!(
