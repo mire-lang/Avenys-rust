@@ -32,7 +32,7 @@ mod lru;
 mod utils;
 pub(crate) use utils::{
     analysis_cache_key, build_cache_key, latest_analysis_key, manifest_cache_settings,
-    mir_cache_key, normalize_path_key,
+    mir_cache_key, normalize_path_key, security_fingerprint,
 };
 pub use utils::{
     build_fingerprint, cache_file_path, dependency_fingerprint, source_hash, source_hash2,
