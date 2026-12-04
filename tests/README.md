@@ -36,17 +36,21 @@ executable smoke tests live beside each artifact, so a successful link is not
 mistaken for a successful runtime call:
 
 ```text
-mire build ../kioto/code/mod.mire --artifact shared --output tests/libs/kioto/kioto.so
-mire build ../kioto/code/mod.mire --artifact static --output tests/libs/kioto/kioto.a
-mire build ../mire/code/mod.mire --artifact shared --output tests/libs/mire/mire.so
-mire build ../mire/code/mod.mire --artifact static --output tests/libs/mire/mire.a
+mire build ../kioto/src/mod.mr --artifact shared --output tests/libs/kioto/kioto.so
+mire build ../kioto/src/mod.mr --artifact static --output tests/libs/kioto/kioto.a
+mire build ../mire/src/lib.mire --artifact shared --output tests/libs/mire/mire.so
+mire build ../mire/src/lib.mire --artifact static --output tests/libs/mire/mire.a
 cp /usr/lib/libsqlite3.so tests/libs/sqlite/libsqlite3.so
 cp tests/libs/sqlite/libsqlite3.so tests/libs/sqlite/libsqlite3.so.0
 ```
 
+A shared object records the sonames of the libraries it was linked against, so
+a fixture built on one machine does not always link on another. CI builds the
+fixtures on the runner, from the same checkouts the tests use.
+
 The corresponding native checks are:
 
-- `tests/libs/kioto/tests/mod.mire`: calls `pal_cpu_count` from `kioto.so`.
+- `tests/libs/kioto/tests/mod.mire`: calls `rt_cpu_count` from `kioto.so`.
 - `tests/libs/mire/tests/mod.mire`: calls `mire_hash_u64` from `mire.so`.
 - `tests/libs/sqlite/tests/mod.mire`: calls `sqlite3_libversion_number` from
   the copied SQLite shared object.
