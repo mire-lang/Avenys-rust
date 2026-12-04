@@ -37,4 +37,4 @@ use reuse::prepare_program_with_partial_analysis_reuse;
 use toolchain::{compile_binary_from_ir, optimize_ir};
 
 // Re-export dependency collector functions for codegen
-pub(crate) use build_support::{collect_used_symbols, filter_pal_decls};
+pub(crate) use build_support::{collect_used_symbols, filter_runtime_decls};
