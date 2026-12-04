@@ -1,5 +1,15 @@
+use super::types::llvm_type_str;
 use super::{LlvmCtx, const_str, sanitize_fn_name, tmp_extra, tmp_result};
 use crate::compiler::mir::{MirConst, MirValue};
+
+/// Whether an LLVM type is a whole number.
+///
+/// Only the whole numbers are converted when a call hands an argument to a
+/// parameter of another width: the pointers, the strings and the floating
+/// point values keep the type they were lowered with.
+fn is_integer_type(ty: &str) -> bool {
+    matches!(ty, "i8" | "i16" | "i32" | "i64" | "i128")
+}
 
 pub(crate) fn resolve_typed(val: &MirValue, ctx: &mut LlvmCtx) -> (String, String) {
     match val {
@@ -66,14 +76,30 @@ pub(crate) fn resolve_named_call(
     is_str_return: bool,
 ) -> String {
     let mut arg_strs = Vec::new();
-    for a in args {
+    // The callee tells how wide each of its arguments is, and an argument
+    // of another width is converted before it is handed over: a call passes
+    // its arguments in registers, and a narrower value in a wider register
+    // is not the value the callee asked for.
+    let expected_types = ctx.fn_param_types.get(name).cloned().unwrap_or_default();
+    for (index, a) in args.iter().enumerate() {
         let (v, t) = resolve_typed(a, ctx);
         if t == "i1" {
             let zext = tmp_extra(ctx, "i64");
             extra.push(format!("{} = zext i1 {} to i64", zext, v));
             arg_strs.push(format!("i64 {}", zext));
-        } else {
-            arg_strs.push(format!("{} {}", t, v));
+            continue;
+        }
+        match expected_types.get(index) {
+            Some(expected) => {
+                let expected = llvm_type_str(expected);
+                if expected != t && is_integer_type(&t) && is_integer_type(&expected) {
+                    let converted = coerce_to(&v, &t, &expected, ctx, extra);
+                    arg_strs.push(format!("{} {}", expected, converted));
+                } else {
+                    arg_strs.push(format!("{} {}", t, v));
+                }
+            }
+            None => arg_strs.push(format!("{} {}", t, v)),
         }
     }
     let (fn_name, needs_env) = if let Some(wrapper) = ctx.extern_wrapper_names.get(name) {
@@ -124,30 +150,19 @@ pub(crate) fn resolve_named_call(
         };
         arg_strs.insert(0, env_str);
     }
-    // Only wrap PAL functions (pal_*) that return str — they return raw malloc'd char*.
-    let is_pal_str = is_str_return
-        && (name.starts_with("pal_")
-            || name
-                .split_once('.')
-                .is_some_and(|(_, rest)| rest.starts_with("pal_")));
+    // A function that returns a string hands back a managed one: the value is
+    // owned by the caller, and the call only has to make sure of it.
+    //
+    // There used to be a second case here: a function whose name began with
+    // `pal_` was taken to return a raw `char*` the platform layer had
+    // allocated, so the call copied it into a managed string and freed the
+    // raw one. That was the convention of the C platform layer, and the
+    // convention is gone with it: the platform layer is written in Mire now,
+    // and its strings are managed like every other string. A name is not a
+    // type, so the copy-and-free path was a way to free a managed string
+    // twice.
     if is_void {
         format!("call void {}({})", fn_name, arg_strs.join(", "))
-    } else if is_pal_str {
-        // PAL returns raw malloc'd char* — wrap with managed copy and free the raw.
-        let raw_tmp = tmp_extra(ctx, "ptr");
-        let result = tmp_result(ctx, "ptr", result_id);
-        extra.push(format!(
-            "{} = call ptr {}({})",
-            raw_tmp,
-            fn_name,
-            arg_strs.join(", ")
-        ));
-        extra.push(format!(
-            "%t{} = call ptr @rt_managed_from_cstr(ptr {})",
-            result, raw_tmp
-        ));
-        extra.push(format!("call void @free(ptr {})", raw_tmp));
-        String::new() // The result id was already registered by tmp_result
     } else if is_str_return && ll_ret == "ptr" {
         // Regular function returning str: ensure result is managed (copy if literal)
         let raw_tmp = tmp_extra(ctx, "ptr");

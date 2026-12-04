@@ -151,7 +151,13 @@ pub fn inlining(program: &mut MirProgram) -> usize {
             }
         }
 
-        if all_inlined {
+        if all_inlined
+            && !program
+                .functions
+                .iter()
+                .enumerate()
+                .any(|(i, f)| i != callee_idx && has_call_to(f, &callee_name))
+        {
             program.functions.remove(callee_idx);
         }
     }
@@ -386,6 +392,67 @@ mod tests {
         assert!(
             prog.functions[0].blocks.len() > 1,
             "should have inlined blocks"
+        );
+    }
+
+    /// A callee must survive while any call to it remains.
+    ///
+    /// `inline_into` only rewrites calls that sit at the end of a block, so a
+    /// function with both an end-of-block call and a mid-block call reports
+    /// "inlined" after handling the first. Removing the callee then leaves the
+    /// mid-block call pointing at a symbol that no longer exists, and the
+    /// module fails to link.
+    #[test]
+    fn inline_keeps_callee_while_a_mid_block_call_remains() {
+        let helper_call = |result: usize| {
+            inst(
+                result,
+                MirOp::Call(
+                    MirValue::FunctionRef {
+                        name: "helper".into(),
+                        env: Box::new(MirValue::Const(MirConst::None)),
+                    },
+                    vec![],
+                    MirType {
+                        data_type: DataType::I64,
+                    },
+                ),
+            )
+        };
+        let callee = make_func(
+            "helper",
+            vec![block(
+                0,
+                vec![],
+                MirTerminator::Ret(Some(MirValue::Const(MirConst::Int(7)))),
+            )],
+        );
+        let caller = make_func(
+            "main",
+            vec![
+                block(0, vec![helper_call(0)], MirTerminator::Br(1)),
+                block(
+                    1,
+                    vec![
+                        helper_call(1),
+                        inst(2, MirOp::Copy(MirValue::Temp(1))),
+                    ],
+                    MirTerminator::Ret(Some(MirValue::Temp(2))),
+                ),
+            ],
+        );
+        let mut prog = MirProgram {
+            functions: vec![caller, callee],
+            entry_point: None,
+            extern_functions: vec![],
+            extern_libs: vec![],
+            struct_types: HashMap::new(),
+            globals: HashMap::new(),
+        };
+        inlining(&mut prog);
+        assert!(
+            prog.functions.iter().any(|f| f.name == "helper"),
+            "callee still has a call site and must not be removed"
         );
     }
 

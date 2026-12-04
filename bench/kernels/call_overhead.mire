@@ -3,8 +3,8 @@
 // Measures ABI, prologues, epilogues, call optimization, and inlining.
 load mire::str
 
-extern fn rt_math_leaf_add: (a :i64, b :i64) :i64 lib "pal"
-extern fn rt_math_leaf_mul: (a :i64, b :i64) :i64 lib "pal"
+extern fn rt_math_leaf_add: (a :i64, b :i64) :i64 lib "c"
+extern fn rt_math_leaf_mul: (a :i64, b :i64) :i64 lib "c"
 
 pub fn main: () :i32 {
     set seed = SEED_OPACA mut

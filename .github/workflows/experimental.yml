@@ -37,7 +37,6 @@ jobs:
           mkdir -p dist/compiler
           cp target/release/mire dist/compiler/mire
           cp -r src/runtime dist/compiler/runtime
-          cp -r src/pal dist/compiler/pal
           test -f dist/compiler/runtime/core/strings.c
           test -f dist/compiler/runtime/core/time.c
           test -f dist/compiler/runtime/collections/map/maps.c
@@ -45,6 +44,7 @@ jobs:
           test -f dist/compiler/runtime/std/input/input.c
           test -f dist/compiler/runtime/std/output/output.c
           test -f dist/compiler/runtime/std/error/error.c
+          test -f dist/compiler/runtime/std/streams/streams.c
           cd dist
           tar czf ../mire-compiler-riscv64-unknown-linux-gnu.tar.gz compiler/
           cd ..
@@ -80,21 +80,21 @@ jobs:
       - name: Enable QEMU binfmt
         run: docker run --rm --privileged tonistiigi/binfmt --install all
 
-      - name: Checkout kioto (official mire-lang/Kioto master, v2.5.0)
+      - name: Checkout kioto (official mire-lang/Kioto main, v3.1.0)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/Kioto
           path: kioto-src
-          ref: master
+          ref: main
 
-      - name: Checkout owl source (official mire-lang/owl main)
+      - name: Checkout owl source (mire-lang/owl fix/owl-dependency-resolve-segfault)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/owl
           path: owl-src
-          ref: main
+          ref: fix/owl-dependency-resolve-segfault
 
-      - name: Checkout mire stdlib (mire@2.1.0-beta)
+      - name: Checkout mire stdlib (mire main)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib

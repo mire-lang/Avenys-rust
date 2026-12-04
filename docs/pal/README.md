@@ -1,235 +1,151 @@
-# PAL v4 - Platform Abstraction Layer
+# The platform layer
 
-> Capability-based host interaction with tests and examples.
+> The platform layer lives in the Mire standard library, not in the compiler.
 
-Version: **4.4.15**
+Version: **4.4.49**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-12-03**
 
 ---
 
 ## Overview
 
-The **Platform Abstraction Layer (PAL) v4** provides a stable, capability-based interface for host system interaction. All PAL functions use **C ABI** (target platform calling convention) and are declared via `extern fn ... lib "c"`.
+The **platform layer** is the set of services a program uses to reach the
+host: the filesystem, the processes, the sockets, the clock, the environment,
+the secrets, the hashes and the encodings.
 
-### Design Principles
+It is written in Mire, in the standard library, under `mire/src/pal/`. One file
+per category, and a category is a namespace:
 
-- **Capability-based**: Operations require a `pal_root_t` handle (directory capability)
-- **No symlink following**: Symlinks are never traversed; they are unlinked, not entered
-- **Explicit error codes**: `pal_error_code_t` returned by all operations
-- **Thread-safe**: Handle table uses generation-based validation
-- **Sandboxed by default**: Absolute-path operations gated behind `PAL_ALLOW_UNSANDBOXED`
+```mire
+load mire::pal::fs
+load mire::pal::proc
+
+pub fn main: () {
+    if fs::exists("owl.toml") {
+        set out = proc::capture("git" ["rev-parse" "HEAD"])
+    }
+}
+```
+
+A `load` binds the namespace of the last path segment, so `load mire::pal::fs`
+binds the name `fs` and the calls are `fs::exists(path)`.
+
+The compiler itself no longer carries a platform layer. There is no `pal_*`
+symbol in the runtime, no `src/pal/` directory, and no `pal` link library.
+What the runtime still provides is the **runtime** — the language's own
+services: the managed allocator, the string helpers, the collections, the
+standard streams, the panic hook. Those symbols are named `rt_*` and live in
+`src/runtime/`.
 
 ---
 
-## Error Codes
+## The two halves
 
-```c
-typedef enum {
-    PAL_ERR_OK = 0,
-    PAL_ERR_NOT_FOUND,      // ENOENT, ENOTDIR
-    PAL_ERR_PERMISSION,     // EACCES, EPERM, ELOOP, EXDEV
-    PAL_ERR_IO,             // Default for other errors
-    PAL_ERR_INVALID,        // EISDIR, EINVAL, ENAMETOOLONG
-    PAL_ERR_NO_MEM,         // ENOMEM
-    PAL_ERR_BUSY,           // EBUSY
-    PAL_ERR_UNSUPPORTED,    // ENOSYS, ENOTSUP
-    PAL_ERR_ALREADY_EXISTS, // EEXIST
-    PAL_ERR_INVALID_HANDLE, // EBADF
-    PAL_ERR_OWNERSHIP,      // Ownership conflict
-    PAL_ERR_NOT_EMPTY,      // ENOTEMPTY, EEXIST
-} pal_error_code_t;
-```
+| | platform layer | runtime |
+|---|----------------|---------|
+| where | `mire/src/pal/` (the standard library) | `src/runtime/` (the compiler) |
+| language | Mire | C |
+| symbols | Mire functions over libc | `rt_*` |
+| reached by | `load mire::pal::<category>` | linked automatically |
+| names | `fs::exists` | `rt_managed_from_slice` |
 
-**Mapping**: `pal_core_errno_map(errno)` converts system errno to PAL error codes.
+The platform layer calls libc through `extern fn ... lib "c"` declarations that
+live in one place, `mire/src/pal/host.mire`. The runtime symbols it reaches —
+the managed allocator and the byte accessors — are declared beside them, so
+the layer's own surface is one file.
 
 ---
 
-## Core PAL
+## The categories
 
-### Handle Management
+| category | what it covers |
+|----------|----------------|
+| `mire::pal::sbx` | the sandbox policy: `permit`, `set_root`, `root`, `set_tool_home`, `tool_home`, `set_unsafe`, `unsafe_depth`, `reason`, `reason_text`, `detail` |
+| `mire::pal::err` | the last error: `last`, `last_message`, `text(code)`, `clear` |
+| `mire::pal::backend` | the backend registry: `register` |
+| `mire::pal::mem` | the heap and the memory counters: `alloc`, `realloc`, `free`, `reserve`, `release`, `total`, `available`, `process`, `process_bytes`, `format` |
+| `mire::pal::secure` | the wiped heap: `alloc`, `free` |
+| `mire::pal::root` | the directory capability: `open`, `close`, `remove` |
+| `mire::pal::file` | the file capability: `open`, `read`, `write`, `seek`, `size`, `close` |
+| `mire::pal::dir` | the directory capability: `open`, `open_path`, `next_name`, `close` |
+| `mire::pal::fs` | the host filesystem: `exists`, `mkdir`, `rmdir`, `unlink`, `remove`, `read_file`, `read_text`, `write`, `is_file`, `copy`, `move`, `chmod`, and the path helpers `ext`, `dir`, `name` |
+| `mire::pal::proc` | the processes: `spawn`, `spawn_wait`, `capture`, `capture_stdout`, `capture_stderr`, `capture_merged`, `capture_in`, `start`, `start_in`, `start_merged`, `create`, `stdin`, `stdout`, `stderr`, `wait`, `wait_child`, `kill`, `kill_child`, `close`, `close_child`, `shell`, `shell_run`, `shell_status`, `shell_run_status`, `last_exit`, `last_exit_status`, `poll`, `take`, `cancel` |
+| `mire::pal::process` | the process itself: `exit(status)` |
+| `mire::pal::stdin` | the standard input: `read`, `available`, `wait`, `is_tty` |
+| `mire::pal::tty` | the controlling terminal: `read_line(buffer, capacity)` |
+| `mire::pal::stdio` | the standard streams: `write(selector, buffer, length)`, `error(selector)`, `clear_error(selector)` |
+| `mire::pal::io` | `print_err(msg)` |
+| `mire::pal::env` | the environment: `get`, `all`, `cwd`, `args`, `chdir` |
+| `mire::pal::socket` | the sockets: `tcp`, `udp`, `connect`, `send`, `recv`, `close` |
+| `mire::pal::listener` | the listeners: `tcp`, `udp`, `bind`, `adopt`, `accept`, `send`, `recv`, `close` |
+| `mire::pal::unix` | the Unix-domain sockets: `stream`, `connect`, `bind` |
+| `mire::pal::channel` | the channels: `create`, `send`, `recv`, `wait`, `close` |
+| `mire::pal::secret` | the secret keys: `ed25519`, `x25519`, `create`, `public_key`, `sign`, `bytes`, `close` |
+| `mire::pal::pubkey` | the public keys: `verify`, `bytes`, `close`, `from_bytes`, `from_pem`, `verify_b64`, `verify_file` |
+| `mire::pal::hash` | the digests: `sha256`, `sha512`, `sha256_bytes`, `sha512_bytes`, `sha256_hex`, `sha512_hex`, `sha256_file_hex`, `sha512_file_hex` |
+| `mire::pal::encode` | the encodings: `base64`, `base64_decode`, `hex`, `hex_decode` |
+| `mire::pal::random` | the entropy: `fill`, `byte` |
+| `mire::pal::thread` | the threads: `join` |
+| `mire::pal::time` | the clock: `now_ms`, `now_ns`, `monotonic_ns`, `mark`, `unix_ms`, `unix_ns`, `process_ns` |
+| `mire::pal::cpu` | the processors: `count`, `time_ms`, `snapshot` |
 
-```c
-typedef struct { uint32_t index; uint32_t generation; } pal_handle_t;
-
-pal_handle_t pal_core_reserve(pal_type_t type);
-void pal_core_release(pal_handle_t handle);
-bool pal_core_validate(pal_handle_t handle, pal_type_t expected_type);
-void *pal_core_get(pal_handle_t handle);
-```
-
-### Memory
-
-```c
-void *pal_alloc(size_t size);
-void pal_free(void *ptr);
-void *pal_realloc(void *ptr, size_t size);
-```
-
----
-
-## Filesystem PAL (`pal_fs.h`)
-
-### Capability Primitives
-
-```c
-pal_root_t pal_root_open(const char *path);
-void pal_root_close(pal_root_t root);
-
-bool pal_root_remove(pal_root_t root, const char *rel_path);
-pal_dir_t pal_dir_open(pal_root_t root, const char *rel_path);
-bool pal_dir_next_name(pal_dir_t dir, char *out_buf, size_t cap);
-void pal_dir_close(pal_dir_t dir);
-
-pal_file_t pal_file_open(pal_root_t root, const char *rel_path, int flags);
-size_t pal_file_read(pal_file_t file, void *buf, size_t len);
-size_t pal_file_write(pal_file_t file, const void *buf, size_t len);
-int64_t pal_file_seek(pal_file_t file, int64_t offset, int whence);
-int64_t pal_file_size(pal_file_t file);
-void pal_file_close(pal_file_t file);
-```
-
-### Host-Only Operations
-
-```c
-// Gated behind PAL_ALLOW_UNSANDBOXED (default 0)
-bool pal_fs_exists(const char *path);
-bool pal_fs_mkdir(const char *path);
-bool pal_fs_rmdir(const char *path);
-bool pal_fs_unlink(const char *path);
-bool pal_fs_remove(const char *path);
-char *pal_fs_read_file(const char *path);    // [PAL-OWNED]
-```
-
-### Symlink Policy
-
-- **Symlinks are NEVER followed** during capability operations
-- Trailing symlink is unlinked, not entered
-- Intermediate symlinks in path -> `PAL_ERR_PERMISSION` (ELOOP)
-- Symlinks pointing outside root are valid state
+The exact signatures are in the files themselves:
+`mire/src/pal/*.mire`.
 
 ---
 
-## Process PAL (`pal_proc.h`)
+## Handles
 
-```c
-typedef enum { PAL_SPAWN_WAIT, PAL_SPAWN_DETACH, PAL_SPAWN_PIPE } pal_spawn_mode_t;
+A handle is an `i64`. It names a slot of a fixed table of 4096 slots, and
+carries the generation that slot was given when the handle was made:
 
-pal_process_t pal_proc_create(const char *const *argv, pal_spawn_mode_t mode,
-                               pal_channel_t stdin_ch, pal_channel_t stdout_ch, pal_channel_t stderr_ch);
-int64_t pal_proc_wait(pal_process_t proc);
-void pal_proc_kill(pal_process_t proc);
-void pal_proc_close(pal_process_t proc);
+```text
+handle = generation * 65536 + (slot + 1)
 ```
 
-### Channel Integration
+The slot says *which* resource, the generation says *which* one. A handle that
+outlives its resource names a slot whose generation has moved on, so it is
+recognised as dead rather than standing for whatever the slot holds now. The
+table is fixed, the way the C platform layer had one: a program that wants more
+resources than the table has slots is told so instead of being given a handle
+that cannot be checked.
 
-```c
-pal_channel_t pal_channel_create(void);
-size_t pal_channel_send(pal_channel_t ch, const void *buf, size_t len);
-pal_bytes_t pal_channel_recv(pal_channel_t ch);    // {ptr, len} = 16 bytes
-void pal_channel_close(pal_channel_t ch);
-```
+Behind the slot is a block, and the block says what kind of resource it is, so
+a socket cannot be passed where a file belongs. Its second word is the magic
+number, and a block whose second word is not the magic number is not a handle
+at all.
 
-Legacy shell (gated behind `PAL_ALLOW_LEGACY_SHELL`, default 0):
-```c
-int pal_proc_system(const char *cmd);
-char *pal_proc_capture_output(const char *cmd);    // [PAL-OWNED]
-```
+| kind | value | category |
+|------|-------|----------|
+| root | 1 | `root` |
+| file | 2 | `file` |
+| dir | 3 | `dir` |
+| socket | 4 | `socket` |
+| listener | 5 | `listener` |
+| channel | 6 | `channel` |
+| proc | 7 | `proc` |
+| secret | 8 | `secret` |
+| pubkey | 9 | `pubkey` |
+
+A handle of `0` is the null handle, and it is what a failed call returns.
 
 ---
 
-## Crypto PAL (`pal_crypto.h`)
+## The sandbox
 
-All functions return `pal_error_code_t` (0 = OK). Uses libsodium.
-
-```c
-pal_error_code_t pal_crypto_sha256(const uint8_t *input, size_t len, uint8_t *out32);
-pal_error_code_t pal_crypto_sha512(const uint8_t *input, size_t len, uint8_t *out64);
-pal_error_code_t pal_crypto_ed25519_keypair(uint8_t *out_pub32, uint8_t *out_priv64);
-pal_error_code_t pal_crypto_ed25519_sign(const uint8_t *msg, size_t len, const uint8_t *priv64, uint8_t *out_sig64);
-pal_error_code_t pal_crypto_ed25519_verify(const uint8_t *msg, size_t len, const uint8_t *pub32, const uint8_t *sig64);
-pal_error_code_t pal_crypto_random_bytes(void *buf, size_t len);
-```
-
----
-
-## Network PAL (`pal_net.h`)
-
-```c
-pal_socket_t pal_socket_connect(const char *host, uint16_t port);
-size_t pal_socket_send(pal_socket_t sock, const void *buf, size_t len);
-size_t pal_socket_recv(pal_socket_t sock, void *buf, size_t len);
-void pal_socket_close(pal_socket_t sock);
-
-pal_listener_t pal_listener_bind(const char *host, uint16_t port);
-pal_socket_t pal_listener_accept(pal_listener_t listener);
-size_t pal_listener_send(pal_listener_t listener, const void *buf, size_t len);
-size_t pal_listener_recv(pal_listener_t listener, void *buf, size_t len);
-void pal_listener_close(pal_listener_t listener);
-
-// Linux Unix-domain stream sockets. Paths must be absolute and reside in a
-// canonical directory owned by the current user with no group/other access.
-pal_socket_t pal_unix_connect(const char *path, pal_socket_flags flags);
-pal_listener_t pal_unix_bind(const char *path, pal_socket_flags flags);
-```
-
-Hosts without Unix-domain socket support return `PAL_ERR_UNSUPPORTED`.
-Closing a Unix listener removes only the socket inode created by that handle.
-
----
-
-## Time PAL (`pal_time.h`)
-
-```c
-uint64_t pal_time_now_ms(void);
-uint64_t pal_time_now_ns(void);
-void pal_time_sleep_ms(uint64_t ms);
-```
-
----
-
-## Environment PAL (`pal_env.h`)
-
-```c
-const char *pal_env_get(const char *name);     // [BORROWED] (static)
-const char *pal_env_cwd(void);                 // [BORROWED]
-bool pal_env_set(const char *name, const char *value);
-bool pal_env_unset(const char *name);
-```
-
----
-
-## Ownership Conventions
-
-| Annotation | Meaning |
-|------------|---------|
-| `[PAL-OWNED]` | Caller must free with `pal_free()`; NULL on error |
-| `[BORROWED]` | Static/thread-local; do NOT free |
-| `[WRITE-INTO]` | Caller provides buffer; function writes into it |
-
-Examples:
-- `pal_fs_read_file()` -> `[PAL-OWNED]`
-- `pal_proc_capture_output()` -> `[PAL-OWNED]`
-- `pal_env_get()` -> `[BORROWED]`
-- `pal_channel_recv()` -> `[WRITE-INTO]`
-
----
-
-## Path Sandbox
-
-Every absolute-path entry point consults `pal_sbx_permit` before it reaches the
-kernel. The check lives in the PAL rather than in the language layer on purpose:
-a policy enforced by the compiler is advisory, because a program can always
-declare its own extern and call the kernel anyway. Enforcement at the syscall
-boundary is the only version of this that is a security control.
+Every absolute-path entry point consults the sandbox before it reaches the
+kernel. The policy is written in Mire, in `mire::pal::sbx`, and it is
+advisory in the way a language-level policy always is: a program that declares
+its own `extern fn ... lib "c"` can call the kernel anyway. The capability API
+is the answer to that, because it does not name an absolute path at all.
 
 ### Two roots
 
 | Root | Source | Purpose |
 |------|--------|---------|
-| Sandbox root | working directory, captured lazily | the project |
-| Tool home | `pal_sbx_set_tool_home()`, opt-in | one extra writable subtree, e.g. `~/.owl` |
+| Sandbox root | the working directory, captured before the program runs | the project |
+| Tool home | `sbx::set_tool_home(path)`, opt-in | one extra writable subtree, e.g. `~/.owl` |
 
 They are separate on purpose. Folding the home directory into the main root
 would hand every program in every project write access to all of it. The tool
@@ -237,131 +153,131 @@ home is granted only to the program that asks for it, only for that one
 directory, and never from the environment — a project must not be able to widen
 its own sandbox by exporting a variable.
 
-The grant authorises no execution. It says a directory is writable; what runs is
-constrained by the process gate, and the installer only activates a package
-whose contents match the registry hash, so a file planted in the store is inert.
+The grant authorises no execution. It says a directory is writable; what runs
+is a separate question, and the shell answers it: `proc::shell` is refused
+unless the program has opened an unsafe scope.
 
-### The three stages
+### The stages
 
 1. **Lexical** — join a relative path onto a root, then normalise `.` and `..`
    textually. An underflow past `/` is a denial on the text, not on the
    filesystem.
 2. **Prefix** — the normalised path must be the root or sit under `root/`. The
    separator is required, so `/rootX` is not under `/root`.
-3. **Symlink** — the deepest *existing* ancestor is resolved with `realpath(3)`
-   and the prefix test repeats. This catches a link inside the root pointing at
-   `/etc`, which stage 1 cannot see. It needs the "deepest existing ancestor"
-   trick because `realpath(3)` fails outright on a path that does not exist yet,
-   and creating through a symlinked parent is exactly the case worth catching.
+3. **Symlink** — the deepest *existing* ancestor is resolved and the prefix
+   test repeats. This catches a link inside the root pointing at `/etc`, which
+   stage 1 cannot see.
 
-### API
+The working directory is captured by the runtime before the program runs
+(`rt_capture_startup_cwd`), so the sandbox root is the directory the process
+was started in and not the directory the program happens to be in when it asks.
 
-```c
-void        pal_sbx_set_root(const char *root);      // NULL denies every absolute path
-const char *pal_sbx_get_root(void);
-void        pal_sbx_set_tool_home(const char *path); // NULL revokes; default is no grant
-const char *pal_sbx_get_tool_home(void);
-bool        pal_sbx_permit(const char *path);        // would this be allowed now?
-bool        pal_sbx_permit_or_error(const char *path);
-pal_sbx_reason_t pal_sbx_reason(void);               // valid after a denial
-const char *pal_sbx_reason_text(void);
-const char *pal_sbx_detail(void);                    // the path that was denied
+### The API
 
-// Per-thread suspension, a counter rather than a flag so a nested scope that
-// forgets to exit cannot silently widen the hole.
-bool        pal_sbx_set_unsafe(int depth);
-int         pal_sbx_unsafe_depth(void);
+```mire
+load mire::pal::sbx
+
+sbx::set_root(path)        // NULL denies every absolute path
+sbx::root()                // the current root
+sbx::set_tool_home(path)   // NULL revokes; the default is no grant
+sbx::tool_home()           // the current grant
+sbx::permit(path)          // would this be allowed now?
+sbx::reason()              // valid after a denial
+sbx::reason_text()
+sbx::detail()              // the path that was denied
 ```
-
-Mire bindings live in Kioto under `fs::sandbox`, and the tool-home grant is
-`fs::owl::authorise`.
 
 ### What this is not
 
-A policy on *paths*, not a jail. It does not stop a process that already holds a
-descriptor, does not constrain the network, and is not a substitute for dropped
-privileges. For a tree you did not build, the capability API (`pal_root_open` +
-`pal_file_open`) is stronger still because it resolves with `RESOLVE_BENEATH` in
-the kernel. Use both.
+A policy on *paths*, not a jail. It does not stop a process that already holds
+a descriptor, does not constrain the network, and is not a substitute for
+dropped privileges. For a tree you did not build, the capability API
+(`root::open` + `file::open`) is stronger still, because it resolves each
+component with `O_NOFOLLOW` and refuses to walk out of the root.
 
 ---
 
-## Platform Implementations
+## The capability API
 
-| Platform | Directory | Status |
-|----------|-----------|--------|
-| Linux | `pal/linux/` | Complete |
-| WASI Preview 1 | `pal/wasi/` | Complete |
-| Darwin/macOS | `pal/darwin/` | Planned |
-| Windows | `pal/windows/` | Planned |
-| FreeBSD | `pal/freebsd/` | Planned |
+The capability API reaches a file without naming an absolute path. A `root`
+handle names a directory; a `file` or a `dir` handle is opened relative to it.
 
----
+```mire
+load mire::pal::root
+load mire::pal::file
 
-## Compilation Flags
-
-```c
-#define PAL_ALLOW_UNSANDBOXED 1     // Enable absolute-path ops (default 1)
-#define PAL_ALLOW_LEGACY_SHELL 0    // Enable shell functions (default 0)
+set root = root::open("src")
+set file = file::open(root "main.mire" 0)
 ```
+
+Each component is opened with `openat` and `O_NOFOLLOW|O_DIRECTORY`, so a
+symlink is never traversed and `..` is refused rather than resolved. Removing
+a file goes through `unlinkat` on the root handle.
+
+---
+
+## The ownership rules
+
+- A `str` a platform call returns is owned by the caller. The caller does not
+  free it, and the runtime does not free it twice.
+- A string read out of a global has to be copied before it is handed on
+  (`str::copy`), because reading it moves it.
+- A handle is owned by the caller until the matching `close`.
+- A `file::read` writes into a buffer the caller provides, and returns the
+  number of bytes read.
+
+---
+
+## The security allowlist
+
+A consumer whose manifest says `mode = "strict"` must allowlist every foreign
+symbol it reaches — **including the ones the standard library reaches**. The
+allowlist is checked for the loaded modules too, so a consumer that loads
+`mire::pal::fs` must allowlist the libc symbols that `mire::pal::fs` uses.
+
+Those symbols are the `extern fn ... lib "c"` declarations in
+`mire/src/pal/host.mire`, plus the runtime bindings the platform layer uses:
+`rt_managed_from_slice`, `rt_managed_from_cstr`, `rt_read_u8`, `rt_read_u64`,
+`rt_write_u8`, `rt_write_u64`, `rt_ptr_add`, `rt_startup_cwd`.
+
+The allowlist patterns support a `*` suffix (`rt_*` matches `rt_panic_loc`).
+The `extern_libs` list must contain `"c"`.
+
+---
+
+## The WASI target
+
+A WebAssembly program reaches the host through the WASI preview 1 imports.
+The runtime's stream, machine and thread modules have WASI variants. The
+platform layer's host-only categories — processes, sockets, Unix-domain
+sockets — do not link under WASI: the C library there has no `fork`, no
+`socket` and no `bind`.
+
+See [WASI](../wasm/README.md) for the import table.
 
 ---
 
 ## Tests
 
-There is no separate `pal_conformance` test binary. The primitives are covered
-end-to-end from Mire, against the real filesystem and a real `/bin/sh`:
+The platform layer is covered end-to-end from Mire, against the real
+filesystem and a real `/bin/sh`, by the standard library's own suite:
 
 ```bash
-# In the kioto checkout: sandbox policy, capability fs, process control.
-cd ../kioto && owl test
-
-# In this checkout: the PAL surface reached through FFI externs.
-owl test tests/FFI
+cd ../mire && mire test tests --lib-dir ..
 ```
 
-### Test Categories
-
-1. **fs** - `pal_root_open`, `pal_root_remove`, `pal_dir_open`, `pal_dir_next_name`, `pal_file_open`, `pal_file_read`, `pal_file_write`
-2. **proc** - `pal_proc_create`, `pal_proc_wait`, `pal_proc_kill`, `pal_proc_shell`
-3. **channel** - `pal_channel_create`, `pal_channel_send`, `pal_channel_recv`, `pal_channel_close`
-4. **crypto** - `pal_crypto_sha256`, `pal_crypto_sha512`, `pal_crypto_ed25519_keypair`, `pal_crypto_ed25519_sign`, `pal_crypto_ed25519_verify`, `pal_crypto_random_bytes`
-5. **net** - `pal_socket_connect`, `pal_listener_bind`, `pal_listener_accept`
-6. **time** - `pal_time_now_ms`, `pal_time_ns`, `pal_time_sleep_ms`
-7. **env** - `pal_env_get`, `pal_env_cwd`, `pal_env_set`, `pal_env_unset`
-8. **handle safety** - validate/release/reuse of handle table slots
-9. **sandbox policy** - `tests/FFI/mod.mire` pins the deny-then-grant shape: a
-   path is refused until the tool home is authorised, authorising one home does
-   not open a second, `..` out of an authorised home is still refused, a sibling
-   sharing a string prefix is not treated as under it, and revoking restores the
-   denial. A gate that denied everything would pass the first half of that list
-   and be useless, so each case is paired with the grant that opens it.
-
----
-
-## Kioto Bindings
-
-Kioto wraps PAL primitives in composition:
-
-```mire
-extern fn pal_root_remove: (root :i64, path :&str) :bool lib "c"
-extern fn pal_last_error: () :i64 lib "c"
-
-pub fn remove: (path :&str) :bool {
-    set root = pal_root_open(fs::path::dir(path))
-    if root <= 0 { return false }
-    set ok = pal_root_remove(root, fs::path::name(path))
-    pal_root_close(root)
-    return ok
-}
-```
+The sandbox policy is pinned by `tests/FFI/mod.mire` in the compiler checkout:
+a path is refused until the tool home is authorised, authorising one home does
+not open a second, `..` out of an authorised home is still refused, a sibling
+sharing a string prefix is not treated as under it, and revoking restores the
+denial.
 
 ---
 
 ## Related
 
-- [Mire ABI v4](../abi/README.md)
 - [Runtime Configuration](../rt/README.md)
+- [Mire ABI](../abi/README.md)
 - [Avenys Documentation Index](../README.md)
 
 ---

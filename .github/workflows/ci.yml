@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, migrate/pal-to-mire]
   pull_request:
     branches: [main, master]
 
@@ -21,12 +21,12 @@ jobs:
             wget ca-certificates pkg-config build-essential \
             libsodium-dev libsqlite3-dev zlib1g-dev libzstd-dev libarchive-dev \
             zsh protobuf-compiler tcc libtcc-dev gcc
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
           sudo apt-get install -y -qq \
-            llvm-22 llvm-22-dev llvm-22-tools clang-22 lld-22 libpolly-22-dev
-          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+            llvm-23 llvm-23-tools clang-23 lld-23
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
 
-      - name: Install pinned WASI SDK for PAL compile checks
+      - name: Install pinned WASI SDK for runtime compile checks
         run: |
           wasi_sdk_archive="$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux.tar.gz"
           wget -q "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz" \
@@ -34,66 +34,41 @@ jobs:
           tar -xzf "$wasi_sdk_archive" -C "$RUNNER_TEMP"
           echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux" >> "$GITHUB_ENV"
 
-      - name: Compile PAL and runtime standard-stream modules for WASI
+      - name: Compile the runtime standard-stream modules for WASI
         run: ./scripts/test-wasi-runtime-compile.sh
 
       - name: Validate Owl/Avenys protocol schema
         run: ./scripts/validate-protocol-schema.sh "$RUNNER_TEMP/owl_avenys_schema.pb"
 
-      - name: Test PAL Unix-domain sockets
-        run: ./scripts/test-pal-unix-sockets.sh
-
       - name: Build the Mire compiler
-        env:
-          LLVM_CONFIG_PATH: /usr/bin/llvm-config-22
         run: cargo build --release
 
       - name: Test standard input in the minimal runtime
         run: ./scripts/test-runtime-io.sh
 
-      - name: Test runtime file helpers through PAL
-        run: ./scripts/test-runtime-files.sh
+      - name: Test runtime math rounding without libm
+        run: ./scripts/test-runtime-math-rounding.sh
 
-      - name: Test controlling-terminal input through PAL
-        run: ./scripts/test-runtime-tty.sh
+      - name: Test the freestanding runtime tier
+        run: ./scripts/test-runtime-none.sh
 
-      - name: Test runtime process helpers through PAL
-        run: ./scripts/test-runtime-process.sh
-
-      - name: Test runtime math allocation through PAL
-        run: ./scripts/test-runtime-math-pal.sh
-
-      - name: Test map container allocation through PAL
-        run: ./scripts/test-runtime-maps-pal.sh
-
-      - name: Test full-runtime raw string allocation through PAL
-        run: ./scripts/test-runtime-managed-raw-pal.sh
-
-      - name: Test CPU elapsed time through PAL
-        run: ./scripts/test-runtime-cpu-time-pal.sh
-
-      - name: Test minimal string helpers through PAL
-        run: ./scripts/test-runtime-strings-minimal-pal.sh
-
-      - name: Test Maybe and Result allocation through PAL
-        run: ./scripts/test-runtime-mire-types-pal.sh
-
-      - name: Test minimal managed strings through PAL allocation
-        run: ./scripts/test-runtime-managed-minimal-pal.sh
-
-      - name: Checkout kioto (official mire-lang/Kioto master, v2.5.0 namespaced net API)
+      - name: Checkout kioto (mire-lang/Kioto, the branch that calls the platform layer of the standard library)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/Kioto
           path: kioto-src
-          ref: master
+          ref: Kioto-V3.0.0
 
-      - name: Checkout mire stdlib (official mire-lang branch)
+      # The standard library is taken from the branch that publishes every
+      # platform category under its `pal_` name: `main` carries the platform
+      # layer written in Mire, but the `pal_` aliases are on the branch of
+      # pull request 7.
+      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the `pal_` aliases)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire-src
-          ref: main
+          ref: feature/pal-handle-table
 
       - name: Setup local mire stdlib for tests
         run: |
@@ -101,24 +76,30 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/mire-src" "$HOME/.owl/libs/mire"
           cp -a kioto-src "$HOME/.owl/libs/kioto"
 
-      - name: Shim libsodium soname for prebuilt test fixtures
+      # The native fixtures are built here rather than taken from the tree: a
+      # shared object records the sonames of the libraries it was linked
+      # against, and the ones checked in were linked against the libraries of
+      # the machine that built them. Building them on the runner keeps the
+      # fixture and the runner in agreement.
+      - name: Build the native library fixtures
         run: |
-          SOD=$(find /usr/lib -name 'libsodium.so.23' | head -1)
-          if [ -n "$SOD" ]; then
-            sudo ln -sfn "$SOD" "${SOD%.23}.26"
-            ls -l "${SOD%.23}.26"
-          else
-            echo "warning: libsodium.so.23 not found; fixtures may fail to link"
-          fi
+          ./target/release/mire build "$GITHUB_WORKSPACE/kioto-src/src/mod.mr" \
+            --artifact shared --output tests/libs/kioto/kioto.so \
+            --lib-dir "$HOME/.owl/libs"
+          ./target/release/mire build "$GITHUB_WORKSPACE/kioto-src/src/mod.mr" \
+            --artifact static --output tests/libs/kioto/kioto.a \
+            --lib-dir "$HOME/.owl/libs"
+          ./target/release/mire build "$GITHUB_WORKSPACE/mire-src/src/lib.mire" \
+            --artifact shared --output tests/libs/mire/mire.so \
+            --lib-dir "$HOME/.owl/libs"
+          ./target/release/mire build "$GITHUB_WORKSPACE/mire-src/src/lib.mire" \
+            --artifact static --output tests/libs/mire/mire.a \
+            --lib-dir "$HOME/.owl/libs"
 
       - name: Test
-        env:
-          LLVM_CONFIG_PATH: /usr/bin/llvm-config-22
         run: cargo test --release -j 2
 
       - name: Run modular Mire tests
-        env:
-          LLVM_CONFIG_PATH: /usr/bin/llvm-config-22
         run: |
           rm -rf "$HOME/.owl/libs" /tmp/avenys-tests-cache
           mkdir -p "$HOME/.owl/libs"
@@ -153,7 +134,6 @@ jobs:
           mkdir -p dist/mire
           cp target/release/mire dist/mire/
           cp -r src/runtime dist/mire/runtime
-          cp -r src/pal dist/mire/pal
           test -f dist/mire/runtime/core/strings.c
           test -f dist/mire/runtime/core/time.c
           test -f dist/mire/runtime/collections/map/maps.c
@@ -161,6 +141,7 @@ jobs:
           test -f dist/mire/runtime/std/input/input.c
           test -f dist/mire/runtime/std/output/output.c
           test -f dist/mire/runtime/std/error/error.c
+          test -f dist/mire/runtime/std/streams/streams.c
 
       - name: Upload mire artifact
         uses: actions/upload-artifact@v4
@@ -179,10 +160,10 @@ jobs:
           sudo apt-get install -y -qq \
             wget ca-certificates pkg-config build-essential gcc g++ make \
             libsodium-dev zlib1g-dev libzstd-dev libarchive-dev tcc libtcc-dev
-          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 22
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
           sudo apt-get install -y -qq \
-            llvm-22 llvm-22-dev llvm-22-tools clang-22 lld-22 libpolly-22-dev
-          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
+            llvm-23 llvm-23-tools clang-23 lld-23
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
 
       - name: Download mire artifact
         uses: actions/download-artifact@v4
@@ -198,34 +179,35 @@ jobs:
           if [ -d dist/mire/runtime ]; then
             sudo cp -r dist/mire/runtime /usr/local/lib/mire/
           fi
-          if [ -d dist/mire/pal ]; then
-            sudo cp -r dist/mire/pal /usr/local/lib/mire/
-          fi
-          if [ -d dist/mire/pal ]; then
-            sudo cp -r dist/mire/pal /usr/local/lib/mire/
-          fi
           mire --version || echo "mire installed"
 
-      - name: Checkout kioto (official mire-lang/Kioto master, v2.5.0 namespaced net API)
+      - name: Checkout kioto (mire-lang/Kioto, the branch that calls the platform layer of the standard library)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/Kioto
           path: kioto-src
-          ref: master
+          ref: Kioto-V3.0.0
 
-      - name: Checkout owl source (official mire-lang/owl main)
+      # Owl is pinned to the branch that carries the `src/` layout and the
+      # aligned externs; `main` still declares `rt_vec_len` with a different
+      # type than Kioto, and the compiler rejects the second declaration.
+      - name: Checkout owl source (mire-lang/owl fix/owl-dependency-resolve-segfault)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/owl
           path: owl-src
-          ref: main
+          ref: fix/owl-dependency-resolve-segfault
 
-      - name: Checkout mire stdlib (mire@2.1.0-beta, PAL bindings + nested namespaces)
+      # The standard library is taken from the branch that publishes every
+      # platform category under its `pal_` name: `main` carries the platform
+      # layer written in Mire, but the `pal_` aliases are on the branch of
+      # pull request 7.
+      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the `pal_` aliases)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire
-          ref: main
+          ref: feature/pal-handle-table
 
       - name: Setup owl dependencies
         run: |
@@ -241,11 +223,20 @@ jobs:
 
       - name: Generate avenys config for the owl build
         run: |
-          cat > owl-src/native/mire-config.toml <<'EOF'
+          # Read the manifest instead of mirroring it by hand: Owl 1.6.2 used
+          # code/ and the rename to src/ must not require a second change here.
+          owl_version=$(sed -n 's/^version = "\(.*\)"/\1/p' owl-src/owl.toml | head -1)
+          owl_entry=$(sed -n 's/^entry = "\(.*\)"/\1/p' owl-src/owl.toml | head -1)
+          if [ -z "$owl_version" ] || [ -z "$owl_entry" ]; then
+            echo "owl.toml is missing [project] version or entry" >&2
+            exit 1
+          fi
+          echo "OWL_ENTRY=$owl_entry" >> "$GITHUB_ENV"
+          cat > owl-src/native/mire-config.toml <<EOF
           [project]
           name = "owl"
-          version = "1.3.1"
-          entry = "code/main.mire"
+          version = "$owl_version"
+          entry = "$owl_entry"
 
           [build]
           profile = "release"
@@ -268,7 +259,7 @@ jobs:
       - name: Build owl
         working-directory: owl-src
         run: |
-          mire build code/main.mire --release -O3 --no-analysis-cache --config native/mire-config.toml --lib-dir "$HOME/.owl/libs"
+          mire build "$OWL_ENTRY" --release -O3 --no-analysis-cache --config native/mire-config.toml --lib-dir "$HOME/.owl/libs"
 
       - name: Test owl
         working-directory: owl-src

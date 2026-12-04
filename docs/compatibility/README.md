@@ -13,10 +13,14 @@ Mire packages.
 
 The compiler itself depends on:
 
-- A C11 compiler for runtime and PAL sources.
+- A C11 compiler for the runtime sources.
 - LLVM for code generation: `llc`, `opt`, and a target triple.
 - A C runtime. The default is glibc; a freestanding build can omit it with
   `runtime = "none"`.
+
+The platform layer is part of the standard library, in Mire code, so the
+compiler has no platform sources to build. What the platform layer needs is a C
+library, and nothing else.
 
 Neither the compiler nor the standard library requires a protobuf runtime. The
 build-contract codec is hand-written on both sides, so a build needs no
@@ -26,10 +30,10 @@ generated code and no schema compiler. The schema is validated separately in CI.
 
 | Tier | Behaviour |
 |---|---|
-| `minimal` (default) | Links only the runtime and PAL units the program references. The compiler scans the generated IR, keeps the files it needs, and adds PAL sources only when a PAL symbol is called. |
-| `none` | Links no runtime or PAL sources. The program provides its own start-up and runtime symbols. Requires `nostartfiles`/`nostdlib` in most configurations. |
+| `minimal` (default) | Links only the runtime units the program references. The compiler scans the generated IR and keeps the files it needs. |
+| `none` | Links no runtime sources. The program provides its own runtime symbols and its own C library functions; the compiler names the ones that are missing before the link. Requires `nostartfiles`/`nostdlib` in most configurations, and a user-provided `_start` as the entry point. |
 
-There is no `full` tier. It compiled every runtime and PAL source regardless of
+There is no `full` tier. It compiled every runtime source regardless of
 use; measured against `minimal` on the allocation benchmark and the panic
 diagnostic smoke, it produced identical output and identical diagnostics at
 roughly 74% of the binary size with no measurable runtime difference. A
@@ -50,6 +54,14 @@ borrow are all the same machine type.
 
 ## Known incompatibilities
 
+- `-L/--link` now expects `name=path` for an ecosystem library. A bare
+  directory is still accepted as a native linker directory, so existing
+  commands keep working, but it emits `W0061`; the supported spelling is
+  `--link-dir <path>`.
+- `--bundle` defaults to `static`, which prefers `lib<name>.a` and falls back
+  to the shared object with `W0069`. A project that relied on picking up a
+  shared object implicitly still links, but now reports the fallback. Use
+  `--bundle dynamic` to opt out, or `static-strict` to make the fallback fatal.
 - The `bits` namespace is reserved for the bit-level reinterpretation
   intrinsic (`bits::<T>(value)`). A program may not declare a `bits` module in
   the same scope as calls that use the intrinsic; a separate module or package

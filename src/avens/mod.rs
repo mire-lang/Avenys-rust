@@ -25,7 +25,7 @@ mod reuse;
 mod toolchain;
 pub use build_pipeline::{compile_file_with_avenys, default_output_dir};
 pub use config::{
-    BuildMode, BuildOptions, BuildResult, CDefs, ImportMode, LibType, MireCacheConfig,
+    BuildMode, BuildOptions, BuildResult, BundleMode, CDefs, ImportMode, LibType, MireCacheConfig,
     MireDependency, MireMacros, MireManifest, MirePaths, MireProject, OptLevel, RuntimeTier,
     SecurityConfig, SecurityMode, TrustTier,
 };
@@ -37,4 +37,4 @@ use reuse::prepare_program_with_partial_analysis_reuse;
 use toolchain::{compile_binary_from_ir, optimize_ir};
 
 // Re-export dependency collector functions for codegen
-pub(crate) use build_support::{collect_used_symbols, filter_pal_decls};
+pub(crate) use build_support::{collect_used_symbols, filter_runtime_decls};

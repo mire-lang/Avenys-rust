@@ -8,7 +8,7 @@ use self::types::llvm_type_str;
 use self::wrapper::{collect_used_extern_wrappers, generate_extern_wrapper};
 
 use crate::avens::config::RuntimeTier;
-use crate::avens::{collect_used_symbols, filter_pal_decls};
+use crate::avens::{collect_used_symbols, filter_runtime_decls};
 
 pub(crate) mod builtins;
 pub(crate) mod expr;
@@ -30,6 +30,9 @@ pub(crate) struct LlvmCtx<'a> {
     next_string_id: usize,
     defined_fn_names: HashSet<String>,
     extern_fn_names: HashSet<String>,
+    /// The parameter types of every function and extern the program has, so
+    /// a call can hand the callee an argument of the width it expects.
+    pub(crate) fn_param_types: HashMap<String, Vec<DataType>>,
     /// Maps extern function name -> its mire-wrapper LLVM name (e.g. "abs" -> "@fn_abs_wrapper").
     extern_wrapper_names: HashMap<String, String>,
     struct_types: &'a HashMap<String, Vec<(String, DataType)>>,
@@ -86,11 +89,17 @@ pub fn mir_to_llvm_with_filename(
     let mut function_irs = Vec::new();
     let mut defined_fn_names = std::collections::HashSet::new();
     let mut extern_fn_names = std::collections::HashSet::new();
+    let mut fn_param_types: HashMap<String, Vec<DataType>> = HashMap::new();
     for func in &program.functions {
         defined_fn_names.insert(func.name.clone());
+        fn_param_types.insert(
+            func.name.clone(),
+            func.params.iter().map(|p| p.data_type.clone()).collect(),
+        );
     }
     for ext in &program.extern_functions {
         extern_fn_names.insert(ext.name.clone());
+        fn_param_types.insert(ext.name.clone(), ext.params.clone());
     }
     let used_extern_wrappers = collect_used_extern_wrappers(program, &extern_fn_names);
     // HashSet iteration order is randomised per process. Emitting wrappers in
@@ -119,6 +128,7 @@ pub fn mir_to_llvm_with_filename(
         next_string_id: 0,
         defined_fn_names,
         extern_fn_names,
+        fn_param_types,
         extern_wrapper_names,
         struct_types: &program.struct_types,
         _source_filename: source_filename.to_string(),
@@ -157,7 +167,7 @@ pub fn mir_to_llvm_with_filename(
     // every declaration unconditionally linked symbols no program referenced;
     // measurement found no benefit over emitting only what is used.
     let used = collect_used_symbols(&out.join("\n"));
-    out.extend(filter_pal_decls(&used.pal));
+    out.extend(filter_runtime_decls(&used.runtime));
     out.push(String::new());
     for (name, ty) in &program.globals {
         out.push(format!(
@@ -173,7 +183,7 @@ pub fn mir_to_llvm_with_filename(
     (out.join("\n"), program.extern_libs.clone())
 }
 
-fn sanitize_fn_name(name: &str) -> String {
+pub(crate) fn sanitize_fn_name(name: &str) -> String {
     let name = canonical_fn_name(name);
     name.split_once('[')
         .map(|(base, rest)| {

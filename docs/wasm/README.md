@@ -2,17 +2,19 @@
 
 > Compiling Mire programs to WebAssembly via WASI Preview 1.
 
-Version: **4.4.15**
+Version: **4.4.49**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-11-29**
 
 ---
 
 ## Overview
 
-Avenys supports compiling Mire programs to **WebAssembly (Wasm)** via the **WASI Preview 1** platform abstraction layer. This enables Mire programs to run in any WASI-compatible runtime (Wasmtime, Wasmer, Node.js, etc.).
+Avenys supports compiling Mire programs to **WebAssembly (Wasm)** via the **WASI Preview 1** imports. This enables Mire programs to run in any WASI-compatible runtime (Wasmtime, Wasmer, Node.js, etc.).
 
-The WASI PAL (`pal/wasi/pal_wasi.c`) provides stateless WASI system calls while keeping resource-bearing operations for future extension.
+The compiler has no WASI platform layer of its own. What it has is the runtime,
+and the runtime's standard streams reach the host through the WASI imports
+directly: `fd_write` and `fd_read` from `wasi_snapshot_preview1`.
 
 ---
 
@@ -22,27 +24,34 @@ The WASI PAL (`pal/wasi/pal_wasi.c`) provides stateless WASI system calls while 
 mire build src/main.mire --target wasm32-wasip1 --release -O3
 ```
 
-The `wasm32-wasip1` triple activates the WASI platform directory and WASI-specific linker flags.
+The `wasm32-wasip1` triple selects the WASI variants of the runtime's stream,
+machine and thread modules, and the WASI-specific linker flags.
 
 ---
 
 ## WASI Platform
 
-### Stateless Services
+### What the runtime provides
 
-The WASI PAL implements stateless services only (no handle-based lifecycle):
+| Service | WASI Call | Runtime symbol |
+|---------|-----------|----------------|
+| Write to stdout or stderr | `fd_write` | `rt_stream_write` |
+| Read from stdin | `fd_read` | `rt_stream_read` |
 
-| Service | WASI Call | Mire PAL Equivalent |
-|---------|-----------|---------------------|
-| Print stderr | `fd_write(2, ...)` | `pal_io_print_err` |
-| Time | `clock_time_get` | `pal_time_now_ms` / `pal_time_now_ns` |
-| Random | `random_get` | `pal_crypto_random_bytes` |
+A WebAssembly program cannot ask whether input is waiting: the host decides
+when the program runs, and there is nothing to poll. So `rt_stream_available`,
+`rt_stream_wait` and `rt_stream_is_tty` answer `-1` there.
 
-### Resource-Bearing Operations
+The machine module answers the same questions from the host: the clock, the
+processor count and the entropy come from WASI where WASI has them.
 
-Resource-bearing PAL operations (file handles, sockets, processes, channels) are **not yet implemented** in the WASI PAL. Attempting these returns a stable error rather than a host fallback.
+### What the platform layer does not provide there
 
-This design ensures safe, deterministic behavior in sandboxed WASI environments.
+The platform layer lives in the Mire standard library and reaches the host
+through the C library. The categories that need a host the C library does not
+have — processes, sockets, Unix-domain sockets — do not link under WASI:
+`fork`, `socket` and `bind` are not in the C library there. See [The platform
+layer](../pal/README.md).
 
 ---
 
@@ -59,7 +68,8 @@ wasm-ld --> .wasm (or wasm-ld --target=wasm32-wasip1)
 ### Linker
 
 The WASI target uses `wasm-ld` with WASI imports:
-- `wasi_snapshot_preview1` module imported for `fd_write`, `clock_time_get`, `random_get`
+- `wasi_snapshot_preview1` module imported for `fd_write`, `fd_read`,
+  `clock_time_get`, `random_get`
 - No dynamic linking - all WASI functions are imported by name
 
 ---
@@ -75,7 +85,8 @@ The WASI target uses `wasm-ld` with WASI imports:
 ### Imports
 
 The generated Wasm imports from `wasi_snapshot_preview1`:
-- `fd_write` - stderr output
+- `fd_write` - standard output and standard error
+- `fd_read` - standard input
 - `clock_time_get` - high-resolution time
 - `random_get` - cryptographically secure random
 
@@ -126,7 +137,7 @@ node bin/release/main.wasm
 
 ---
 
-## PAL vs WASI
+## Native and WASI
 
 | Aspect | Native (Linux) | WASI |
 |--------|----------------|------|
@@ -137,13 +148,13 @@ node bin/release/main.wasm
 | Time | `clock_gettime` | `clock_time_get` |
 | Threads | `pthread` | Not yet |
 | Environment | `environ` | Not yet |
-| Handles | `pal_root_t` | Not yet |
+| Handles | a slot in the handle table | Not yet |
 
 ---
 
 ## Related
 
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Compiler CLI](../cli/README.md)
 - [Runtime Configuration](../rt/README.md)
 - [Avenys Documentation Index](../README.md)

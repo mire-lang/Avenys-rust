@@ -33,7 +33,12 @@ typedef unsigned __int128 u128_t;
 //    8. Math             — trigonometry, statistics, range generation
 //    9. Safety           — bounds checks, checked arithmetic, panics
 //   10. I/O              — print, read line, arguments
-//   11. PAL (platform)   — filesystem, networking, process, threads
+//   11. Machine          — clocks, counters, the heap, the standard streams
+//
+// The platform layer — files, processes, sockets, the sandbox — is not here.
+// It is written in Mire, in `mire::pal`, and calls the machine through libc.
+// What this runtime offers is the language's own machinery, and the few
+// machine primitives the compiler's built-ins lower to.
 //
 //  Backward-compat aliases:
 //    rt_lists_* → rt_vecs_*   (lists.c renamed to vecs.c)
@@ -47,6 +52,22 @@ typedef unsigned __int128 u128_t;
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
+
+// ── The runtime's heap ─────────────────────────────────────────────────────
+// The runtime owns its heap directly. A size of zero or less is not a
+// request: it is the absence of one, and the answer is no memory. Keeping
+// that rule in one place means every allocation in the runtime agrees on
+// what an empty request means.
+static inline void *rt_malloc(int64_t size) {
+    if (size <= 0) return NULL;
+    return malloc((size_t)size);
+}
+
+static inline void *rt_realloc(void *ptr, int64_t size) {
+    if (size <= 0) return NULL;
+    return realloc(ptr, (size_t)size);
+}
 
 // ── Cross-platform export macros ─────────────────────────────────────
 // WASM: mark functions for JavaScript interop via wasm-ld
@@ -230,6 +251,7 @@ void   *rt_vecs_push_i64(void *vec, int64_t value);
 /// reallocation, not once per push.
 void   *rt_vecs_grow_push_i64(void *vec, int64_t value);
 void   *rt_vecs_push_ptr(void *vec, void *value);
+void   *rt_vecs_push_str(void *vec, const char *value);
 void   *rt_vecs_pop_ptr(void *vec);
 void    rt_vecs_set_i64(void *vec, int64_t index, int64_t value);
 int64_t rt_vecs_pop(void *vec);
@@ -260,61 +282,12 @@ void   *rt_lists_push_ptr(void *list, void *value);
 char  **rt_build_argv(const char *cmd, void *args_vec, int64_t *argc_out);
 void   rt_free_argv(char **argv, int64_t argc);
 
-// Process shell capture — runs a command and returns output as managed string.
-char   *rt_proc_capture_output(const char *cmd);
-
-// Safe argv-based process execution with output capture (no shell).
-char   *rt_proc_capture_argv(const char *cmd, void *args_vec);
-
-// Extended argv-based capture (no shell): optional working directory
-// ("" = inherit current), optional stderr merge (merge_err != 0 dup2's stderr
-// onto the capture pipe). The child's exit code is stored in a thread-local
-// slot readable via rt_proc_last_exit (127 = spawn failure, 126 = bad cwd).
-char   *rt_proc_capture_argv2(const char *cmd, void *args_vec,
-                              const char *cwd, int64_t merge_err);
-int64_t rt_proc_last_exit(void);
-
-// Read a single line from the controlling terminal (/dev/tty) without a shell.
-// Returns "y" when no controlling terminal is available (non-interactive), so
-// callers can default a Y/n prompt exactly like the old `read ... || echo y`.
-char   *rt_read_tty(void);
-
-// Read an entire file as a runtime-managed string.
-char   *rt_fs_read_bytes(const char *path);
-
-// ── PAL handle bridges ──
-// Scalar FFI adapters for PAL socket handles. Mire represents opaque handles
-// as i64; these bridges preserve the PAL's typed, generation-checked ABI.
-int64_t rt_pal_unix_connect(const char *path, int32_t flags);
-int64_t rt_pal_unix_bind(const char *path, int32_t flags);
-int64_t rt_pal_listener_accept(int64_t listener);
-int64_t rt_pal_socket_send(int64_t socket, const char *data, int64_t length);
-int64_t rt_pal_socket_recv(int64_t socket, char *buffer, int64_t capacity);
-void rt_pal_socket_close(int64_t socket);
-void rt_pal_listener_close(int64_t listener);
-
-// ── Sandbox policy bridges ──
-// The `pal_sbx_*` accessors are [BORROWED]; these `rt_` wrappers exist so they
-// cross into Mire without the compiler treating them as owned buffers. See the
-// long explanation in helpers.c. All three return borrowed storage.
-const char *rt_sbx_get_root(void);
-const char *rt_sbx_reason_text(void);
-const char *rt_sbx_detail(void);
-void        rt_sbx_init(void);
-
-// Authorise a second writable subtree (~/.owl for the package store) in addition
-// to the project root. A tool that manages its own store calls this once at
-// startup; every other program never gets the capability. Passing NULL revokes.
-void        rt_sbx_set_tool_home(const char *path);
-const char *rt_sbx_get_tool_home(void);
-
-// Runtime-gated shell. Returns borrowed thread-local storage (empty on denial
-// or failure — check last_error); the exit status is separate.
-const char *rt_proc_shell(const char *command);
-int64_t     rt_proc_shell_status(void);
-
-// Safe channel receive into a caller-owned buffer (no PAL bytes handoff).
-int64_t rt_channel_recv_into(int64_t ch_handle, char *buf, int64_t capacity);
+// ── The working directory the program started in ───────────────────────────
+// The sandbox root is the directory the program was started in, so the
+// runtime captures it before the user code runs. The value is borrowed: it
+// belongs to the runtime.
+void        rt_capture_startup_cwd(void);
+const char *rt_startup_cwd(void);
 
 //
 // ── Raw buffer allocation ──────────────────────────────────────────
@@ -530,6 +503,12 @@ char   *rt_arr_join(void *arr, int64_t count, const char *sep);
 
 // ═══════════════════════════════════════════════════════════════════════
 //  8. Math operations
+//
+//  The arithmetic the language can express is in Mire now: the square
+//  root, the power, the exponential, the logarithm, the integer arithmetic
+//  and the reductions over a list of numbers live in `mire::runtime`.
+//  What is declared here is the part the language has no expression for,
+//  plus the rounding the compiler's builtins reach.
 // ═══════════════════════════════════════════════════════════════════════
 
 double  rt_math_pi(void);
@@ -538,24 +517,18 @@ double  rt_math_tau(void);
 double  rt_math_sin(double value);
 double  rt_math_cos(double value);
 double  rt_math_tan(double value);
-double  rt_math_sqrt(double value);
-double  rt_math_pow(double base, double exponent);
-double  rt_math_log(double value);
-double  rt_math_log10(double value);
-double  rt_math_exp(double value);
 double  rt_math_atan2(double y, double x);
 double  rt_math_asin(double value);
 double  rt_math_acos(double value);
+double  rt_math_sqrt(double value);
+// Compatibility entries: mire-lib 2.1.0-beta still names these two from
+// `mire::aux::pal`, so they stay even though `mire::runtime::math` has the
+// Mire implementations.
+double  rt_math_pow(double base, double exponent);
+double  rt_math_fabs(double value);
 int64_t rt_math_round(double value);
 int64_t rt_math_floor(double value);
 int64_t rt_math_ceil(double value);
-int64_t rt_math_sum_i64(void *list);
-int64_t rt_math_min_list_i64(void *list);
-int64_t rt_math_max_list_i64(void *list);
-double  rt_math_mean_i64(void *list);
-double  rt_math_variance_i64(void *list);
-double  rt_math_stddev_i64(void *list);
-double  rt_math_median_i64(void *list);
 void   *rt_math_range_i64(int64_t end);
 void   *rt_math_range_between_i64(int64_t start, int64_t end);
 void   *rt_math_range_step_i64(int64_t start, int64_t end, int64_t step);
@@ -578,16 +551,7 @@ double  rt_math_neg_inf(void);
 double  rt_math_nan(void);
 double  rt_math_epsilon(void);
 
-// Number-theoretic functions
-int64_t rt_math_comb(int64_t n, int64_t k);
-int64_t rt_math_factorial(int64_t n);
-int64_t rt_math_gcd(int64_t a, int64_t b);
-int64_t rt_math_isqrt(int64_t n);
-int64_t rt_math_lcm(int64_t a, int64_t b);
-int64_t rt_math_perm(int64_t n, int64_t k);
-
 // Float manipulation
-double  rt_math_fabs(double value);
 double  rt_math_fmod(double x, double y);
 double  rt_math_remainder(double x, double y);
 double  rt_math_trunc(double value);
@@ -663,7 +627,8 @@ void   *dasu(int64_t value);
 char   *ireru(const char *prompt);
 
 // Standard streams. `selector` is 1 for stdout and 2 for stderr; anything else
-// clamps to stdout. Runtime writes use the PAL and are not buffered by libc.
+// clamps to stdout. Runtime writes go straight to the descriptor and are not
+// buffered by libc.
 int64_t rt_io_write(int64_t selector, const char *data);
 int64_t rt_io_write_n(int64_t selector, const char *data, int64_t count);
 int64_t rt_io_write_line(int64_t selector, const char *data);
@@ -678,37 +643,75 @@ char   *rt_io_read_line(void);
 char   *rt_io_read_bytes(int64_t count);
 char   *rt_io_read_all(void);
 int64_t rt_io_available(void);
+int64_t rt_io_wait(int64_t timeout_ms);
 int64_t rt_io_is_tty(void);
+
+// ── The standard streams, at the descriptor level ───────────────────────────
+// The runtime writes to the standard streams without libc's buffering, so a
+// line that was written is on the terminal before the program does anything
+// else. The error flags are per thread.
+int64_t rt_stream_write(int64_t selector, const void *buffer, int64_t length);
+int64_t rt_stream_error(int64_t selector);
+int64_t rt_stream_clear_error(int64_t selector);
+int64_t rt_stream_read(void *buffer, int64_t capacity);
+int64_t rt_stream_available(void);
+int64_t rt_stream_wait(int64_t timeout_ms);
+int64_t rt_stream_is_tty(void);
 void rt_runtime_write_panic_location(const char *message, int64_t line,
                                      int64_t column, const char *file);
 void rt_runtime_write_panic_message(const char *message, int use_unknown_fallback);
 void   *rt_get_args(int argc, char **argv);
 char   *rt_time_elapsed_ms_str(int64_t start_ns);
-// start_ms must come from pal_cpu_time_ms().
+// start_ms must come from rt_cpu_time_ms().
 char   *rt_cpu_elapsed_ms_str(int64_t start_ms);
 
 // ═══════════════════════════════════════════════════════════════════════
-//  11. Byte / file utilities (used by kioto)
+//  11. The machine
+//
+//  The primitives the compiler's built-ins lower to. They are the runtime's
+//  own answer to "what does the machine say", asked through libc and
+//  nothing else. The platform layer in `mire::pal` offers the richer
+//  versions of the same questions.
+// ═══════════════════════════════════════════════════════════════════════
+
+// The wall clock, in milliseconds and in nanoseconds since the epoch.
+int64_t rt_time_now_ms(void);
+int64_t rt_time_now_ns(void);
+// The monotonic clock, in nanoseconds. Never goes backwards.
+int64_t rt_time_monotonic_ns(void);
+// The processor time this process has used, in milliseconds.
+int64_t rt_cpu_time_ms(void);
+// The number of processors the machine has.
+int64_t rt_cpu_count(void);
+// The memory of the machine, in bytes: all of it, what is free, and what
+// this process is using.
+int64_t rt_mem_total(void);
+int64_t rt_mem_available(void);
+int64_t rt_mem_process(void);
+// Fill a buffer with random bytes. False when the machine has no entropy.
+bool rt_random_fill(void *buffer, int64_t length);
+// The runtime's heap, for the built-ins that ask for memory directly.
+void *rt_alloc(int64_t size);
+void  rt_free(void *ptr);
+
+// ═══════════════════════════════════════════════════════════════════════
+//  11. Byte / text helpers
+//
+//  The digests, the encodings and the signatures are not here: they are in
+//  `mire::pal`, written in Mire, and they call the machine through libc.
+//  What stays is the one primitive that has no library spelling — reading
+//  the byte at an offset of a string.
 // ═══════════════════════════════════════════════════════════════════════
 
 int64_t rt_crypto_byte_at(const char *s, int64_t i);
-char   *rt_crypto_sha256_hex(const char *s);
-char   *rt_crypto_sha512_hex(const char *s);
-char   *rt_crypto_sha256_file_hex(const char *path);
-char   *rt_crypto_sha512_file_hex(const char *path);
-char   *rt_crypto_base64_file(const char *path);
-bool    rt_crypto_ed25519_verify_b64(const char *pubkey_b64, const char *data_file,
-                                     const char *sig_b64);
-bool    rt_crypto_ed25519_verify_file(const char *pubkey_b64, const char *data_file,
-                                      const char *sig_file);
-char   *rt_crypto_ed25519_pubkey_raw_b64(const char *pem_path);
-char   *rt_read_bytes(const char *path);
-int     rt_hex_to_file(const char *path, const char *hex);
 
 // ═══════════════════════════════════════════════════════════════════════
 //   12. Thread operations
 // ═══════════════════════════════════════════════════════════════════════
 
 int64_t rt_thread_spawn_closure(void *fn_ptr, void *env_ptr);
+// Wait for a thread to end. The value it returned is written to
+// `ret_storage` when there is somewhere to write it.
+int64_t rt_thread_join(int64_t tid, void *ret_storage);
 
 #endif // MIRE_RUNTIME_H
