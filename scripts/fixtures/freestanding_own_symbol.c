@@ -1,13 +1,13 @@
-/* A freestanding program that brings its own PAL symbol.
+/* A freestanding program that brings its own symbol.
  *
- * The freestanding tier links neither the runtime nor the PAL, so a program
- * that calls a PAL function has to implement it. This file implements
- * `pal_cpu_count` and provides the entry point.
+ * The freestanding tier links neither the runtime nor the C library, so a
+ * program that calls a symbol the compiler does not provide has to implement
+ * it. This file implements `foreign_count` and provides the entry point.
  */
 
 extern int main(int argc, char **argv);
 
-long pal_cpu_count(void) {
+long foreign_count(void) {
     return 4;
 }
 
