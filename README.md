@@ -208,7 +208,8 @@ works but emits `W0061`; migrate to `--link-dir <path>`.
 
 ## Library status()
 
-Every official Mire library exposes `pub fn status: () :str`:
+Every official Mire library exposes `pub fn status: () :str` and
+`pub fn version: () :str`:
 
 ```mire
 load mire
@@ -217,13 +218,25 @@ use dasu(mire::status())
 use dasu(kioto::status())
 ```
 
+The report answers with the version of the package and one entry point per
+namespace, each with a one-line help:
+
+```
+Library: kioto
+Version: 3.1.1
+Entry points:
+  kioto::strings::len          length of a string in bytes
+  kioto::time::now::ms         milliseconds since the Unix epoch
+  ...
+```
+
 ## MOR Registry
 
 The official registry is at `mire-lang/libs`. Multi-version support:
-- `kioto@2.5.0`, `kioto@3.1.0` (default: 3.1.0)
-- `mire@1.2.4`, `mire@2.1.4-beta` (default: 2.1.4-beta)
-- `owl@1.6.13` (default: 1.6.13)
-- `sdl@1.0.1`, `sdl@1.3.2`, `sqlite@0.1.0`, `wasm@0.3.0`, `ilogical@0.1.0`
+- `kioto@2.5.0`, `kioto@3.1.0`, `kioto@3.1.1` (default: 3.1.1)
+- `mire@1.2.4`, `mire@2.1.4-beta`, `mire@2.1.5-beta` (default: 2.1.5-beta)
+- `owl@1.6.12` (default: 1.6.12)
+- `sdl@1.3.1`, `sdl@1.3.2` (default: 1.3.2), `sqlite@0.1.0`, `sqlite@0.1.1` (default: 0.1.1), `wasm@0.3.1`, `wasm@0.3.2` (default: 0.3.2), `ilogical@0.1.0`, `ilogical@0.1.1` (default: 0.1.1)
 
 ## Version History
 

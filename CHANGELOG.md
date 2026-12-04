@@ -17,6 +17,11 @@
   the platform layer are gone with the layer they tested.
 
 ### Changed
+- **The library report is the version and the entry points.** The official
+  libraries answer with the version of the package and one entry point per
+  namespace, each with a one-line help, and each exposes `version()` on its
+  own. The report used to be a banner of the runtime tier, the registry and
+  the dependencies.
 - **The compiler no longer links LLVM.** `inkwell` was declared in
   `Cargo.toml` but never used in the source; depending on it pulled in
   `llvm-sys` and pinned the build to one LLVM major version. The compiler only
