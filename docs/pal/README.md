@@ -61,16 +61,16 @@ the layer's own surface is one file.
 
 | category | what it covers |
 |----------|----------------|
-| `mire::pal::sbx` | the sandbox policy: `permit`, `set_root`, `root`, `set_tool_home`, `tool_home` |
+| `mire::pal::sbx` | the sandbox policy: `permit`, `set_root`, `root`, `set_tool_home`, `tool_home`, `set_unsafe`, `unsafe_depth`, `reason`, `reason_text`, `detail` |
 | `mire::pal::err` | the last error: `last`, `last_message`, `text(code)`, `clear` |
-| `mire::pal::backend` | the backend registry |
-| `mire::pal::mem` | the heap and the memory counters |
-| `mire::pal::secure` | the wiped heap |
+| `mire::pal::backend` | the backend registry: `register` |
+| `mire::pal::mem` | the heap and the memory counters: `alloc`, `realloc`, `free`, `reserve`, `release`, `total`, `available`, `process`, `process_bytes`, `format` |
+| `mire::pal::secure` | the wiped heap: `alloc`, `free` |
 | `mire::pal::root` | the directory capability: `open`, `close`, `remove` |
 | `mire::pal::file` | the file capability: `open`, `read`, `write`, `seek`, `size`, `close` |
 | `mire::pal::dir` | the directory capability: `open`, `open_path`, `next_name`, `close` |
-| `mire::pal::fs` | the host filesystem: `exists`, `mkdir`, `rmdir`, `unlink`, `remove`, `read_file`, `write_file`, `is_file`, `is_directory`, `chmod` |
-| `mire::pal::proc` | the processes: `spawn`, `capture`, `start`, `create`, `stdin`, `stdout`, `stderr`, `wait`, `kill`, `close`, `shell`, `poll`, `take`, `cancel` |
+| `mire::pal::fs` | the host filesystem: `exists`, `mkdir`, `rmdir`, `unlink`, `remove`, `read_file`, `read_text`, `write`, `is_file`, `copy`, `move`, `chmod`, and the path helpers `ext`, `dir`, `name` |
+| `mire::pal::proc` | the processes: `spawn`, `spawn_wait`, `capture`, `capture_stdout`, `capture_stderr`, `capture_merged`, `capture_in`, `start`, `start_in`, `start_merged`, `create`, `stdin`, `stdout`, `stderr`, `wait`, `wait_child`, `kill`, `kill_child`, `close`, `close_child`, `shell`, `shell_run`, `shell_status`, `shell_run_status`, `last_exit`, `last_exit_status`, `poll`, `take`, `cancel` |
 | `mire::pal::process` | the process itself: `exit(status)` |
 | `mire::pal::stdin` | the standard input: `read`, `available`, `wait`, `is_tty` |
 | `mire::pal::tty` | the controlling terminal: `read_line(buffer, capacity)` |
@@ -78,12 +78,12 @@ the layer's own surface is one file.
 | `mire::pal::io` | `print_err(msg)` |
 | `mire::pal::env` | the environment: `get`, `all`, `cwd`, `args`, `chdir` |
 | `mire::pal::socket` | the sockets: `tcp`, `udp`, `connect`, `send`, `recv`, `close` |
-| `mire::pal::listener` | the listeners: `tcp`, `udp`, `bind`, `accept`, `send`, `recv`, `close` |
+| `mire::pal::listener` | the listeners: `tcp`, `udp`, `bind`, `adopt`, `accept`, `send`, `recv`, `close` |
 | `mire::pal::unix` | the Unix-domain sockets: `stream`, `connect`, `bind` |
 | `mire::pal::channel` | the channels: `create`, `send`, `recv`, `wait`, `close` |
-| `mire::pal::secret` | the secret keys: `create`, `public_key`, `sign`, `bytes`, `close` |
-| `mire::pal::pubkey` | the public keys: `verify`, `bytes`, `from_bytes`, `from_pem`, `verify_b64`, `verify_file` |
-| `mire::pal::hash` | the digests: `sha256`, `sha512`, `sha256_hex`, `sha512_hex`, `sha256_file_hex`, `sha512_file_hex` |
+| `mire::pal::secret` | the secret keys: `ed25519`, `x25519`, `create`, `public_key`, `sign`, `bytes`, `close` |
+| `mire::pal::pubkey` | the public keys: `verify`, `bytes`, `close`, `from_bytes`, `from_pem`, `verify_b64`, `verify_file` |
+| `mire::pal::hash` | the digests: `sha256`, `sha512`, `sha256_bytes`, `sha512_bytes`, `sha256_hex`, `sha512_hex`, `sha256_file_hex`, `sha512_file_hex` |
 | `mire::pal::encode` | the encodings: `base64`, `base64_decode`, `hex`, `hex_decode` |
 | `mire::pal::random` | the entropy: `fill`, `byte` |
 | `mire::pal::thread` | the threads: `join` |
