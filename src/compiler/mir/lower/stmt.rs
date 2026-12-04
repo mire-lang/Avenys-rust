@@ -97,6 +97,18 @@ fn collection_call_reuses_assignment_target(expr: &Expression, target: &str) -> 
     matches!(args.first(), Some(Expression::Identifier(identifier)) if identifier.name == target)
 }
 
+/// True when the value stored into a global is the global's own value.
+///
+/// `set g = g` stores the same pointer, and `set g = vec::push(g, x)`
+/// returns the same storage: releasing the old value in either case would
+/// free the value that is about to be stored.
+fn global_store_reuses_its_own_value(expr: &Expression, target: &str) -> bool {
+    if collection_call_reuses_assignment_target(expr, target) {
+        return true;
+    }
+    matches!(expr, Expression::Identifier(identifier) if identifier.name == target)
+}
+
 fn collection_mutator_returns_same_storage(name: &str) -> bool {
     // Source calls use `::`, while resolved compiler names may use `.`. Treat
     // both spellings identically so assignment lowering does not free the
@@ -152,6 +164,42 @@ impl MirLower {
             loc,
         );
     }
+
+    /// Release the value a global currently holds.
+    ///
+    /// The global owns it: a local that was moved into the global is not
+    /// released on its own any more (the store marks it as escaped), so the
+    /// global is the only owner left. A global that is written in a loop
+    /// would otherwise leak one value per iteration.
+    ///
+    /// The release happens after the right-hand side of the assignment was
+    /// evaluated, so an assignment that reads the global it writes
+    /// (`set g = g + "x"`) still sees the old value.
+    pub(crate) fn release_global_value(
+        &mut self,
+        name: &str,
+        ty: &DataType,
+        loc: (usize, usize),
+    ) {
+        let loaded = self.new_temp();
+        let last = self.current_block;
+        self.func.blocks[last].push(
+            Some(loaded),
+            MirOp::Load(
+                MirValue::Global(name.to_string()),
+                MirType {
+                    data_type: ty.clone(),
+                },
+            ),
+            loc,
+        );
+        let last = self.current_block;
+        self.func.blocks[last].push(
+            None,
+            MirOp::Drop(MirValue::temp(loaded), ownership_of(ty)),
+            loc,
+        );
+    }
 }
 
 impl MirLower {
@@ -169,10 +217,37 @@ impl MirLower {
                         self.func.push_block("entry".to_string());
                     }
                     if let Some(val) = value {
+                        let global_ty = self
+                            .globals
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_else(|| data_type.clone());
                         let val_ty = extract_data_type(val);
                         let mut v = self.lower_expression(val);
-                        if needs_convert(&val_ty, data_type) {
-                            v = self.emit_convert(v, &val_ty, data_type, loc);
+                        if needs_convert(&val_ty, &global_ty) {
+                            v = self.emit_convert(v, &val_ty, &global_ty, loc);
+                        }
+                        // The value moves into the global. A local it came
+                        // from must not be released on the way out, or the
+                        // global would be left holding freed memory: the
+                        // scope-exit walk frees the local, and the global
+                        // still points at the same string.
+                        //
+                        // The sandbox root is what showed it: the root was
+                        // read from the runtime into a local and then stored
+                        // in a module-level variable, and the local's
+                        // release freed the string the global still held.
+                        if is_owned_ptr_type(&global_ty) {
+                            self.mark_escaped_in_expression(val);
+                        }
+                        // The global owns the value it holds, so an
+                        // overwrite releases the old one. A global that is
+                        // written in a loop would otherwise leak one value
+                        // per iteration.
+                        if is_owned_ptr_type(&global_ty)
+                            && !global_store_reuses_its_own_value(val, name)
+                        {
+                            self.release_global_value(name, &global_ty, loc);
                         }
                         let last = self.current_block;
                         self.func.blocks[last].push(
@@ -287,15 +362,38 @@ impl MirLower {
                 let mut v = self.lower_expression(value);
                 match target {
                     AssignmentTarget::Variable(name) => {
-                        let target_ty = self
-                            .var_types
-                            .get(name)
-                            .cloned()
-                            .unwrap_or(DataType::Unknown);
+                        let global_ty = self.globals.get(name).cloned();
+                        let target_ty = global_ty.clone().unwrap_or_else(|| {
+                            self.var_types
+                                .get(name)
+                                .cloned()
+                                .unwrap_or(DataType::Unknown)
+                        });
                         if needs_convert(&val_ty, &target_ty) {
                             v = self.emit_convert(v, &val_ty, &target_ty, loc);
                         }
                         if self.globals.contains_key(name) {
+                            // The value moves into the global. A local it came
+                            // from must not be released on the way out, or the
+                            // global would be left holding freed memory: the
+                            // scope-exit walk frees the local, and the global
+                            // still points at the same string.
+                            //
+                            // The walk only runs on a path that returns, so the
+                            // bug shows up in a function that stores a string
+                            // in a global and then returns — the sandbox root,
+                            // for one, which reads as a truncated path the
+                            // second time it is asked for.
+                            if is_owned_ptr_type(&target_ty) {
+                                self.mark_escaped_in_expression(value);
+                            }
+                            // The global owns the value it holds, so an
+                            // overwrite releases the old one.
+                            if is_owned_ptr_type(&target_ty)
+                                && !global_store_reuses_its_own_value(value, name)
+                            {
+                                self.release_global_value(name, &target_ty, loc);
+                            }
                             let last = self.current_block;
                             self.func.blocks[last].push(
                                 None,

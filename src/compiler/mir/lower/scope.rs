@@ -220,7 +220,13 @@ impl MirLower {
                 continue;
             }
             pending.extend(frame.owned_locals.iter().cloned());
-            escaped.extend(std::mem::take(&mut frame.escaped_locals));
+            // The escape marks are read, not taken. A function with two
+            // returns releases the same locals on both paths, and the first
+            // release used to consume the marks — so the second path released
+            // the local that the first one had skipped. The local that a
+            // return hands back, and the local that was moved into a global,
+            // have to stay unreleased on every path.
+            escaped.extend(frame.escaped_locals.iter().cloned());
         }
         if pending.is_empty() {
             return;
