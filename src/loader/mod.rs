@@ -391,6 +391,15 @@ impl<'a> ImportResolver<'a> {
                 direct_dependencies,
             },
         );
+        // A module that is loaded twice, or that is reached through two
+        // different paths, brings the same declarations twice into this
+        // file's expansion. Keeping one copy of each is what the program
+        // looks like anyway: the whole program is deduplicated the same way
+        // when it is assembled. Without this, the expansion of a module
+        // holds every module below it once per path that reaches it, and a
+        // package with a handful of modules that all load the same
+        // libraries grows by the square of that number.
+        let expanded = dedupe_identical_expanded(expanded);
         self.expanded_cache
             .insert(canonical.clone(), expanded.clone());
         self.current_file = previous_file;
