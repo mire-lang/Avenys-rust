@@ -63,6 +63,14 @@ fn statement_prefixable_name(statement: &Statement) -> Option<&str> {
 
 fn statement_prefix(module_name: &str, module_path: &Path, origin: &Path) -> String {
     if origin == module_path {
+        // A module whose name starts with an underscore is a private helper:
+        // the modules that load it use its symbols without a namespace. The
+        // same is true of a file whose name starts with an underscore, and
+        // both spellings mean the same thing: the helper is called by the
+        // names it declares, not through a prefix.
+        if module_name.starts_with('_') {
+            return String::new();
+        }
         let file_stem = module_path
             .file_stem()
             .and_then(|s| s.to_str())
