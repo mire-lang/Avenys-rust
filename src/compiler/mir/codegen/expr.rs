@@ -681,13 +681,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
             {
                 if args.is_empty() {
                     let result = tmp_result(ctx, "i64", inst.result);
-                    format!("%t{result} = call i64 @pal_thread_join(i64 0, ptr null)")
+                    format!("%t{result} = call i64 @rt_thread_join(i64 0, ptr null)")
                 } else {
                     let (tid_val, tid_ty) = resolve_typed(&args[0], ctx);
                     let ret_storage = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_storage} = alloca ptr"));
                     extra.push(format!(
-                        "call i64 @pal_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
+                        "call i64 @rt_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
                     ));
                     let ret_ptr = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_ptr} = load ptr, ptr {ret_storage}"));

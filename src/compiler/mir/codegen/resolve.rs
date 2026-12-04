@@ -150,30 +150,19 @@ pub(crate) fn resolve_named_call(
         };
         arg_strs.insert(0, env_str);
     }
-    // Only wrap PAL functions (pal_*) that return str — they return raw malloc'd char*.
-    let is_pal_str = is_str_return
-        && (name.starts_with("pal_")
-            || name
-                .split_once('.')
-                .is_some_and(|(_, rest)| rest.starts_with("pal_")));
+    // A function that returns a string hands back a managed one: the value is
+    // owned by the caller, and the call only has to make sure of it.
+    //
+    // There used to be a second case here: a function whose name began with
+    // `pal_` was taken to return a raw `char*` the platform layer had
+    // allocated, so the call copied it into a managed string and freed the
+    // raw one. That was the convention of the C platform layer, and the
+    // convention is gone with it: the platform layer is written in Mire now,
+    // and its strings are managed like every other string. A name is not a
+    // type, so the copy-and-free path was a way to free a managed string
+    // twice.
     if is_void {
         format!("call void {}({})", fn_name, arg_strs.join(", "))
-    } else if is_pal_str {
-        // PAL returns raw malloc'd char* — wrap with managed copy and free the raw.
-        let raw_tmp = tmp_extra(ctx, "ptr");
-        let result = tmp_result(ctx, "ptr", result_id);
-        extra.push(format!(
-            "{} = call ptr {}({})",
-            raw_tmp,
-            fn_name,
-            arg_strs.join(", ")
-        ));
-        extra.push(format!(
-            "%t{} = call ptr @rt_managed_from_cstr(ptr {})",
-            result, raw_tmp
-        ));
-        extra.push(format!("call void @free(ptr {})", raw_tmp));
-        String::new() // The result id was already registered by tmp_result
     } else if is_str_return && ll_ret == "ptr" {
         // Regular function returning str: ensure result is managed (copy if literal)
         let raw_tmp = tmp_extra(ctx, "ptr");
