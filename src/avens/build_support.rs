@@ -213,9 +213,9 @@ pub(super) fn generate_runtime_declarations(ir: &str) -> String {
         ("declare i32 @fflush(", "declare i32 @fflush(ptr)"),
         // The vec lowering emits direct libc calls: `malloc` for
         // with_capacity and `free` for a dropped vector. `free` has no Mire
-        // `extern fn` behind it, so it is not in the filtered PAL declaration
-        // set; without this entry the generated module calls an undefined
-        // symbol and `opt` rejects it.
+        // `extern fn` behind it, so it is not in the filtered runtime
+        // declaration set; without this entry the generated module calls an
+        // undefined symbol and `opt` rejects it.
         ("declare void @free(", "declare void @free(ptr)"),
         ("declare ptr @malloc(", "declare ptr @malloc(i64)"),
         ("declare i32 @strcmp(", "declare i32 @strcmp(ptr, ptr)"),
@@ -236,8 +236,8 @@ pub(super) fn generate_runtime_declarations(ir: &str) -> String {
             "declare ptr @rt_string_concat_n(i64, ptr)",
         ),
         (
-            "declare void @pal_proc_on(",
-            "declare void @pal_proc_on(ptr)",
+            "declare i64 @rt_thread_join(",
+            "declare i64 @rt_thread_join(i64, ptr)",
         ),
         (
             "declare void @rt_print_mem_stats(",
@@ -683,7 +683,6 @@ pub(super) fn precompile_c_object(
         cmd.arg("-fPIC");
     }
     cmd.arg("-I").arg(runtime_base.join("runtime"));
-    cmd.arg("-I").arg(runtime_base.join("pal"));
     // tls_compat.h keys off this. See probe_tcc_tls for why it cannot be
     // detected inside the preprocessor.
     if tcc_supports_tls(&tcc_path) {
@@ -1127,29 +1126,32 @@ fn resolve_macro_file(root: &std::path::Path, rel_path: &str) -> Option<std::pat
 
 // ── Dependency Collector ──────────────────────────────────────────────────────
 // Unified dependency collector: scans the generated LLVM IR and returns the set
-// of PAL and runtime symbols that are actually called by the program.
+// of runtime and foreign symbols that are actually called by the program.
 //
 // This replaces the two previous mechanisms:
-//   pal_extern_decls()        → emitted ALL ~150 PAL/runtime declarations
+//   runtime_extern_decls()    → emitted ALL ~120 runtime declarations
 //   generate_runtime_declarations() → emitted only used rt_* declarations
 //
-// The collector is a single-pass scan over the IR text looking for `call @pal_*`
-// and `call @rt_*` patterns.  The results are used to:
-//   1. Filter pal_extern_decls() to emit only used PAL declarations
+// The collector is a single-pass scan over the IR text looking for `call @rt_*`
+// and `call @other` patterns.  The results are used to:
+//   1. Filter runtime_extern_decls() to emit only used declarations
 //   2. Determine which C source files to compile (tier-aware)
 //   3. Enforce the tier contract (none = no rt_* calls allowed)
 //
-// Runtime and PAL are separate concerns:
-//   Runtime = language features (rt_div_i64, rt_string_concat, rt_bounds_fail, ...)
-//   PAL     = host interaction (pal_file_open, pal_proc_create, pal_channel_send, ...)
-// A program can use PAL without the runtime, or the runtime without PAL.
+// The runtime and everything else are separate concerns:
+//   Runtime  = language features (rt_div_i64, rt_string_concat, rt_bounds_fail, ...)
+//   Foreign  = host interaction the compiler does not provide: a C library
+//              function the program declares, or one the platform layer of the
+//              standard library calls.
+// A program can use one without the other.
 
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct UsedSymbols {
     pub runtime: HashSet<String>,
-    pub pal: HashSet<String>,
+    /// Symbols the program reaches that the compiler does not provide.
+    pub foreign: HashSet<String>,
 }
 
 /// Symbols the compiler itself emits that come from the C runtime.
@@ -1164,14 +1166,19 @@ fn is_runtime_libc_symbol(sym: &str) -> bool {
     )
 }
 
-/// Put a symbol in the runtime or the PAL set, according to where it comes
-/// from. A symbol that belongs to neither is not a dependency the tier
+/// Put a symbol in the runtime or the foreign set, according to where it
+/// comes from. A symbol that belongs to neither is not a dependency the tier
 /// contract has an opinion about.
 fn classify_symbol(sym: &str, used: &mut UsedSymbols) {
-    if sym.starts_with("pal_") {
-        used.pal.insert(sym.to_string());
-    } else if sym.starts_with("rt_") || sym == "ireru" || is_runtime_libc_symbol(sym) {
+    // LLVM's own intrinsics are provided by the backend, not by the link: a
+    // program never has to declare them.
+    if sym.starts_with("llvm.") {
+        return;
+    }
+    if sym.starts_with("rt_") || sym == "ireru" || is_runtime_libc_symbol(sym) {
         used.runtime.insert(sym.to_string());
+    } else {
+        used.foreign.insert(sym.to_string());
     }
 }
 
@@ -1272,15 +1279,15 @@ pub(crate) fn reachable_symbols(ir: &str, roots: &[String]) -> UsedSymbols {
     used
 }
 
-/// Filter `pal_extern_decls()` to emit only declarations for symbols that appear
-/// in the `used_pal` set.
+/// Filter `runtime_extern_decls()` to emit only declarations for symbols that
+/// appear in the `used_runtime` set.
 ///
 /// The declaration set is filtered by actual use rather than by tier. Emitting
 /// every declaration unconditionally was the previous `full`-tier behavior; it
 /// linked symbols no program referenced, and measurement showed no benefit over
 /// emitting only what is used.
-pub(crate) fn filter_pal_decls(used_pal: &HashSet<String>) -> Vec<String> {
-    let all = crate::compiler::mir::codegen::builtins::pal_extern_decls();
+pub(crate) fn filter_runtime_decls(used_runtime: &HashSet<String>) -> Vec<String> {
+    let all = crate::compiler::mir::codegen::builtins::runtime_extern_decls();
     all.into_iter()
         .filter(|decl| {
             // Extract the symbol name from `declare ... @sym_name(...)`
@@ -1290,7 +1297,7 @@ pub(crate) fn filter_pal_decls(used_pal: &HashSet<String>) -> Vec<String> {
                     let sym = &rest[..paren_pos];
                     // Include the symbol if it's used, or if it's a runtime helper
                     // (runtime helpers are always needed when the program uses rt_* functions)
-                    return used_pal.contains(sym) || sym.starts_with("rt_");
+                    return used_runtime.contains(sym) || sym.starts_with("rt_");
                 }
             }
             false
@@ -1298,9 +1305,9 @@ pub(crate) fn filter_pal_decls(used_pal: &HashSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// Strip unused PAL and runtime declarations from the IR.
+/// Strip unused runtime declarations from the IR.
 /// This is used post-generation to remove dead declarations that were emitted
-/// before the dependency collector ran (e.g., from the old `pal_extern_decls()` call).
+/// before the dependency collector ran.
 #[allow(dead_code)]
 pub(super) fn strip_unused_decls(ir: &str, used: &UsedSymbols) -> String {
     ir.lines()
@@ -1316,7 +1323,7 @@ pub(super) fn strip_unused_decls(ir: &str, used: &UsedSymbols) -> String {
                 if let Some(paren_pos) = rest.find('(') {
                     let sym = &rest[..paren_pos];
                     // Keep the declaration if the symbol is used
-                    return used.runtime.contains(sym) || used.pal.contains(sym);
+                    return used.runtime.contains(sym) || used.foreign.contains(sym);
                 }
             }
             // Keep unknown declarations (safety net)
@@ -1336,6 +1343,20 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
     } else if sym.starts_with("rt_startup_cwd") || sym.starts_with("rt_capture_startup_cwd") {
         // The working directory the program started in.
         Some("core/startup.c")
+    } else if sym == "rt_time_now_ms"
+        || sym == "rt_time_now_ns"
+        || sym == "rt_time_monotonic_ns"
+        || sym == "rt_cpu_time_ms"
+        || sym == "rt_cpu_count"
+        || sym == "rt_mem_total"
+        || sym == "rt_mem_available"
+        || sym == "rt_mem_process"
+        || sym == "rt_random_fill"
+        || sym == "rt_alloc"
+        || sym == "rt_free"
+    {
+        // The machine primitives the compiler's built-ins lower to.
+        Some("core/machine.c")
     } else if sym.starts_with("rt_math_random") {
         Some("core/random.c")
     } else if sym.starts_with("rt_math_") {
@@ -1385,20 +1406,15 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         Some("core/strings.c")
     } else if sym.starts_with("rt_closure_env") {
         Some("memory/safety/safety.c")
-    } else if sym.starts_with("rt_read_bytes") || sym.starts_with("rt_read_tty") {
-        // File/tty readers (need POSIX; stay in helpers.c)
-        Some("pal_bridge/helpers.c")
-    } else if sym.starts_with("rt_crypto_")
-        || sym.starts_with("rt_hex_to_file")
-        || sym.starts_with("rt_proc_")
-        || sym.starts_with("rt_channel_recv")
-        || sym.starts_with("rt_fs_")
-        || sym.starts_with("rt_env_")
-        || sym.starts_with("rt_font_")
-        || sym.starts_with("rt_web_")
-        || sym.starts_with("rt_websocket_")
-    {
-        Some("pal_bridge/helpers.c")
+    } else if sym.starts_with("rt_crypto_byte_at") {
+        // The one byte of a string, by offset.
+        Some("core/bytes.c")
+    } else if sym.starts_with("rt_font_") {
+        // The bitmap font of the runtime.
+        Some("core/font.c")
+    } else if sym.starts_with("rt_web_") || sym.starts_with("rt_websocket_") {
+        // The handshake of the WebSocket protocol.
+        Some("core/websocket.c")
     } else if sym.starts_with("rt_alloc_raw")
         || sym.starts_with("rt_free_raw")
         || sym.starts_with("rt_ptr_")
@@ -1406,25 +1422,12 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         || sym.starts_with("rt_read_")
         || sym.starts_with("rt_write_")
     {
-        // Pure byte-access helpers (PAL-free; math.c, FFI bindings)
+        // Pure byte-access helpers (math.c, FFI bindings)
         Some("core/bytes.c")
     } else if sym.starts_with("rt_thread_") {
-        Some("pal_bridge/thread.c")
+        Some("core/thread.c")
     } else if sym.starts_with("rt_get_args") || sym.starts_with("rt_free_argv") {
-        Some("pal_bridge/helpers.c")
-    } else if sym.starts_with("rt_pal_") {
-        // Scalar FFI adapters for PAL handles. Mire represents handles as i64;
-        // the PAL keeps typed {index, generation} values internally.
-        Some("pal_bridge/pal_bridge.c")
-    } else if sym.starts_with("rt_sbx_") {
-        // Sandbox bridges. They live in helpers.c rather than beside the policy in
-        // pal_sandbox.c so that a program declaring one still resolves them on the
-        // minimal runtime tier: that tier only extends the C source list with
-        // pal/core when the IR mentions a pal_* symbol, and an rt_sbx_ declaration
-        // on its own would then leave these two undefined. helpers.c is already a
-        // dependency of most runtime builds and bridges into the PAL at the C
-        // level, so the symbol resolves on either tier.
-        Some("pal_bridge/helpers.c")
+        Some("core/strings.c")
     } else {
         None
     }
@@ -1444,7 +1447,11 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
     // A file listed here needs all the files it points to.
     fn c_deps(file: &str) -> &'static [&'static str] {
         match file {
-            "core/strings.c" => &["collections/vec/vecs.c", "memory/allocator/managed.c"],
+            "core/strings.c" => &[
+                "collections/vec/vecs.c",
+                "memory/allocator/managed.c",
+                "core/machine.c",
+            ],
             "collections/vec/vecs.c" => &[
                 "core/strings.c",
                 "memory/allocator/managed.c",
@@ -1461,19 +1468,26 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
             "collections/map/maps_internal.c" => &["memory/allocator/managed.c"],
             "core/math.c" => &["collections/vec/vecs.c", "core/bytes.c"],
             "core/random.c" => &[],
-            "core/time.c" => &["core/strings.c", "memory/allocator/managed.c"],
+            "core/time.c" => &[
+                "core/strings.c",
+                "memory/allocator/managed.c",
+                "core/machine.c",
+            ],
             "core/startup.c" => &[],
+            "core/machine.c" => &[],
+            "core/font.c" => &[],
+            "core/websocket.c" => &["core/strings.c", "memory/allocator/managed.c"],
+            "core/thread.c" => &[],
             "core/mire_types.c" => &[
                 "core/strings.c",
                 "memory/allocator/managed.c",
                 "memory/safety/safety.c",
             ],
             "core/bytes.c" => &["core/strings.c"],
-            "pal_bridge/helpers.c" => &["core/strings.c", "memory/allocator/managed.c"],
-            "std/input/input.c" => &["memory/allocator/managed.c"],
-            "std/output/output.c" => &["memory/allocator/managed.c"],
-            "std/error/error.c" => &[],
-            "pal_bridge/thread.c" => &[],
+            "std/input/input.c" => &["memory/allocator/managed.c", "std/streams/streams.c"],
+            "std/output/output.c" => &["memory/allocator/managed.c", "std/streams/streams.c"],
+            "std/error/error.c" => &["std/streams/streams.c"],
+            "std/streams/streams.c" => &[],
             "memory/safety/safety.c" => &["std/error/error.c"],
             "memory/allocator/managed.c" => &["std/error/error.c"],
             _ => &[],
@@ -1505,36 +1519,12 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
     files
 }
 
-pub(crate) fn runtime_c_file_needs_pal(source_path: &std::path::Path) -> bool {
-    matches!(
-        source_path.file_name().and_then(|name| name.to_str()),
-        Some(
-            "error.c"
-                | "helpers.c"
-                | "input.c"
-                | "managed.c"
-                | "managed_minimal.c"
-                | "maps.c"
-                | "maps_internal.c"
-                | "math.c"
-                | "mire_types.c"
-                | "output.c"
-                | "vecs.c"
-                | "strings.c"
-                | "strings_minimal.c"
-                | "thread.c"
-                | "pal_bridge.c"
-                | "time.c",
-        )
-    )
-}
-
 #[cfg(test)]
 mod runtime_source_tests {
     use super::{
         collect_c_sources, collect_used_symbols, generate_enum_constructors,
-        generate_runtime_declarations, generate_struct_constructors,
-        minimal_runtime_c_files, runtime_c_file_needs_pal, runtime_symbol_to_c_file,
+        generate_runtime_declarations, generate_struct_constructors, minimal_runtime_c_files,
+        runtime_symbol_to_c_file,
     };
     use std::{collections::HashSet, path::Path};
 
@@ -1557,56 +1547,38 @@ mod runtime_source_tests {
     }
 
     #[test]
-    fn scalar_pal_socket_bridges_select_the_runtime_bridge_and_pal_backend() {
-        let symbols = HashSet::from(["rt_pal_unix_connect".to_string()]);
-        let runtime_files = minimal_runtime_c_files(&symbols);
-
+    fn the_machine_primitives_select_the_machine_module() {
         assert_eq!(
-            runtime_symbol_to_c_file("rt_pal_unix_connect"),
-            Some("pal_bridge/pal_bridge.c")
+            runtime_symbol_to_c_file("rt_cpu_count"),
+            Some("core/machine.c")
         );
-        assert!(
-            runtime_files
-                .iter()
-                .any(|file| file == "pal_bridge/pal_bridge.c")
+        assert_eq!(
+            runtime_symbol_to_c_file("rt_time_now_ms"),
+            Some("core/machine.c")
         );
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/pal_bridge/pal_bridge.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/std/input/input.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/std/output/output.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/std/error/error.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/collections/vec/vecs.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/collections/map/maps.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/collections/map/maps_internal.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/core/strings.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/core/strings_minimal.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new("runtime/core/math.c")));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/core/mire_types.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/memory/allocator/managed.c"
-        )));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/memory/allocator/managed_minimal.c"
-        )));
+        assert_eq!(
+            runtime_symbol_to_c_file("rt_random_fill"),
+            Some("core/machine.c")
+        );
+        let symbols = HashSet::from(["rt_cpu_count".to_string()]);
+        let runtime_files = minimal_runtime_c_files(&symbols);
+        assert!(runtime_files.iter().any(|file| file == "core/machine.c"));
+    }
+
+    #[test]
+    fn the_font_and_the_websocket_handshake_have_their_own_modules() {
+        assert_eq!(
+            runtime_symbol_to_c_file("rt_font_char_at"),
+            Some("core/font.c")
+        );
+        assert_eq!(
+            runtime_symbol_to_c_file("rt_websocket_accept"),
+            Some("core/websocket.c")
+        );
+        assert_eq!(
+            runtime_symbol_to_c_file("rt_crypto_byte_at"),
+            Some("core/bytes.c")
+        );
     }
 
     #[test]
@@ -1627,7 +1599,6 @@ mod runtime_source_tests {
             runtime_symbol_to_c_file("rt_time_elapsed_ms_str"),
             Some("core/time.c")
         );
-        assert!(runtime_c_file_needs_pal(Path::new("runtime/core/time.c")));
         assert_eq!(
             runtime_symbol_to_c_file("rt_io_read_line"),
             Some("std/input/input.c")
@@ -1675,13 +1646,16 @@ mod runtime_source_tests {
         for expected in [
             "core/strings.c",
             "core/time.c",
+            "core/machine.c",
+            "core/font.c",
+            "core/websocket.c",
             "memory/allocator/managed.c",
             "collections/vec/vecs.c",
             "collections/map/maps.c",
             "std/input/input.c",
             "std/output/output.c",
             "std/error/error.c",
-            "pal_bridge/pal_bridge.c",
+            "std/streams/streams.c",
         ] {
             assert!(relative_sources.contains(expected), "missing {expected}");
         }
@@ -1704,14 +1678,11 @@ mod runtime_source_tests {
     }
 
     #[test]
-    fn minimal_panic_support_selects_the_pal_diagnostic_provider() {
+    fn minimal_panic_support_selects_the_diagnostic_provider() {
         let used = HashSet::from(["rt_panic_loc".to_string()]);
         let files = minimal_runtime_c_files(&used);
 
         assert!(files.iter().any(|file| file == "memory/safety/safety.c"));
         assert!(files.iter().any(|file| file == "std/error/error.c"));
-        assert!(runtime_c_file_needs_pal(Path::new(
-            "runtime/std/error/error.c"
-        )));
     }
 }
