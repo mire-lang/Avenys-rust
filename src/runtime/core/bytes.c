@@ -1,12 +1,13 @@
-// bytes.c — Byte/buffer access helpers with PAL-backed raw allocation.
-// Extracted from helpers.c so the minimal runtime tier can pull in the
-// raw memory readers/writers (used by math.c and FFI bindings) WITHOUT
-// dragging helpers.c's PAL-dependent file/process/crypto functions.
+// bytes.c — Byte/buffer access helpers with raw allocation.
+//
+// The raw memory readers and writers live here so that the minimal runtime
+// tier can pull them in (math.c and the FFI bindings need them) without
+// dragging in anything else. The allocation is plain malloc/free: the
+// platform layer is written in Mire and the runtime does not go through it.
 
 #include <stdint.h>
 #include <limits.h>
 #include "runtime.h"
-#include "pal.h"
 
 // ── Raw buffer allocation ─────────────────────────────────────────
 // Unmanaged malloc/free for passing opaque buffers (SDL_Event, SDL_Rect,
@@ -14,10 +15,20 @@
 // runtime never touches the memory (not managed, not GC'd).
 void *rt_alloc_raw(int64_t size) {
     if (size <= 0) return NULL;
-    return pal_alloc(size);
+    return rt_malloc(size);
 }
 void rt_free_raw(void *ptr) {
-    if (ptr) pal_free(ptr);
+    if (ptr) free(ptr);
+}
+
+// ── One byte of a string ───────────────────────────────────────────
+// The byte at an offset of a string, as a number. A string in Mire is a
+// sequence of bytes and there is no spelling for "the byte at N" that
+// survives a byte that is not a character, so this is the primitive the
+// text work is written on.
+int64_t rt_crypto_byte_at(const char *s, int64_t i) {
+    if (!s || i < 0) return 0;
+    return (int64_t)(unsigned char)s[i];
 }
 
 // ── Pointer arithmetic ─────────────────────────────────────────────

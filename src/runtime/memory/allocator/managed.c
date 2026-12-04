@@ -2,20 +2,55 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "pal.h"
 
 // ── Arena allocator with refcounting and size-class free lists ────────────────
 //
 // All managed strings are allocated from a single contiguous arena.
 // Each string has a reference count in its header. When the refcount
 // reaches zero, the string is added to a size-class free list for reuse.
-// The arena reserves its full address range through the PAL to avoid pointer
-// invalidation on growth (which would invalidate free-list pointers). Hosts
-// without lazy virtual-memory reservation use a different runtime tier.
-// The entire arena is released at program exit via rt_managed_cleanup_all().
+// The arena reserves its full address range up front, through the machine,
+// to avoid pointer invalidation on growth (which would invalidate free-list
+// pointers). Hosts without lazy virtual-memory reservation use a different
+// runtime tier. The entire arena is released at program exit via
+// rt_managed_cleanup_all().
 
 #define ARENA_MAX_SIZE     (1024 * 1024 * 1024) // 1 GB cap
 #define NUM_SIZE_CLASSES 9
+
+#if defined(__wasm__)
+
+// A WebAssembly program cannot reserve an address range: its memory is the
+// one the host gave it. The arena is therefore unavailable here, and the
+// minimal allocator is the one that fits.
+
+static void *arena_reserve(size_t size) {
+    (void)size;
+    return NULL;
+}
+
+static void arena_release(void *region, size_t size) {
+    (void)region;
+    (void)size;
+}
+
+#else
+
+#include <sys/mman.h>
+
+// The reservation is not backed by anything: the pages come into being
+// when they are written to, so a program that uses a hundred strings does
+// not pay for a gigabyte.
+static void *arena_reserve(size_t size) {
+    void *region = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return region == MAP_FAILED ? NULL : region;
+}
+
+static void arena_release(void *region, size_t size) {
+    (void)munmap(region, size);
+}
+
+#endif
 
 typedef struct FreeBlock {
     size_t size;      // total block size (including header)
@@ -37,7 +72,7 @@ static int64_t mem_current_bytes = 0;
 
 static int arena_ensure_initialized(void) {
     if (arena_base) return 1;
-    arena_base = (char *)pal_memory_reserve((int64_t)ARENA_MAX_SIZE);
+    arena_base = (char *)arena_reserve(ARENA_MAX_SIZE);
     if (!arena_base) return 0;
     arena_cap = ARENA_MAX_SIZE;
     arena_pos = 0;
@@ -168,7 +203,7 @@ size_t rt_string_growth_cap(size_t min_cap) {
 char *rt_strdup_raw(const char *src) {
     size_t len = strlen(src) + 1;
     if (len > (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)len);
+    char *out = (char *)rt_malloc((int64_t)len);
     if (out == NULL) return NULL;
     memcpy(out, src, len);
     return out;
@@ -176,7 +211,7 @@ char *rt_strdup_raw(const char *src) {
 
 char *rt_strdup_raw_n(const char *src, size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (out == NULL) return NULL;
     if (len > 0) memcpy(out, src, len);
     out[len] = '\0';
@@ -300,7 +335,7 @@ char *rt_managed_printf_f64(const char *fmt, double value) {
 char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
     int needed = snprintf(NULL, 0, fmt, value);
     if (needed < 0) return rt_strdup_raw("");
-    char *out = (char *)pal_alloc((int64_t)needed + 1);
+    char *out = (char *)rt_malloc((int64_t)needed + 1);
     if (out == NULL) return rt_strdup_raw("");
     snprintf(out, (size_t)needed + 1, fmt, value);
     return out;
@@ -359,7 +394,7 @@ void rt_managed_free(char *value) {
 
 void rt_managed_cleanup_all(void) {
     if (arena_base) {
-        (void)pal_memory_release(arena_base, (int64_t)ARENA_MAX_SIZE);
+        arena_release(arena_base, ARENA_MAX_SIZE);
         arena_base = NULL;
     }
     arena_pos = 0;
@@ -509,5 +544,5 @@ int64_t rt_strings_index_of_utf8(const char *s, const char *sub) {
 
 void rt_panic(const char *message) {
     rt_runtime_write_panic_message(message, 0);
-    pal_process_exit(101);
+    exit(101);
 }

@@ -1,5 +1,4 @@
 #include "maps_internal.h"
-#include "pal.h"
 #include <string.h>
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -114,7 +113,7 @@ void mire_store_key(MireDict *dict, int64_t entry_index,
             char *existing = *(char **)slot;
             if (existing) {
                 if (rt_managed_is_managed(existing)) rt_managed_free(existing);
-                else pal_free(existing);
+                else free(existing);
             }
         }
         // Store a managed copy owned by the map: remove/replace/free release it.
@@ -143,7 +142,7 @@ void mire_store_value(MireDict *dict, int64_t entry_index,
             char *existing = *(char **)slot;
             if (existing) {
                 if (rt_managed_is_managed(existing)) rt_managed_free(existing);
-                else pal_free(existing);
+                else free(existing);
             }
         }
         // Store a managed copy owned by the map: remove/replace/free release it.
@@ -194,7 +193,7 @@ void mire_clear_buckets(MireDict *dict) {
 }
 
 int mire_rehash(MireDict *dict, int64_t bucket_cap) {
-    int64_t *new_buckets = (int64_t *)pal_alloc(bucket_cap * (int64_t)sizeof(int64_t));
+    int64_t *new_buckets = (int64_t *)rt_malloc(bucket_cap * (int64_t)sizeof(int64_t));
     if (!new_buckets) return 0;
     memset(new_buckets, 0, (size_t)bucket_cap * sizeof(int64_t));
     int64_t *old_buckets = dict->buckets;
@@ -207,14 +206,14 @@ int mire_rehash(MireDict *dict, int64_t bucket_cap) {
         dict->entries[i].next = dict->buckets[bi];
         dict->buckets[bi] = i;
     }
-    if (old_buckets) pal_free(old_buckets);
+    if (old_buckets) free(old_buckets);
     return 1;
 }
 
 int mire_resize_storage(MireDict *dict, int64_t new_cap) {
-    uint8_t *new_key = (uint8_t *)pal_realloc(dict->key_storage, new_cap * dict->key_size);
-    uint8_t *new_val = (uint8_t *)pal_realloc(dict->value_storage, new_cap * dict->value_size);
-    MireDictEntry *new_entries = (MireDictEntry *)pal_realloc(
+    uint8_t *new_key = (uint8_t *)rt_realloc(dict->key_storage, new_cap * dict->key_size);
+    uint8_t *new_val = (uint8_t *)rt_realloc(dict->value_storage, new_cap * dict->value_size);
+    MireDictEntry *new_entries = (MireDictEntry *)rt_realloc(
         dict->entries, new_cap * (int64_t)sizeof(MireDictEntry));
     if (!new_key || !new_val || !new_entries) return 0;
     dict->key_storage = new_key;
