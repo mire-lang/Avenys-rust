@@ -445,7 +445,7 @@ impl TypeChecker {
             ));
         }
 
-        self.pop_scope();
+        self.discard_scope();
 
         self.in_macro_definition = old_in_macro_def;
 
