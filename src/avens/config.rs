@@ -231,8 +231,9 @@ pub struct MireMacros {
 /// Controls how much of the Mire runtime is linked into the final binary.
 /// - `minimal`: only symbols actually referenced in the program are declared and linked.
 /// - `none`:  no Mire runtime at all; the program must provide its own panic handler
-///   and any PAL symbols it needs.  PAL declarations are still emitted when
-///   the program actually calls PAL functions (PAL is separate from the runtime).
+///   and any platform symbols it needs.  The declarations of the platform symbols
+///   are still emitted when the program actually calls them (the platform is
+///   separate from the runtime).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RuntimeTier {
     #[default]

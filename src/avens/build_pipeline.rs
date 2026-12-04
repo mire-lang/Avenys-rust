@@ -2,8 +2,7 @@ use super::build_support::{
     apply_cfg_filter, collect_c_sources, collect_used_symbols, dedup_llvm_declarations,
     generate_enum_constructors, generate_runtime_declarations, generate_struct_constructors,
     inject_macros, inject_test_harness, minimal_runtime_c_files, neutralise_ignored_tests,
-    precompile_c_object, progress_phase, reachable_symbols, runtime_base,
-    runtime_c_file_needs_pal, set_c_defs,
+    precompile_c_object, progress_phase, reachable_symbols, runtime_base, set_c_defs,
 };
 use super::*;
 use crate::compiler::check_warnings_with_origins;
@@ -16,6 +15,29 @@ use crate::parser::ast::Statement;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+
+/// Does the module reach libsodium?
+///
+/// The cryptographic categories of the platform layer — the digests, the
+/// secret keys, the public keys — call libsodium through externs, and a
+/// program that loads them has to be linked against it. The marker is the
+/// name of the symbol, not the library: `sodium_` is the family libsodium
+/// names its own functions after, and `crypto_` is the family it names the
+/// digests and the signatures after.
+///
+/// The answer is a guess, and the linker has the last word: a link that
+/// succeeds without the library has proved the guess wrong.
+fn ir_reaches_libsodium(ir: &str) -> bool {
+    ir.lines().any(|line| {
+        let Some(at) = line.find('@') else {
+            return false;
+        };
+        let rest = &line[at + 1..];
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let symbol = &rest[..end];
+        symbol.starts_with("sodium_") || symbol.starts_with("crypto_")
+    })
+}
 
 /// Resolve the `[c]` sources a project declares against the project root.
 ///
@@ -98,14 +120,15 @@ fn program_entry_points(program: &crate::parser::ast::Program) -> Vec<String> {
 }
 
 /// Enforce the freestanding contract: `runtime = "none"` links neither the
-/// runtime nor the PAL, so the program has to bring both.
+/// runtime nor the C library, so the program has to bring both.
 ///
 /// The check runs against the final IR, so it sees every dependency the
 /// compiler itself introduces: a print statement lowers to `printf`, a struct
-/// constructor allocates, and a PAL call names a `pal_*` symbol.
+/// constructor allocates, and a call into the platform layer of the standard
+/// library names a C library function.
 ///
 /// Without it the program reached the linker and failed with
-/// `undefined symbol 'pal_...'`, which says nothing about the tier that
+/// `undefined symbol '...'`, which says nothing about the tier that
 /// caused it.
 fn check_freestanding_contract(
     source_path: &Path,
@@ -136,13 +159,13 @@ fn check_freestanding_contract(
             ),
         }));
     }
-    if !used.pal.is_empty() {
+    if !used.foreign.is_empty() {
         let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
         let provided: HashSet<&str> = user_sources
             .iter()
             .filter_map(|path| fs::read_to_string(path).ok())
             .flat_map(|text| {
-                used.pal
+                used.foreign
                     .iter()
                     .filter(move |symbol| c_source_defines_symbol(&text, symbol))
                     .map(|symbol| symbol.as_str())
@@ -150,7 +173,7 @@ fn check_freestanding_contract(
             })
             .collect();
         let mut missing: Vec<&str> = used
-            .pal
+            .foreign
             .iter()
             .map(|symbol| symbol.as_str())
             .filter(|symbol| !provided.contains(symbol))
@@ -160,31 +183,15 @@ fn check_freestanding_contract(
             return Err(MireError::new(ErrorKind::Runtime {
                 span: crate::error::Span::unknown(),
                 message: format!(
-                    "runtime = \"none\" (freestanding) but program calls PAL symbols that no [c] source provides: {}. \
-                     The freestanding tier links neither the runtime nor the PAL: implement these symbols in a [c] source, \
-                     or set [build].runtime = \"minimal\" to link the built-in PAL.",
+                    "runtime = \"none\" (freestanding) but program calls symbols that no [c] source provides: {}. \
+                     The freestanding tier links neither the runtime nor the C library: implement these symbols in a [c] source, \
+                     or set [build].runtime = \"minimal\" to link the built-in runtime.",
                     missing.join(", ")
                 ),
             }));
         }
     }
     Ok(())
-}
-
-/// Map a target triple to the PAL platform directory name.
-/// Falls back to "linux" for unknown targets (backward-compatible).
-fn pal_platform_for_target(target: &str) -> &'static str {
-    if target.contains("linux") {
-        "pal/linux"
-    } else if target.contains("darwin") || target.contains("apple") {
-        "pal/darwin"
-    } else if target.contains("windows") || target.contains("mingw") {
-        "pal/windows"
-    } else if target.contains("freebsd") {
-        "pal/freebsd"
-    } else {
-        "pal/linux"
-    }
 }
 
 pub fn compile_file_with_avenys(source_path: &Path, options: &BuildOptions) -> Result<BuildResult> {
@@ -294,20 +301,19 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         let mut files: Vec<String> = Vec::new();
         // Tier-aware C file collection:
         //   minimal: collect the runtime sources; after IR generation the set
-        //             is filtered to the files the program actually needs and
-        //             PAL sources are added only when PAL symbols are used.
-        //   none:    compile no runtime/PAL C sources (freestanding; user
+        //             is filtered to the files the program actually needs.
+        //   none:    compile no runtime C sources (freestanding; user
         //             provides their own).
         //
-        // The removed `full` tier compiled every runtime and PAL source here,
+        // The removed `full` tier compiled every runtime source here,
         // except the `_minimal` variants. Measurement on the C2 allocation
         // kernel and the panic diagnostic smoke showed the same output and
         // diagnostics at ~74% of the binary size, so the unconditional
         // inclusion bought size rather than speed.
         let runtime_tier = options.c_defs.runtime;
         if !matches!(runtime_tier, RuntimeTier::None) {
-            // Collect the runtime sources; PAL is added on demand after IR
-            // generation, when a PAL symbol is actually referenced.
+            // Collect the runtime sources; the set is narrowed after IR
+            // generation, when the symbols are known.
             let dir = runtime_base.join("runtime");
             for path in collect_c_sources(&dir).map_err(|err| {
                 MireError::new(ErrorKind::Runtime {
@@ -331,8 +337,8 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             // Also collect C sources from the compiler's runtime directory
             // (standard library). This belongs inside the same guard: it used to
             // sit outside it, so a `none` build still compiled twenty runtime
-            // sources that call `pal_alloc`, and the freestanding tier could not
-            // link because no PAL is present to satisfy them.
+            // sources that allocate, and the freestanding tier could not link
+            // because no runtime was present to satisfy them.
             let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let compiler_runtime = manifest_dir.join("src/runtime");
             if compiler_runtime.exists() {
@@ -704,24 +710,24 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
     // Scan IR for used symbols (used for both tier enforcement and selective .c compilation).
     let mut used = collect_used_symbols(&ir);
-    // The generated native entry point captures the working directory and
-    // initializes the platform layer before calling user code. Keep their
-    // runtime sources in the selective minimal-runtime set even though the
-    // calls are injected below this scan.
+    // The generated native entry point captures the working directory before
+    // calling user code: the sandbox root is the directory the program was
+    // started in, and the platform layer reads it from the runtime. Keep the
+    // runtime source in the selective minimal-runtime set even though the
+    // call is injected below this scan.
     // Not for a freestanding build: there the entry point is emitted without
-    // the handshake, so claiming the symbols made every `none` build report a
+    // the handshake, so claiming the symbol made every `none` build report a
     // runtime dependency it does not have.
     if !matches!(options.c_defs.runtime, RuntimeTier::None) {
         used.runtime.insert("rt_capture_startup_cwd".to_string());
-        used.runtime.insert("rt_sbx_init".to_string());
     }
     // The tier contract itself is enforced further down, against the final IR:
     // the struct and enum constructors and the entry-point wrapper are
     // injected after this scan, and they bring runtime dependencies of their
     // own (a struct constructor allocates, for instance).
     // R3.2 — Selective .c compilation for minimal tier:
-    // After IR generation, we know which runtime and PAL symbols are actually used.
-    // Filter runtime c_source_files to only needed files, and add PAL files on demand.
+    // After IR generation, we know which runtime symbols are actually used.
+    // Filter runtime c_source_files to only needed files.
     // The c_sources_hash was computed from ALL runtime files (conservative fingerprint).
     if matches!(options.c_defs.runtime, RuntimeTier::Minimal) && !c_source_files.is_empty() {
         let needed = minimal_runtime_c_files(&used.runtime);
@@ -741,35 +747,6 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                     .is_some_and(|relative| needed.contains(&relative))
             })
         });
-        // Add PAL files on demand: when the program's IR uses PAL symbols OR a
-        // retained runtime .c file bridges into PAL at the C level (helpers.c,
-        // thread.c, and pal_bridge.c call pal_* directly, invisible to the IR
-        // symbol scan).
-        let runtime_needs_pal = c_source_files
-            .iter()
-            .any(|path| runtime_c_file_needs_pal(std::path::Path::new(path)));
-        if !used.pal.is_empty() || runtime_needs_pal {
-            let pal_platform = pal_platform_for_target(
-                options
-                    .c_defs
-                    .target
-                    .as_deref()
-                    .unwrap_or("x86_64-unknown-linux-gnu"),
-            );
-            let pal_dirs: Vec<&str> = ["pal/core"]
-                .iter()
-                .chain(std::iter::once(&pal_platform))
-                .copied()
-                .collect();
-            for directory in &pal_dirs {
-                let dir = runtime_base.join(directory);
-                if let Ok(paths) = collect_c_sources(&dir) {
-                    for path in paths {
-                        c_source_files.push(path.to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
         // Always keep user-declared [c] sources
         let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
         for path in user_sources {
@@ -782,11 +759,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         c_source_files.dedup();
         if options.debug_dump {
             eprintln!(
-                "[R3.2] minimal tier: {} → {} .c files ({} used rt symbols, {} used pal symbols)",
+                "[R3.2] minimal tier: {} → {} .c files ({} used rt symbols, {} used foreign symbols)",
                 before,
                 c_source_files.len(),
                 used.runtime.len(),
-                used.pal.len(),
+                used.foreign.len(),
             );
         }
     }
@@ -865,7 +842,6 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             let freestanding = matches!(options.c_defs.runtime, RuntimeTier::None);
             if !freestanding {
                 ir.push_str("\ndeclare void @rt_capture_startup_cwd()\n");
-                ir.push_str("\ndeclare void @rt_sbx_init()\n");
             }
             ir.push_str("\n\ndefine i32 @main(i32 %argc, ptr %argv) {\n");
             if !freestanding {
@@ -873,10 +849,6 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 // host filesystem operation: the sandbox root is the directory
                 // the program was started in.
                 ir.push_str("  call void @rt_capture_startup_cwd()\n");
-                // The platform layer of the C runtime registers its backend
-                // here: the constructor that would do it is not always emitted
-                // by every C compiler.
-                ir.push_str("  call void @rt_sbx_init()\n");
                 ir.push_str("  store i32 %argc, ptr @.argc\n");
                 ir.push_str("  store ptr %argv, ptr @.argv\n");
             }
@@ -980,12 +952,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             }
             results
         };
-        let has_pal_objects = c_source_files.iter().any(|f| f.contains("pal/"));
-        let needs_sodium = has_pal_objects
-            || used
-                .runtime
-                .iter()
-                .any(|symbol| symbol.starts_with("rt_crypto_"));
+        // The cryptographic categories of the platform layer reach libsodium
+        // through externs, and a program that loads them has to be linked
+        // against it. A program that does not should not pay for it: the
+        // library is only added when the module asks for it.
+        let needs_sodium = ir_reaches_libsodium(&final_ir);
         compile_binary_from_ir(
             &final_ir,
             &c_objects,
