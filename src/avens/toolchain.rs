@@ -117,52 +117,28 @@ pub(super) fn compile_binary_from_ir(
         // package it together with the runtime/PAL objects using llvm-ar.
         let ir_object = binary_path.with_extension("mire.ir.o");
         // LLVM owns IR-to-object lowering here. Clang is intentionally not
-        // involved in producing the Mire object; PAL/runtime C objects are
+        // involved in producing the Mire object; the runtime C objects are
         // still compiled separately by the C compiler below.
-        let mut compile = Command::new("llc");
-        compile
-            .arg("-filetype=obj")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        compile.arg("-o").arg(&ir_object);
-        // `as_opt_flag` is the single source of truth: llc rejects `-Os`/`-Oz`
-        // outright ("invalid optimization level"), so both sites had to agree.
-        compile.arg(opt_level.as_opt_flag());
-        if let Some(target) = &c_defs.target {
-            compile.arg("--target").arg(target);
-        }
-        let mut child = compile.spawn().map_err(|err| {
-            MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("Failed to run llc for static library: {}", err),
-            })
-            .with_filename(source_filename.to_string())
-        })?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin.write_all(ir.as_bytes()).map_err(|err| {
-                MireError::new(ErrorKind::Runtime {
-                    span: crate::error::Span::unknown(),
-                    message: format!("Failed to stream IR into llc: {}", err),
-                })
-                .with_filename(source_filename.to_string())
-            })?;
-        }
-        let status = child.wait().map_err(|err| {
-            MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("Failed to wait for llc static library: {}", err),
-            })
-            .with_filename(source_filename.to_string())
-        })?;
-        if !status.success() {
-            return Err(MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("llc failed while compiling static library ({status})"),
-            })
-            .with_filename(source_filename.to_string()));
-        }
+        //
+        // The lowering goes through `lower_ir_to_object`, like every other
+        // artifact. The target is passed as `-mtriple`, which is the spelling
+        // llc knows: `--target` is not one of llc's options, and llc refused
+        // the whole command line when it saw it. The archive was never built
+        // and the compiler reported a broken pipe on the IR rather than the
+        // option llc complained about.
+        //
+        // The objects of a static archive are not position-independent: the C
+        // objects beside them are compiled without `-fPIC` too.
+        lower_ir_to_object(
+            ir,
+            &ir_object,
+            c_defs.target.as_deref(),
+            c_defs.cpu.as_deref(),
+            opt_level,
+            source_filename,
+            false,
+            false,
+        )?;
 
         // The destination may be a stale executable from an older compiler
         // version; llvm-ar otherwise tries to update it as an archive.
