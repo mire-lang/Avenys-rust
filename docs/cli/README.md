@@ -316,7 +316,7 @@ nostdlib = true
 mire build src/main.mire --release -O3
 ```
 
-A freestanding build links no runtime, no PAL and no C library, so the
+A freestanding build links no runtime and no C library, so the
 program has to provide the entry point itself, in a `[c]` source:
 
 ```c

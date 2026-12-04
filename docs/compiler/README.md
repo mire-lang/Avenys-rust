@@ -171,7 +171,7 @@ C Runtime (tier-aware) -> tcc -> Artifact
 |--------|----------------|
 | `codegen/mod.rs` | `mir_to_llvm` entry |
 | `codegen/expr.rs` | Instruction -> LLVM IR |
-| `codegen/builtins.rs` | `pal_extern_decls()`, `builtin_to_pal` |
+| `codegen/builtins.rs` | `builtin_pal_target()`, `builtin_to_pal()` |
 | `codegen/validate.rs` | Pre-codegen undefined-call check |
 | `codegen/resolve.rs` | Symbol resolution |
 
@@ -288,7 +288,7 @@ nostdlib = true
 
 Or use `-Oz` optimization level.
 
-The `none` tier links no runtime, no PAL and no C library, so the program
+The `none` tier links no runtime and no C library, so the program
 has to provide what it uses, including the `_start` entry point. The
 compiler names the symbols it could not find. See [Runtime
 tiers](../rt/README.md).
