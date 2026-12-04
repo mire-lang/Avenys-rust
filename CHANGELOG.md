@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.4.49 - 2026-12-04
 
 ### Removed
 - **The C platform layer.** `src/pal/` is gone: the header, the Linux and

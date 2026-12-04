@@ -1,4 +1,4 @@
-# Avenys v4.4.48
+# Avenys v4.4.49
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -229,7 +229,7 @@ The official registry is at `mire-lang/libs`. Multi-version support:
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 
-### Unreleased
+### v4.4.49 - 2026-12-04
 **The platform layer moves to the standard library**
 - **The C platform layer is gone.** `src/pal/` is deleted, and with it the `pal_*` symbols in the runtime. The compiler keeps the runtime — the language's own services, named `rt_*` — and nothing else.
 - **The platform layer is in the standard library.** It is written in Mire, in `mire/src/pal/`, one file per category: `load mire::pal::fs` and the calls are `fs::exists(path)`. It reaches the host through the C library.
