@@ -835,7 +835,6 @@ if [ "$FROM_SOURCE" = "1" ]; then
             chmod +x "$BIN_DIR/mire"
             mkdir -p "$PREFIX/lib/mire"
             cp -r src/runtime "$PREFIX/lib/mire/" 2>/dev/null || true
-            cp -r src/pal "$PREFIX/lib/mire/" 2>/dev/null || true
             log_success "mire compiler built and installed"
         fi
         cd ..

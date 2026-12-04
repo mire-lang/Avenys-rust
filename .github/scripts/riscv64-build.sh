@@ -70,7 +70,6 @@ case "$MODE" in
             chmod +x /usr/local/bin/mire
             mkdir -p /usr/local/lib/mire
             cp -r "$mdir/compiler/runtime" /usr/local/lib/mire/runtime
-            cp -r "$mdir/compiler/pal" /usr/local/lib/mire/pal
             rm -rf "$mdir"
         fi
         command -v mire >/dev/null 2>&1 || { echo "error: mire is not on PATH" >&2; exit 1; }
