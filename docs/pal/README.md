@@ -2,7 +2,7 @@
 
 > The platform layer lives in the Mire standard library, not in the compiler.
 
-Version: **4.4.48**
+Version: **4.4.49**
 Status: **Stable**
 Date: **2026-12-03**
 

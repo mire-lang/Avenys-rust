@@ -2,7 +2,7 @@
 
 > Avenys compiler commands, flags, and usage.
 
-Version: **4.4.48**
+Version: **4.4.49**
 Status: **Stable**
 Date: **2026-11-29**
 

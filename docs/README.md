@@ -2,7 +2,7 @@
 
 > Complete reference for the Avenys compiler, the Mire programming language, and the runtime infrastructure.
 
-Version: **4.4.48**
+Version: **4.4.49**
 Status: **Stable**
 
 ---
