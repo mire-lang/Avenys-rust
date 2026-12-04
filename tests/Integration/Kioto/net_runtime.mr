@@ -1,12 +1,10 @@
 load kioto
 
-extern fn rt_pal_socket_send: (socket :i64, data :&str, length :i64) :i64 lib "c"
-extern fn rt_pal_socket_recv: (socket :i64, buffer :&mut str, capacity :i64) :i64 lib "c"
-extern fn rt_pal_listener_send: (listener :i64, data :&str, length :i64) :i64 lib "c"
-extern fn rt_pal_listener_recv: (listener :i64, buffer :&mut str, capacity :i64) :i64 lib "c"
-extern fn rt_pal_listener_accept: (listener :i64) :i64 lib "c"
-extern fn rt_pal_socket_close: (socket :i64) lib "c"
-extern fn rt_pal_listener_close: (listener :i64) lib "c"
+// The platform layer is written in Mire now, in the standard library. The
+// sockets and the listeners it keeps are handles, and a handle that is not
+// one is refused rather than mistaken for a descriptor.
+load mire::pal::socket
+load mire::pal::listener
 
 @[test]
 pub fn pal_net_udp_loopback: () :bool {
@@ -23,15 +21,15 @@ pub fn pal_net_udp_loopback: () :bool {
 }
 
 @[test]
-pub fn pal_net_bridges_validate_handles: () :bool {
+pub fn pal_net_handles_validate_themselves: () :bool {
     set buffer = strings::repeat("\0" 8) :str mut
-    set socket_send = rt_pal_socket_send(-1 "x" 1)
-    set socket_recv = rt_pal_socket_recv(-1 buffer 8)
-    set listener_send = rt_pal_listener_send(-1 "x" 1)
-    set listener_recv = rt_pal_listener_recv(-1 buffer 8)
-    set accepted = rt_pal_listener_accept(-1)
-    rt_pal_socket_close(-1)
-    rt_pal_listener_close(-1)
+    set socket_send = socket::send(-1 "x" 1)
+    set socket_recv = socket::recv(-1 buffer 8)
+    set listener_send = listener::send(-1 "x" 1)
+    set listener_recv = listener::recv(-1 buffer 8)
+    set accepted = listener::accept(-1)
+    socket::close(-1)
+    listener::close(-1)
     return socket_send < 0
         && socket_recv < 0
         && listener_send < 0
