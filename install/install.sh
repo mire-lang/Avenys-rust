@@ -467,7 +467,7 @@ version = "2.1.5-beta"
 method = "clone"
 repo = "mire-lang/mire-lib"
 ref = "feature/pal-handle-table"
-commit = "e104c0fdf0408322ad4432b4d3e19b129adb05a2"
+commit = "094394cabd0558d53013a0c2036c6a2ed0d9c5e8"
 
 [[packages]]
 name = "kioto"
@@ -475,7 +475,7 @@ version = "3.1.1"
 method = "clone"
 repo = "mire-lang/Kioto"
 ref = "Kioto-V3.0.0"
-commit = "aaae9882825edc2485664a78a479eb10ccd3a7a0"
+commit = "c7675c666393bd0dbf88c9a2d2d29955077b6e62"
 
 [[packages]]
 name = "sdl"
@@ -483,7 +483,7 @@ version = "1.3.2"
 method = "clone"
 repo = "mire-lang/SDL"
 ref = "pr/1.3.1"
-commit = "c86e33adfe1960f388196d0f310c13c8c595f3a0"
+commit = "5626f03eba733dd591ddd7ec2b662592c75955b1"
 
 [[packages]]
 name = "sqlite"
@@ -491,7 +491,7 @@ version = "0.1.1"
 method = "clone"
 repo = "mire-lang/sqlite"
 ref = "release/v0.1.0"
-commit = "7a0b61aca6f4fe495f12424507836f5730f51320"
+commit = "d8ecb0ea4d271cb0906e3015631bd49b63c6b0d1"
 
 [[packages]]
 name = "wasm"
@@ -499,7 +499,7 @@ version = "0.3.2"
 method = "clone"
 repo = "mire-lang/wasm-lib"
 ref = "latest"
-commit = "2d82feccc137b788361b83f8742de615de24e518"
+commit = "7c9777e42f245e62ac58d79744ce85bbaa80d942"
 
 [[packages]]
 name = "ilogical"
@@ -507,7 +507,7 @@ version = "0.1.1"
 method = "clone"
 repo = "mire-lang/ilogical"
 ref = "fix/platform-layer-in-mire"
-commit = "639b01f397a58aa039b4ac888a85c22bc0754bab"
+commit = "e4ef5b6884491eb3d2cb14a7e4a7783f992b12a7"
 EOF
     fi
     curl -fsSL "$meta_url" -o "$mor_dir/registry.json" 2>/dev/null || true
