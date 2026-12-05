@@ -248,6 +248,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 - **The platform layer is in the standard library.** It is written in Mire, in `mire/src/pal/`, one file per category: `load mire::pal::fs` and the calls are `fs::exists(path)`. It reaches the host through the C library.
 - **The Python tooling is gone.** The extern inventory was a copy of a header that no longer exists; the standard library's own suite covers the layer now.
 - **A static library builds.** The static path passed `--target` to `llc`, which is not one of llc's options, and the compiler reported a broken pipe instead of the option llc complained about.
+- **The dependencies are pinned to the migrated releases.** The manifest names `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes the standard libraries from the branches that carry the platform-layer migration.
 
 ### v4.4.48 - 2026-11-30
 **Extern declarations agree, environment bridge**

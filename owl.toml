@@ -16,9 +16,9 @@ output = "tests/log/bin"
 cache = "tests/log/bin/.cache"
 
 [dependencies]
-kioto = { path = "../kioto", version = "3.1.0" }
-mire = { path = "../mire", version = "2.1.4-beta" }
-sqlite = { path = "../sqlite", version = "0.1.0" }
+kioto = { path = "../kioto", version = "3.1.1" }
+mire = { path = "../mire", version = "2.1.5-beta" }
+sqlite = { path = "../sqlite", version = "0.1.1" }
 
 [c]
 libs = ["sqlite3"]
