@@ -72,9 +72,13 @@ set -euo pipefail
 
 # Default versions (can be overridden via env vars)
 # NOTE: Use latest KNOWN WORKING releases
+# The compiler and the package manager are the last published releases; the
+# standard libraries are the branches that carry the platform-layer
+# migration, because the branches named before it carry the code from before
+# it and that code does not build against the migrated compiler.
 DEFAULT_MIRE_VERSION="v4.4.44"
 DEFAULT_OWL_VERSION="v1.6.12"
-DEFAULT_KIOTO_VERSION="master"
+DEFAULT_KIOTO_VERSION="Kioto-V3.0.0"
 
 MIRE_VERSION="${MIRE_VERSION:-$DEFAULT_MIRE_VERSION}"
 OWL_VERSION="${OWL_VERSION:-$DEFAULT_OWL_VERSION}"
@@ -201,7 +205,7 @@ Options:
 Environment Variables:
   MIRE_VERSION=vX.Y.Z   Specific mire version to install (default: v4.4.44)
   OWL_VERSION=vX.Y.Z    Specific owl version to install (default: v1.6.12)
-  KIOTO_VERSION=branch  Specific kioto branch/tag (default: master)
+  KIOTO_VERSION=branch  Specific kioto branch/tag (default: Kioto-V3.0.0)
 
 Examples:
   # Quick install (mire + owl + kioto) - latest versions
@@ -452,49 +456,58 @@ configure_mor_registry() {
     printf "%s\n" "https://github.com/mire-lang/libs/raw/main/reg" > "$mor_dir/source_url"
 
     # Prefer the published index; fall back to a minimal offline copy.
+    # The copy names the branches that carry the platform-layer migration and
+    # the commit that carries it, so an offline install gets the same tree the
+    # published index describes.
     if ! curl -fsSL "$index_url" -o "$mor_dir/index.toml"; then
         cat > "$mor_dir/index.toml" << 'EOF'
 [[packages]]
 name = "mire"
-version = "2.1.4-beta"
+version = "2.1.5-beta"
 method = "clone"
 repo = "mire-lang/mire-lib"
-ref = "main"
+ref = "feature/pal-handle-table"
+commit = "e104c0fdf0408322ad4432b4d3e19b129adb05a2"
 
 [[packages]]
 name = "kioto"
-version = "3.1.0"
+version = "3.1.1"
 method = "clone"
 repo = "mire-lang/Kioto"
-ref = "main"
+ref = "Kioto-V3.0.0"
+commit = "aaae9882825edc2485664a78a479eb10ccd3a7a0"
 
 [[packages]]
 name = "sdl"
-version = "1.0.1"
+version = "1.3.2"
 method = "clone"
 repo = "mire-lang/SDL"
-ref = "master"
+ref = "pr/1.3.1"
+commit = "c86e33adfe1960f388196d0f310c13c8c595f3a0"
 
 [[packages]]
 name = "sqlite"
-version = "0.1.0"
+version = "0.1.1"
 method = "clone"
 repo = "mire-lang/sqlite"
-ref = "master"
+ref = "release/v0.1.0"
+commit = "7a0b61aca6f4fe495f12424507836f5730f51320"
 
 [[packages]]
 name = "wasm"
-version = "0.2.0"
+version = "0.3.2"
 method = "clone"
-repo = "mire-lang/wasm"
-ref = "main"
+repo = "mire-lang/wasm-lib"
+ref = "latest"
+commit = "2d82feccc137b788361b83f8742de615de24e518"
 
 [[packages]]
 name = "ilogical"
-version = "0.1.0"
+version = "0.1.1"
 method = "clone"
 repo = "mire-lang/ilogical"
-ref = "v0.1.0"
+ref = "fix/platform-layer-in-mire"
+commit = "639b01f397a58aa039b4ac888a85c22bc0754bab"
 EOF
     fi
     curl -fsSL "$meta_url" -o "$mor_dir/registry.json" 2>/dev/null || true
@@ -735,7 +748,7 @@ install_libraries_direct() {
     for lib in "$@"; do
         case "$lib" in
             kioto) url="https://github.com/mire-lang/Kioto/archive/refs/heads/${KIOTO_VERSION}.tar.gz" ;;
-            mire) url="https://github.com/mire-lang/mire-lib/archive/refs/heads/main.tar.gz" ;;
+            mire) url="https://github.com/mire-lang/mire-lib/archive/refs/heads/feature/pal-handle-table.tar.gz" ;;
             *) log_warn "No direct source fallback is configured for $lib"; failed=1; continue ;;
         esac
         destination="$OWL_HOME/libs/$lib"
@@ -752,10 +765,10 @@ install_libraries_direct() {
             && cp -a "$tmpdir/package/." "$destination/"; then
             case "$lib" in
                 kioto)
-                    [ ! -L "$destination/kioto@3.1.0" ] || rm "$destination/kioto@3.1.0"
+                    [ ! -L "$destination/kioto@3.1.1" ] || rm "$destination/kioto@3.1.1"
                     ;;
                 mire)
-                    [ ! -L "$destination/mire@2.1.4-beta" ] || rm "$destination/mire@2.1.4-beta"
+                    [ ! -L "$destination/mire@2.1.5-beta" ] || rm "$destination/mire@2.1.5-beta"
                     ;;
             esac
             stop_spinner 0 "$lib installed from source"

@@ -39,6 +39,11 @@
   machine primitives, the startup capture, the thread, the font and the
   WebSocket handshake are the runtime's own now, and they reach the host
   directly. The runtime's `pal_bridge/` is gone.
+- **The dependencies are pinned to the migrated releases.** The manifest names
+  `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes
+  the standard libraries from the branches that carry the platform-layer
+  migration. The branches named before it carry the code from before it, and
+  that code does not build against the migrated compiler.
 
 ### Fixed
 - **A static library builds.** The static path passed `--target` to `llc`,
