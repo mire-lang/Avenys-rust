@@ -80,12 +80,16 @@ jobs:
       - name: Enable QEMU binfmt
         run: docker run --rm --privileged tonistiigi/binfmt --install all
 
-      - name: Checkout kioto (official mire-lang/Kioto main, v3.1.0)
+      # The standard library is taken from the branch that publishes every
+      # platform category under its `pal_` name, and Kioto from the branch
+      # that calls the platform layer of the standard library. `main` carries
+      # the code from before the migration.
+      - name: Checkout kioto (mire-lang/Kioto, the branch that calls the platform layer of the standard library)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/Kioto
           path: kioto-src
-          ref: main
+          ref: Kioto-V3.0.0
 
       - name: Checkout owl source (mire-lang/owl fix/owl-dependency-resolve-segfault)
         uses: actions/checkout@v4
@@ -94,12 +98,12 @@ jobs:
           path: owl-src
           ref: fix/owl-dependency-resolve-segfault
 
-      - name: Checkout mire stdlib (mire main)
+      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the `pal_` aliases)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
           path: mire-src
-          ref: main
+          ref: feature/pal-handle-table
 
       - name: Download compiler artifact for owl build
         uses: actions/download-artifact@v4
