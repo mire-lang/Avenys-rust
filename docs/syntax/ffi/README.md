@@ -95,10 +95,10 @@ pub fn remove: (name :&str) :bool {
 - Wrap the calls in functions with names the package wants
 - Keep the platform layer's vocabulary; the package's vocabulary is its own
 
-The `pal_` name is used here because the package has a module of its own
-called `fs`: a category and a module of the same name would put two different
-declarations under one name in the same program. The standard library
-publishes every category twice for that reason.
+The canonical path is used here because the package has a module of its own
+called `fs`: the short name of a category follows the order the modules were
+loaded in, and the canonical path always names the category it spells. A
+category is published once, under that path.
 
 A program that declares its own `extern fn ... lib "c"` still has to allowlist
 those symbols, and the symbols the platform layer reaches, when its manifest
