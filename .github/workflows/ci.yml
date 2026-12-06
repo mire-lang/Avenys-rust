@@ -59,11 +59,10 @@ jobs:
           path: kioto-src
           ref: Kioto-V3.0.0
 
-      # The standard library is taken from the branch that publishes every
-      # platform category under its `pal_` name: `main` carries the platform
-      # layer written in Mire, but the `pal_` aliases are on the branch of
-      # pull request 7.
-      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the `pal_` aliases)
+      # The standard library is taken from the branch that carries the
+      # namespace rule: `main` carries the platform layer written in Mire,
+      # but the rule is on the branch of pull request 7.
+      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the namespace rule)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
@@ -198,11 +197,10 @@ jobs:
           path: owl-src
           ref: fix/owl-dependency-resolve-segfault
 
-      # The standard library is taken from the branch that publishes every
-      # platform category under its `pal_` name: `main` carries the platform
-      # layer written in Mire, but the `pal_` aliases are on the branch of
-      # pull request 7.
-      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the `pal_` aliases)
+      # The standard library is taken from the branch that carries the
+      # namespace rule: `main` carries the platform layer written in Mire,
+      # but the rule is on the branch of pull request 7.
+      - name: Checkout mire stdlib (mire-lang/mire-lib, the branch with the namespace rule)
         uses: actions/checkout@v4
         with:
           repository: mire-lang/mire-lib
