@@ -879,6 +879,7 @@ pub(crate) fn parse_warning_code(value: &str) -> Result<DiagnosticCode, MireErro
         "W0038" => Ok(DiagnosticCode::W0038),
         "W0039" => Ok(DiagnosticCode::W0039),
         "W0040" => Ok(DiagnosticCode::W0040),
+        "W0050" => Ok(DiagnosticCode::W0050),
         _ => Err(cli_msg("Warning code must look like W0001")),
     }
 }

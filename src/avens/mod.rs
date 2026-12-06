@@ -1,7 +1,6 @@
 use crate::compiler::{
     AnalysisSelection, analyze_program_with_origins, analyze_program_with_origins_partial,
 };
-use crate::error::diagnostic::Severity;
 use crate::error::format::format_diagnostic;
 use crate::error::{ErrorKind, MireError, Result};
 use crate::incremental::{

@@ -80,13 +80,13 @@ category.
 
 ```mire
 // kioto/modules/fs/mod.mr
-load mire::pal::pal_root
+load mire::pal::root
 
 pub fn remove: (name :&str) :bool {
-    set root = pal_root::open(".")
+    set root = mire::pal::root::open(".")
     if root == 0 { return false }
-    set ok = pal_root::remove(root name)
-    pal_root::close(root)
+    set ok = mire::pal::root::remove(root name)
+    mire::pal::root::close(root)
     return ok
 }
 ```

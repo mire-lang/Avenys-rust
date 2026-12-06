@@ -275,22 +275,31 @@ pub(super) fn infer_reachable_import_items(
         if non_selectable.contains(export) {
             continue;
         }
-        if candidate_reaches_export(candidates, module_segments, export) {
-            selected.push(export.to_string());
-            continue;
-        }
         // A sub-module Load statement is a namespace export. When a caller
         // references a symbol under that namespace (`timer.delay_precise` →
         // export `timer`), the whole namespace tree must be pulled in: nested
         // sub-modules keep their own independent prefixes (e.g. kioto's
         // `complex.new`, not `math.complex.new`), so a per-statement selection
         // on the `math.` prefix would drop them. Bail to a full load instead.
-        if namespace_exports.contains(export)
-            && candidates
+        //
+        // It is never a selectable item on its own. Checking it after
+        // `candidate_reaches_export` would select it when a candidate ends in
+        // the same word, and the selected name has no statement of its own to
+        // match: the module that keeps the short name is declared under that
+        // name, but a module that had to give it up is declared under its
+        // canonical prefix (`pal.hash.hash`), so selecting `hash` fails even
+        // though the load succeeded.
+        if namespace_exports.contains(export) {
+            if candidates
                 .iter()
                 .any(|candidate| candidate_references_namespace(candidate, export))
-        {
-            return Ok(None);
+            {
+                return Ok(None);
+            }
+            continue;
+        }
+        if candidate_reaches_export(candidates, module_segments, export) {
+            selected.push(export.to_string());
         }
     }
 
