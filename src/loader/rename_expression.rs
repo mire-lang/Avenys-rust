@@ -301,14 +301,16 @@ impl<'a> ModuleRenamer<'a> {
         }
     }
 
-    /// Rename the arguments of a wrapped call without touching its name.
+    /// Rename the arguments of a wrapped call without prefixing its name.
     ///
     /// `use! module::symbol(...)` and `name!(...)` name a symbol in another
     /// module — a loaded module or a macro — so the name is already spelled
-    /// the way that module spells it. The arguments are ordinary expressions
-    /// of the current module, though: a private helper called inside a
-    /// `use!` needs the module prefix like any other call, or the call and
-    /// its declaration end up with two different names.
+    /// the way that module spells it and must not receive this module's
+    /// prefix. It is still the spelling the source wrote for a loaded module,
+    /// so the alias map applies: a `use! fs::write(...)` written after
+    /// `load kioto::fs` has to follow `kioto::fs` when that module had to
+    /// answer under its canonical path. The arguments are ordinary
+    /// expressions of the current module and are renamed like any other call.
     fn rename_wrapped_call(
         &self,
         expression: Expression,
@@ -323,7 +325,7 @@ impl<'a> ModuleRenamer<'a> {
                 name_column,
                 data_type,
             } => Expression::Call {
-                name,
+                name: self.apply_alias(name, scope_stack),
                 args: args
                     .into_iter()
                     .map(|arg| self.rename_expression(arg, scope_stack))

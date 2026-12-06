@@ -101,6 +101,10 @@ pub struct LoadedProgram {
     pub files: HashMap<PathBuf, LoadedFile>,
     pub statement_origins: Vec<PathBuf>,
     pub sources: HashMap<PathBuf, String>,
+    /// A short namespace claimed by more than one module. The first module
+    /// keeps it; the others are reached by their canonical path. The compiler
+    /// reports these so the reader knows which module a bare name means.
+    pub namespace_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

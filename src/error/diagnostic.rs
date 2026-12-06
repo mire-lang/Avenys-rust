@@ -96,6 +96,7 @@ pub enum DiagnosticCode {
     W0047,
     W0048,
     W0049,
+    W0050,
     W0069,
 }
 
@@ -170,6 +171,7 @@ impl DiagnosticCode {
             DiagnosticCode::W0047 => "W0047",
             DiagnosticCode::W0048 => "W0048",
             DiagnosticCode::W0049 => "W0049",
+            DiagnosticCode::W0050 => "W0050",
             DiagnosticCode::W0069 => "W0069",
         }
     }
@@ -203,6 +205,7 @@ impl DiagnosticCode {
             | DiagnosticCode::W0047 => Some(WarningCategory::Complexity),
             DiagnosticCode::W0048 => Some(WarningCategory::Style),
             DiagnosticCode::W0049 => Some(WarningCategory::Logic),
+            DiagnosticCode::W0050 => Some(WarningCategory::Logic),
             DiagnosticCode::W0069 => Some(WarningCategory::Deprecated),
             DiagnosticCode::W0025 => Some(WarningCategory::Memory),
             DiagnosticCode::W0010 => Some(WarningCategory::Deprecated),
@@ -255,6 +258,7 @@ impl DiagnosticCode {
             DiagnosticCode::W0047 => "string_concat_in_loop",
             DiagnosticCode::W0048 => "unused_mutable_binding",
             DiagnosticCode::W0049 => "empty_match_body",
+            DiagnosticCode::W0050 => "duplicate_namespace",
             DiagnosticCode::W0069 => "static_bundle_fallback",
             DiagnosticCode::E0403 => "library_hash_mismatch",
             DiagnosticCode::E0404 => "native_dependency_missing",

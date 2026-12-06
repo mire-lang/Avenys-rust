@@ -5,6 +5,7 @@ pub(crate) fn prefix_loaded_statements_scoped(
     statements: Vec<ExpandedStatement>,
     module_name: &str,
     module_path: &Path,
+    self_aliases: &HashMap<String, String>,
 ) -> Vec<ExpandedStatement> {
     let mut symbols_by_prefix: HashMap<String, HashSet<String>> = HashMap::new();
     for statement in &statements {
@@ -17,6 +18,7 @@ pub(crate) fn prefix_loaded_statements_scoped(
         }
     }
 
+    let no_aliases: HashMap<String, String> = HashMap::new();
     statements
         .into_iter()
         .map(|mut statement| {
@@ -25,9 +27,20 @@ pub(crate) fn prefix_loaded_statements_scoped(
                 return statement;
             }
             let module_symbols = symbols_by_prefix.get(&prefix).cloned().unwrap_or_default();
+            // The alias map belongs to the module this file is: it maps the
+            // spellings the module's own source used to the prefix the
+            // module was assigned. Statements from nested modules were
+            // rewritten when those modules were expanded, so applying this
+            // file's map to them would be wrong.
+            let aliases = if statement.origin == module_path {
+                self_aliases
+            } else {
+                &no_aliases
+            };
             let renamer = ModuleRenamer {
                 prefix: &prefix,
                 module_symbols: &module_symbols,
+                aliases,
             };
             statement.statement = renamer.rename_statement(statement.statement, true);
             statement
@@ -134,6 +147,8 @@ fn statement_prefix(module_name: &str, module_path: &Path, origin: &Path) -> Str
 pub(crate) struct ModuleRenamer<'a> {
     pub(super) prefix: &'a str,
     pub(super) module_symbols: &'a HashSet<String>,
+    /// Source spelling → internal prefix, for the modules the file loaded.
+    pub(super) aliases: &'a HashMap<String, String>,
 }
 
 impl<'a> ModuleRenamer<'a> {
@@ -602,11 +617,56 @@ impl<'a> ModuleRenamer<'a> {
     }
 
     pub(super) fn rename_type_name(&self, name: String, scope_stack: &[HashSet<String>]) -> String {
+        let name = self.apply_alias(name, scope_stack);
         if self.should_prefix(&name, scope_stack) {
             format!("{}.{}", self.prefix, name)
         } else {
             name
         }
+    }
+
+    /// Replace the source spelling of a loaded module with the prefix that
+    /// module actually carries.
+    ///
+    /// The longest matching spelling wins, so `mire.pal.fs.exists` is rewritten
+    /// by the `mire.pal.fs` entry and not by a shorter `fs` entry that another
+    /// module owns. A local binding of the same name shadows the module: a
+    /// variable called `fs` is a value, not a namespace.
+    pub(super) fn apply_alias(&self, name: String, scope_stack: &[HashSet<String>]) -> String {
+        if self.aliases.is_empty() {
+            return name;
+        }
+        let head = name.split('.').next().unwrap_or(name.as_str());
+        if is_shadowed(scope_stack, head) {
+            return name;
+        }
+
+        let mut best: Option<(&String, &String)> = None;
+        for (spelling, prefix) in self.aliases {
+            if spelling.is_empty() {
+                continue;
+            }
+            let matches = name == *spelling
+                || (name.starts_with(spelling.as_str())
+                    && name.as_bytes().get(spelling.len()) == Some(&b'.'));
+            if matches && best.map_or(true, |(best_spelling, _)| spelling.len() > best_spelling.len())
+            {
+                best = Some((spelling, prefix));
+            }
+        }
+
+        let Some((spelling, prefix)) = best else {
+            return name;
+        };
+        if prefix.is_empty() {
+            // A bare module name is not a value; drop the spelling only when
+            // something follows it.
+            if name.len() == spelling.len() {
+                return name;
+            }
+            return name[spelling.len() + 1..].to_string();
+        }
+        format!("{}{}", prefix, &name[spelling.len()..])
     }
 
     fn should_prefix(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
@@ -908,6 +968,14 @@ mod tests {
         }
     }
 
+    fn prefix(
+        statements: Vec<ExpandedStatement>,
+        module: &str,
+        path: &Path,
+    ) -> Vec<ExpandedStatement> {
+        prefix_loaded_statements_scoped(statements, module, path, &HashMap::new())
+    }
+
     /// A loaded module calls a group of its own.
     ///
     /// The parser normalizes `group::child` to `group.child` while the
@@ -932,9 +1000,7 @@ mod tests {
             },
         ];
 
-        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
-            "/pkg/src/math.mire",
-        ));
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
 
         assert_eq!(statement_name(&prefixed[0].statement), "math.list::total");
         assert_eq!(called_name(&prefixed[1].statement), "math.list.total");
@@ -953,9 +1019,7 @@ mod tests {
             origin,
         }];
 
-        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
-            "/pkg/src/math.mire",
-        ));
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
 
         assert_eq!(called_name(&prefixed[0].statement), "math.list.total");
     }
@@ -973,9 +1037,7 @@ mod tests {
             origin,
         }];
 
-        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
-            "/pkg/src/math.mire",
-        ));
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
 
         assert_eq!(called_name(&prefixed[0].statement), "vec.get.i64");
     }
@@ -997,9 +1059,7 @@ mod tests {
             origin,
         }];
 
-        let prefixed = prefix_loaded_statements_scoped(statements, "math", &PathBuf::from(
-            "/pkg/src/math.mire",
-        ));
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
 
         match &prefixed[0].statement {
             Statement::Function { body, .. } => match body.as_slice() {
@@ -1036,7 +1096,7 @@ mod tests {
                     origin: path.clone(),
                 },
             ];
-            prefix_loaded_statements_scoped(statements, module, &path)
+            prefix(statements, module, &path)
         };
 
         let alpha = load("alpha");
@@ -1081,9 +1141,7 @@ mod tests {
             },
         ];
 
-        let prefixed = prefix_loaded_statements_scoped(statements, "registry", &PathBuf::from(
-            "/pkg/src/registry.mire",
-        ));
+        let prefixed = prefix(statements, "registry", &PathBuf::from("/pkg/src/registry.mire"));
 
         assert_eq!(statement_name(&prefixed[0].statement), "registry.sc");
         match &prefixed[1].statement {

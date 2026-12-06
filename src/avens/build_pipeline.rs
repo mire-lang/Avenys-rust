@@ -9,12 +9,41 @@ use crate::compiler::check_warnings_with_origins;
 use crate::compiler::mir::{
     codegen::mir_to_llvm_with_filename, lower::lower_program_with_filename, optimize::optimize,
 };
-use crate::error::diagnostic::Diagnostic;
+use crate::error::diagnostic::{Diagnostic, DiagnosticCode, Severity};
+use crate::error::Span;
 use crate::loader::load_program_with_cache;
 use crate::parser::ast::Statement;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+
+/// Turn the loader's namespace collisions into diagnostics.
+///
+/// A collision is a warning: the program still compiles, and the module that
+/// lost the short name is still reachable under its canonical path. A build
+/// that denies warnings turns it into an error instead.
+fn namespace_diagnostics(
+    messages: &[String],
+    deny_warnings: &HashSet<DiagnosticCode>,
+) -> Vec<Diagnostic> {
+    messages
+        .iter()
+        .map(|message| {
+            let severity = if deny_warnings.contains(&DiagnosticCode::W0050) {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            Diagnostic::new(
+                severity,
+                DiagnosticCode::W0050,
+                "duplicate namespace",
+                message.clone(),
+                Span::unknown(),
+            )
+        })
+        .collect()
+}
 
 /// Does the module reach libsodium?
 ///
@@ -592,6 +621,16 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         &loaded.statement_origins,
         source_path,
     );
+    // The loader resolves a short namespace to the first module that declared
+    // it. The modules that lose the race are still reachable by their
+    // canonical path; say so instead of letting the program silently mean one
+    // of them. The diagnostic is always collected, so a build that denies
+    // W0050 turns the collision into an error.
+    let mut warnings = warnings;
+    warnings.extend(namespace_diagnostics(
+        &loaded.namespace_warnings,
+        &options.deny_warnings,
+    ));
     let mut warning_strs = Vec::new();
     let warnings_raw: Vec<Diagnostic> = warnings.clone();
     for diagnostic in &warnings {
@@ -1053,6 +1092,22 @@ mod tests {
             test_mode,
             ..BuildOptions::default()
         }
+    }
+
+    #[test]
+    fn a_namespace_collision_is_a_warning_unless_warnings_are_denied() {
+        let message = "namespace 'fs' is declared by both 'a.fs' and 'b.fs'".to_string();
+
+        let warnings = namespace_diagnostics(std::slice::from_ref(&message), &HashSet::new());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, DiagnosticCode::W0050);
+        assert_eq!(warnings[0].severity, Severity::Warning);
+        assert!(warnings[0].message.contains("namespace 'fs'"));
+
+        let denied = HashSet::from([DiagnosticCode::W0050]);
+        let errors = namespace_diagnostics(&[message], &denied);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].severity, Severity::Error);
     }
 
     #[test]

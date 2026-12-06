@@ -1,0 +1,6 @@
+// A module whose short name is `fs`, loaded next to another one that asks
+// for the same name. The loader gives the short name to the first module
+// loaded and gives this one its path under the project root, so both stay
+// reachable: `fs` for the first, `tests.Modules.Namespace.fs` for this one.
+
+pub fn marker: () :i64 { return 7 }
