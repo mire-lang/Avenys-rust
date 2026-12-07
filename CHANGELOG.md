@@ -44,6 +44,15 @@
   the standard libraries from the branches that carry the platform-layer
   migration. The branches named before it carry the code from before it, and
   that code does not build against the migrated compiler.
+- **A module keeps the short name it claimed first.** A `load` asks for a short
+  namespace, the last segment of its path, and two modules can ask for the same
+  one: the platform layer's `fs` and a package's own `fs`, for one. The first
+  module loaded keeps the short name; a later one answers under its canonical
+  path (`pal.fs`, `kioto.fs`, `tests.Modules.Namespace.fs`) and the loader
+  records the duplicate as `W0050 duplicate_namespace`, a warning unless the
+  build denies it. Both stay reachable: the short form follows load order, and
+  the canonical path always names the module it spells. A module that refers
+  to itself by the name the load used follows the prefix it was assigned.
 
 ### Fixed
 - **A static library builds.** The static path passed `--target` to `llc`,
@@ -51,6 +60,10 @@
   compiler reported a broken pipe on the IR instead of the option llc
   complained about. The target is passed as `-mtriple` now, the way every
   other artifact passes it.
+- **A path segment may be the `in` keyword.** The canonical path of a module
+  is the spelling that always names it, and the standard library's stdin
+  module is called `in`, so `mire::std::in::line()` has to be writable. The
+  keyword was accepted as the head of a namespaced call and nowhere else.
 
 ## 4.4.48 - 2026-11-30
 

@@ -264,6 +264,8 @@ C Runtime (tier-aware) -> tcc -> Artifact
 | W0047 | Logic | Unhandled case |
 | W0048 | Memory | Resource cleanup |
 | W0049 | Deprecated | Future removal |
+| W0050 | Logic | Duplicate namespace: two modules asked for the same short name |
+| W0069 | Deprecated | Static bundle fell back to another mode |
 
 ---
 
