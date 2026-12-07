@@ -142,9 +142,10 @@ Mire uses structured error codes:
 | E0026 | Module | `load!` without `use!` |
 | W0001 | Warning | Unused variable |
 | W0002 | Warning | Unused function |
+| W0050 | Warning | Duplicate namespace |
 | ... | ... | ... |
 
-See [ERROR_CODES.md](../ERROR_CODES.md) for full list.
+The full list of warning codes is in [the compiler reference](../../compiler/README.md#warning-codes-w0xxx).
 
 ## Best Practices
 
