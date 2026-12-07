@@ -243,6 +243,15 @@ impl Parser {
                 | TokenType::Is
                 | TokenType::To
                 | TokenType::Find
+                // `in` is a keyword because the membership operator needs one.
+                // The standard library's stdin module is called `in`, so a path
+                // segment may be that keyword: `mire::std::in::line()` is the
+                // canonical path of the stream, and the canonical path of a
+                // module is the spelling that always names it. The operator
+                // and the `for ... in` clause consume the token themselves,
+                // and a segment only follows `::`, so neither can be mistaken
+                // for a name here.
+                | TokenType::In
         )
     }
 
