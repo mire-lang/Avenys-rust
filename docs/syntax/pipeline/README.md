@@ -3,48 +3,35 @@
 ## Standard Pipeline (=>)
 
 ```mire
+pub fn add3: (x :i64) :i64 { return x + 3 }
+pub fn mul2: (x :i64) :i64 { return x * 2 }
+
 set result = 5
-    => add(3)
-    => mul(2)
-    => str::from_i64
+    => add3
+    => mul2
+    => str::from::i64
 // result = "16"
 ```
 
-- `=>` passes left value as **first argument** to right function
-- Chains multiple operations
-- Reads left-to-right (like Unix pipes)
-
-## Safe Pipeline (?=>)
-
-```mire
-set result = Maybe::some(10)
-    ?=> (x) => if x > 5 { Maybe::some(x * 2) } else { Maybe::none }
-    ?=> (x) => Maybe::some(x + 1)
-// If any step returns None, pipeline stops and returns None
-```
-
-- `?=>` propagates `Maybe`/`Result` errors
-- If left side is `None`/`Err`, stops and returns that
-- Only passes `Some`/`Ok` value to next function
+- `=>` passes the value on the left as the **first argument** of the function
+  on the right
+- The stages run from left to right, the way a Unix pipe reads
+- A stage is a function name, with or without its own arguments:
+  `=> add3(1)` calls `add3(1)` and pipes the value into the first argument
 
 ## Self Marker (Position Control)
 
 ```mire
-// Default: value passed as FIRST argument
+// The value goes to the first position
 set a = "hello" => str::concat("world")  // concat("hello" "world")
 
-// Explicit self marker for other positions
-set b = "hello" => str::concat(self "world")  // Same as above
+// The self marker says where the value goes
+set b = "hello" => str::concat(self "world")  // concat("hello" "world")
 set c = "world" => str::concat("hello" self)  // concat("hello" "world")
-
-// Multiple self markers (if function takes multiple)
-set d = 10 => math::add(self 5)  // add(10 5)
-set e = 5 => math::add(10 self)  // add(10 5)
 ```
 
-- `self` keyword marks where piped value goes
-- Default: first position (if no `self` present)
-- Allows piping to any parameter position
+- `self` marks the position the piped value takes
+- Without a `self`, the value goes to the first position
 
 ## Practical Examples
 
@@ -59,15 +46,7 @@ set cleaned = input
 // Numeric pipeline
 set result = 100
     => math::sqrt
-    => (x) => x * 2
-    => str::from_f64
-
-// Error handling pipeline
-set config = read_file("config.toml")
-    ?=> parse_toml
-    ?=> validate_config
-    ?=> (c) => Maybe::some(c)
-    => (c) => apply_config(c)
+    => str::from::f64
 ```
 
 ## Precedence
@@ -76,14 +55,15 @@ Pipeline operators have **lowest precedence**:
 
 ```mire
 set x = a + b => f  // Parsed as: (a + b) => f
-set y = a => f + b  // Parsed as: a => (f + b)  [if f returns numeric]
 ```
 
 - Use parentheses for clarity
-- `=>` and `?=>` bind looser than all other operators
+- `=>` binds looser than all the other operators
 
 ## Limitations
 
-1. **First-argument only by default** - use `self` for other positions
-2. **No implicit tuple unpacking** - `=>` passes single value
-3. **Type inference** - may need explicit types in complex chains
+1. **The safe pipeline (`?=>`) does not reach the code generator** - the
+   compiler lowers it to a representation the back end rejects, so a chain
+   with `?=>` fails to build
+2. **First argument only by default** - use `self` for the other positions
+3. **No implicit tuple unpacking** - `=>` passes a single value

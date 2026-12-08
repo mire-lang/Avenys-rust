@@ -1,17 +1,20 @@
 # Skills (Traits/Interfaces)
 
+A skill is a contract: it names the methods a type has to have. A type that
+takes a skill as a bound is used through those methods.
+
 ## Declaration
 
 ```mire
 // Simple skill
 pub skill Printable {
-    fn to_string: (self) :str
+    fn render: (self) :str
 }
 
-// Skill with multiple methods
+// Skill with several methods
 pub skill Comparable {
     fn equals: (self other :&Self) :bool
-    fn less_than: (self other :&Self) :bool
+    fn less: (self other :&Self) :bool
 }
 
 // Generic skill
@@ -22,15 +25,15 @@ pub skill Container[T] {
 ```
 
 - `pub skill` = exported
-- Methods declared with `fn name: (params) :return`
-- `Self` refers to implementing type
+- The methods are declared with `fn name: (params) :return`
+- `Self` stands for the type that implements the skill
 - Generic parameters: `skill Name[T] { ... }`
 
 ## Implementation
 
 ```mire
 impl Printable for Point {
-    fn to_string: (self) :str {
+    fn render: (self) :str {
         return "Point({self.x}, {self.y})"
     }
 }
@@ -39,16 +42,16 @@ impl Comparable for i64 {
     fn equals: (self other :&i64) :bool {
         return self == other
     }
-    
-    fn less_than: (self other :&i64) :bool {
+
+    fn less: (self other :&i64) :bool {
         return self < other
     }
 }
 ```
 
 - `impl Skill for Type { ... }`
-- Must provide all methods declared in skill
-- `Self` in skill becomes implementing type
+- Every method of the skill has to be there
+- `Self` in the skill becomes the implementing type
 
 ## Skill Inheritance (super)
 
@@ -66,47 +69,47 @@ impl Detailed for Point {
     fn describe: (self) :str {
         return "Point at ({self.x}, {self.y})"
     }
-    
+
     fn detail: (self) :str {
-        return "x={self.x}, y={self.y}, dist={self.dist()}"
+        return "x={self.x}, y={self.y}"
     }
 }
 ```
 
-- `super ParentSkill` extends parent
-- Child skill inherits parent's method signatures
-- Implementing child requires all parent + child methods
+- `super ParentSkill` extends a parent skill
+- The child skill inherits the methods of the parent
+- Implementing the child requires the methods of the parent and of the child
 - **Single inheritance only**
 
 ## Usage
 
 ```mire
-// As bound
-pub fn print_it[T: Printable](x :T) {
-    dasu(x.to_string())
+// As a bound
+pub fn print::it[T: Printable](x :T) {
+    dasu(x.render())
 }
 
-// With multiple bounds
-pub fn sort[T: Comparable + Printable](items :vec[T]) {
-    // ...
+// With several bounds
+pub fn show::it[T: Comparable + Printable](x :T) {
+    dasu(x.render())
 }
 
-// In impl bounds
-impl[T: Printable] Container for Vec[T] {
+// In the bounds of an impl block
+impl[T: Printable] Container for Basket[T] {
     ...
 }
 ```
 
-- `T: Skill` in function generics
-- Multiple bounds: `T: Skill1 + Skill2`
-- In impl headers: `impl[T: Skill] Skill for Type`
+- `T: Skill` in the generics of a function
+- Several bounds: `T: Skill1 + Skill2`
+- In an `impl` header: `impl[T: Skill] Skill for Type`
 
 ## Dispatch
 
 ```mire
-set p = Point(3, 4)
-p.to_string()        // Static dispatch (known at compile time)
-print_it(p)          // Monomorphized per concrete type
+set p = Point(3 4)
+p.render()            // Static dispatch (known at compile time)
+print::it(p)          // Monomorphized per concrete type
 
 // Dynamic dispatch NOT supported
 // No trait objects (dyn Trait)
@@ -114,7 +117,7 @@ print_it(p)          // Monomorphized per concrete type
 
 - **Static dispatch only** - monomorphization
 - No `dyn Trait`, no vtables
-- Each concrete type gets specialized code
+- Every concrete type gets specialized code
 
 ## Skills vs Struct Inheritance
 
@@ -128,8 +131,10 @@ print_it(p)          // Monomorphized per concrete type
 
 ## Limitations
 
-1. **No dynamic dispatch** - no `dyn Skill`
-2. **No default implementations** - all methods required
-3. **Single inheritance** - one `super` only
-4. **No associated types** - use generics instead
-5. **No async methods in skills** - use explicit async patterns
+1. **The name of a method of a skill is one word** - a skill method cannot
+   carry `::`, so the name is a plain word such as `render`
+2. **No dynamic dispatch** - no `dyn Skill`
+3. **No default implementations** - all methods required
+4. **Single inheritance** - one `super` only
+5. **No associated types** - use generics instead
+6. **No async methods in skills** - use explicit async patterns

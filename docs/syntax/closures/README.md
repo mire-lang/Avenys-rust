@@ -4,12 +4,12 @@
 
 ```mire
 // Single expression
-set add_one = (x :i64) => x + 1
+set inc = (x :i64) => x + 1
 
-// Multiple parameters
+// Several parameters
 set add = (a :i64, b :i64) => a + b
 
-// Block body (multiple statements)
+// Block body (several statements)
 set process = (x :i64) => {
     set y = x * 2
     return y + 1
@@ -20,9 +20,9 @@ set get_five = () => 5
 ```
 
 - `=>` arrow syntax
-- Parentheses required for parameters
-- Block body with `{ ... }` for multiple statements
-- Last expression in block is return value
+- The parameters are written with their types, between parentheses
+- A block body holds several statements, and the value comes from `return`
+- A closure is called with the ordinary call syntax: `inc(41)`
 
 ## Environment Capture
 
@@ -30,63 +30,49 @@ set get_five = () => 5
 set multiplier = 10 :i64
 
 set scale = (x :i64) => x * multiplier  // Captures 'multiplier'
-
-set m = 20
-// scale still uses original captured value (10)
 ```
 
-- Captures variables from enclosing scope **by value** (move)
-- Captured variables become part of closure's environment
-- No explicit capture syntax needed
+- The variables of the enclosing scope are captured **by value** (move)
+- The captured variables become part of the environment of the closure
+- There is no explicit capture syntax
 
-## First-Class Usage
+## Nesting
 
-```mire
-set nums = [1 2 3 4 5] :vec[i64]
-
-// Map with closure
-set doubled = vec::map::i64_i64(nums, (x) => x * 2)
-
-// Filter with closure
-set evens = vec::filter::i64(nums, (x) => x % 2 == 0)
-
-// Fold with closure
-set sum = vec::fold::i64(nums, 0, (acc x) => acc + x)
-```
-
-- Passed as function values to higher-order functions
-- Type: `fn(param_types) :return_type`
-- Can be stored in variables, passed to functions, returned
-
-## Higher-Order Functions
+A closure may be written inside the body of another one:
 
 ```mire
-// vec::map::i64_i64: (v :&vec[i64], f fn(i64) :i64) :vec[i64]
-// vec::filter::i64: (v :&vec[i64], f fn(i64) :bool) :vec[i64]
-// vec::fold::i64: (v :&vec[i64], init :i64, f fn(i64 i64) :i64) :i64
-```
-
-- Standard library provides `map`, `filter`, `fold` for collections
-- Also `find`, `partition`, `chunk`, `window`
-
-## Type Annotations
-
-```mire
-// Explicit closure type
-set f: fn(i64) :i64 = (x) => x * 2
-
-// In function signature
-pub fn apply: (f fn(i64) :i64, x :i64) :i64 {
-    return f(x)
+set outer = (x :i64) => {
+    set inner = (y :i64) => x + y
+    return inner(10)
 }
 ```
 
-- Closure type: `fn(param_types) :return_type`
-- Used in variable declarations, parameters, return types
+- The inner closure sees the parameters of the outer one
+- The nesting may go as deep as the program needs
 
-## Limitations (Current)
+## Use
 
-1. **No mutable captures** - captured variables are moved, not borrowed
-2. **No recursive closures** - closure cannot call itself
-3. **Capture by value only** - no `&` or `&mut` in captures
-4. **No async closures** - use `async::task::spawn` for async work
+```mire
+set nums = [1 2 3 4 5] :vec[i64] mut
+
+// The vector functions of the standard library take the values, so a
+// transformation is a loop
+set doubled = [] :vec[i64] mut
+for n in nums {
+    set doubled = vec::push::i64(doubled (n * 2))
+}
+```
+
+- A closure is a value: it can be stored in a variable and called
+- The standard library does not take a closure as an argument, so the
+  higher-order forms (`map`, `filter`, `fold`) are written as loops
+
+## Limitations
+
+1. **A closure cannot be passed to a function** - the type syntax has no
+   `fn(param_types) :return_type`, and a parameter of type `function` cannot
+   be called
+2. **No mutable captures** - the captured variables are moved, not borrowed
+3. **No recursive closures** - a closure cannot call itself
+4. **Capture by value only** - there is no `&` or `&mut` in a capture
+5. **No async closures** - use `async::task::spawn` for async work

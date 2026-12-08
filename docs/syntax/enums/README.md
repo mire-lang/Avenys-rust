@@ -11,19 +11,14 @@ pub enum Color {
 }
 
 // Variants with payload
-pub enum Option[T] {
-    None
-    Some(value :T)
-}
-
-pub enum Result[T E] {
-    Ok(value :T)
-    Err(error :E)
+pub enum Reading {
+    Empty
+    Level(number :i64)
 }
 
 // Multiple payloads
 pub enum Event {
-    KeyPress(key :char)
+    KeyPress(key :i64)
     MouseMove(x :i64, y :i64)
     Resize(width :i64, height :i64)
     Quit
@@ -42,89 +37,122 @@ pub enum Event {
 set c = Color.Red
 
 // Payload variant
-set opt = Option::Some(42)
-set err = Result::Err("not found")
+set level = Reading.Level(42)
+set event = Event.MouseMove(10 20)
 
 // With type ascription
-set opt = Option::Some(42) :Option[i64]
+set sized :Event = Event.Resize(800 600)
 ```
 
-- `Enum.Variant` for simple
-- `Enum.Variant(payload)` for payload
-- Generic instantiation: `Enum[T]::Variant(...)`
+- `Enum.Variant` for a simple variant
+- `Enum.Variant(payload)` for a variant with a payload
+- The enum and the variant are joined with a dot, the way the pattern of a
+  `match` names them
 
 ## Pattern Matching
 
-```mire
-match opt {
-    Option::None => "empty"
-    Option::Some(v) => "value: {v}"
-}
+The body of an arm is a block, and the arms are written one after the other:
 
-match result {
-    Result::Ok(v) => dasu("Success: {v}")
-    Result::Err(e) => dasu("Error: {e}")
+```mire
+match reading {
+    Reading.Empty { dasu("nothing") }
+    Reading.Level(n) { dasu(str::from::i64(n)) }
 }
 
 match event {
-    Event::KeyPress(k) => dasu("Key: {k}")
-    Event::MouseMove(x, y) => dasu("Mouse at {x},{y}")
-    Event::Quit => exit()
+    Event.KeyPress(k) { dasu(str::from::i64(k)) }
+    Event.MouseMove(x, y) { dasu("{x},{y}") }
+    Event.Resize(w, h) { dasu("{w}x{h}") }
+    Event.Quit { return }
 }
 ```
 
-- `match` expression/statement
-- Payload extracted via binding: `Some(v)`
-- Multiple payloads: `Variant(x, y)`
-- Exhaustiveness checked (error if missing variant)
+- `match` works as a statement and as an expression
+- The payload of a variant is bound by the pattern: `Reading.Level(n)`
+- Several payloads are bound in order: `Event.MouseMove(x, y)`
+- A wildcard arm `_` catches everything that no other arm caught
 
 ## Methods on Enums
 
+An `impl` block gives an enum its own functions:
+
 ```mire
-impl Option[T] {
-    pub fn is_some: (self) :bool {
+impl Reading {
+    pub fn is::empty: (self) :bool {
         match self {
-            Some(_) => true
-            None => false
+            Reading.Empty { return true }
+            Reading.Level(n) { return false }
         }
+        return false
     }
-    
-    pub fn unwrap: (self) :T {
+
+    pub fn value: (self) :i64 {
         match self {
-            Some(v) => v
-            None => panic("unwrap on None")
+            Reading.Empty { return 0 }
+            Reading.Level(n) { return n }
         }
+        return 0
     }
 }
 
-set opt = Option::Some(42)
-if opt.is_some() {
-    dasu(opt.unwrap())
+set r = Reading.Level(42)
+if !r.is::empty() {
+    dasu(str::from::i64(r.value()))
 }
 ```
 
-- Inside `impl Enum[T] { ... }`
-- `self` matches on enum variants
-- Can return payload types
+- The methods live in `impl Enum { ... }`
+- `self` is the receiver, with the type of the enum
+- A method can return the type of a payload
+- The name of a method says the namespace it belongs to, and the segments are
+  joined with `::`: `is::empty`, not `is_empty`
 
 ## Result and Option Helpers
 
+A value that is either there or not is a `maybe`, and a value that is either a
+success or a failure is a `result`. The standard library carries both as a
+handle, and the modules `mire::maybe` and `mire::result` are the API over
+them:
+
 ```mire
+load mire::maybe
+load mire::result
+
 // Option
-set opt = Option::Some(42)
-opt.unwrap()              // Returns value or panics
-opt.unwrap_or(0)          // Returns value or default
-opt.map((x) => x * 2)     // Transforms if Some
+set m = maybe::some::i64(42)
+if maybe::is::some(m) {
+    dasu(str::from::i64(maybe::unwrap::i64(m)))
+}
+set fallback = maybe::unwrap::or::i64(m 0)
+maybe::free(m)
 
 // Result
-set res = Result::Ok(42)
-res.unwrap()              // Returns Ok value or panics
-res.unwrap_or(0)          // Returns Ok value or default
-res.map_err((e) => e)     // Transforms Err
+set r = result::ok::i64(42)
+if result::is::ok(r) {
+    dasu(str::from::i64(result::unwrap::i64(r)))
+}
+result::free(r)
 ```
 
-- Standard methods on `Option` and `Result`
-- `?` operator for propagation (see error-handling)
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `maybe::some::i64` / `::str` / `::f64` / `::ptr` | handle | A value that is there |
+| `maybe::none` | handle | The absence of a value |
+| `maybe::is::some` / `maybe::is::none` | `bool` | Whether the value is there |
+| `maybe::unwrap::i64` / `::str` / `::f64` / `::ptr` | the value | The value, or a panic |
+| `maybe::unwrap::or::i64` and its `str`, `f64` and `ptr` forms | the value | The value, or the fallback |
+| `maybe::free` | — | Release the handle |
+| `result::ok::i64` / `::str` / `::ptr` | handle | A success carrying a value |
+| `result::err::i64` / `::str` / `::ptr` | handle | A failure carrying a value |
+| `result::err::payload` | handle | The payload of a failure |
+| `result::is::ok` / `result::is::err` | `bool` | What the handle carries |
+| `result::unwrap::i64` / `::str` / `::f64` / `::ptr` | the value | The payload, or a panic |
+| `result::unwrap::i64::or` and its `str`, `f64` and `ptr` forms | the value | The payload, or the fallback |
+| `result::unwrap::err::str` | the value | The message of a failure |
+| `result::free` | — | Release the handle |
+
+The `?` operator unwraps a result and propagates the failure out of the
+function — see [error handling](../error-handling/README.md).
 
 ## Visibility
 
@@ -156,6 +184,8 @@ Enum representation:
 ## Limitations
 
 1. **No associated data on simple variants** - use payload variants
-2. **No method overriding** - all methods in single impl block
-3. **No default variant** - all must be handled in match
+2. **No method overriding** - all methods in a single `impl` block
+3. **A generic enum does not resolve in a pattern** - `enum Boxed[T]` builds
+   with `Boxed.Full(42)`, but the variant of a generic enum is not found by a
+   `match` arm
 4. **Recursive enums** - use `Box[T]` for self-referential payloads

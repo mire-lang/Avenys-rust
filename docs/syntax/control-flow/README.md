@@ -32,7 +32,7 @@ set max = if a > b { a } else { b }
 ```mire
 set i = 0 :i64 mut
 while i < 10 {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
     set i += 1
 }
 ```
@@ -45,7 +45,7 @@ while i < 10 {
 ```mire
 set i = 0 :i64 mut
 do {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
     set i += 1
 } while i < 10
 ```
@@ -58,12 +58,12 @@ do {
 ```mire
 // Over range
 for i in range(0 10) {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
 }
 
 // Over vector
 for item in vec {
-    dasu(str::from_i64(item))
+    dasu(str::from::i64(item))
 }
 
 // With index
@@ -97,11 +97,11 @@ find item in collection {
 
 ```mire
 while true {
-    set x = read_input()
-    if x == 0 {
+    set x = ireru("Number: ")
+    if x == "0" {
         break      // Exit loop immediately
     }
-    if x < 0 {
+    if x == "" {
         continue   // Skip to next iteration
     }
     process(x)
@@ -114,22 +114,20 @@ while true {
 
 ## Match Expressions
 
+The body of an arm is a block, and the arms are written one after the other:
+
 ```mire
 set result = match value {
-    1 => "one"
-    2 => "two"
-    3 | 4 | 5 => "three to five"
-    x when x > 5 => "large: {x}"
-    _ => "other"
+    1 { "one" }
+    2 { "two" }
+    _ { "other" }
 } :str
 ```
 
 - Pattern matching on values
-- `=>` separates pattern from result expression
-- Multiple patterns: `p1 | p2 | p3`
-- Guards: `pattern when condition`
-- Wildcard `_` matches anything (must be last)
-- Returns value (expression form)
+- A block holds the result of the arm
+- A literal pattern compares by value, and `_` catches everything else
+- The type of the whole expression is the type of every arm
 
 ## Match Statements
 
@@ -149,10 +147,10 @@ match value {
 
 ```mire
 while true {
-    match read_input() {
-        0 { break }      // Exit loop
-        -1 { continue }  // Next iteration
-        x { process(x) }
+    match ireru("Number: ") {
+        "0" { break }      // Exit loop
+        "" { continue }    // Next iteration
+        _ { process(1) }
     }
 }
 ```

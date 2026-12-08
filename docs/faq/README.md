@@ -83,21 +83,28 @@ Use `dasu(value)` - there is no `println` in Mire.
 
 ```mire
 struct Point { x :i64, y :i64 }
-set p = Point(x: 1, y: 2)
+set p = Point(1 2)
 ```
+
+- The fields are given in the order they were declared
 
 ### How do I define a function?
 
 ```mire
-pub fn add(a :i64, b :i64) :i64 { return a + b }
+pub fn add: (a :i64, b :i64) :i64 { return a + b }
 ```
 
 ### How do I use external C functions?
 
 ```mire
-extern fn my_func(arg :i64) :i64 lib "c"
-set result = my_func(42)
+extern fn myfunc: (arg :i64) :i64 lib "c"
+set result = myfunc(42)
 ```
+
+- The name of an extern is the symbol of the C library, so it keeps the
+  spelling of C
+- The name of a function of Mire carries `::` between its parts, because it
+  says which namespace it belongs to
 
 ### What are the differences between `i64`, `f64`, `str`, `bool`?
 
@@ -110,13 +117,21 @@ set result = my_func(42)
 
 ### How do I handle errors?
 
-Mire uses `Result[T, E]` types. Pattern match on the result:
+A failure that a function can recover from is a `result`, and the standard
+library carries it as a handle:
+
 ```mire
-match result {
-    Ok { value } { dasu(value) }
-    Err { error } { dasu(error) }
+load mire::result
+
+set r = result::ok::i64(42)
+if result::is::ok(r) {
+    dasu(str::from::i64(result::unwrap::i64(r)))
 }
+result::free(r)
 ```
+
+The `?` operator unwraps a result and propagates the failure out of the
+function. See [error handling](../syntax/error-handling/README.md).
 
 ---
 
@@ -197,7 +212,7 @@ Owl is the package manager for Mire projects:
 Add to `owl.toml [dependencies]`:
 ```toml
 [dependencies]
-kioto = { path = "~/.owl/libs/kioto", version = "2.4.7" }
+kioto = { path = "~/.owl/libs/kioto", version = "3.1.1" }
 ```
 
 Use `load kioto` to import. For nested modules: `load mire::vec`.
