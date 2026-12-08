@@ -1,4 +1,4 @@
-// Strings
+# Strings
 
 ## String Type
 
@@ -12,62 +12,63 @@ set s = "hello" :str
 - Length-prefixed (not NUL-terminated for Mire operations)
 - NUL-terminated for C FFI
 
-## Native Module (`strings::*`)
+## Native Module (`mire::str`)
 
 ```mire
 load mire::str
 
 // Case
-strings::upper(s)       // "HELLO"
-strings::lower(s)       // "hello"
+str::upper(s)           // "HELLO"
+str::lower(s)           // "hello"
 
 // Trimming
-strings::trim(s)        // Remove leading/trailing whitespace
-strings::strip(s)       // Alias for trim
+str::trim(s)            // Remove leading/trailing whitespace
+str::strip(s)           // Alias for trim
 
 // Search
-strings::contains(s, "ell")        // true
-strings::starts::with(s, "he")     // true
-strings::ends::with(s, "lo")       // true
-strings::index(s, "ell")           // 1 (position)
-strings::index(s, "xyz")           // -1 (not found)
+str::contains(s, "ell")        // true
+str::starts::with(s, "he")     // true
+str::ends::with(s, "lo")       // true
+str::index(s, "ell")           // 1 (position)
+str::index::from(s, "ell", 2)  // The position from an offset
+str::index(s, "xyz")           // -1 (not found)
 
 // Replacement
-strings::replace(s, "l", "L")      // "heLLo" (all)
-strings::replace::first(s, "l", "L") // "heLlo" (first only)
+str::replace(s, "l", "L")      // "heLLo" (all)
+str::replace::first(s, "l", "L") // "heLlo" (first only)
 
 // Splitting/Joining
-strings::split(s, " ")             // vec[str]
-strings::join(parts, " ")          // str
+str::split(s, " ")             // vec[str]
+str::join(parts, " ")          // str
 
 // Substring
-strings::substr(s, 1, 3)           // "ell" (start, len)
-strings::substr(s, 1, -1)          // "ello" (to end)
+str::substr(s, 1, 3)           // "ell" (start, len)
+str::substr(s, 1, -1)          // "ello" (to end)
 
 // Repetition
-strings::repeat(s, 3)              // "hellohellohello"
+str::repeat(s, 3)              // "hellohellohello"
 
 // Padding
-strings::pad::left(s, 10, "-")     // "-----hello"
-strings::pad::right(s, 10, "-")    // "hello-----"
-
-// Character access
-strings::char_at(s, 1)             // 'e' (as i64 codepoint)
+str::pad::left(s, 10, "-")     // "-----hello"
+str::pad::right(s, 10, "-")    // "hello-----"
 
 // Conversions
-strings::from::i64(42)             // "42"
-strings::from::f64(3.14)           // "3.14"
-strings::from::bool(true)          // "true"
-strings::to_i64("42")              // 42
-strings::to_f64("3.14")            // 3.14
+str::from::i64(42)             // "42"
+str::from::f64(3.14)           // "3.14"
+str::from::bool(true)          // "true"
+str::to::i64("42")             // 42
 
 // Length
-strings::len(s)                    // 5
+str::len(s)                    // 5
 
 // Low-level
-strings::concat(s1, s2)            // s1 + s2
-strings::copy(s)                   // Deep copy
+str::concat(s1, s2)            // s1 + s2
+str::copy(s)                   // Deep copy
+str::is::empty(s)              // Whether it has no bytes
 ```
+
+A package that needs more — the character at an index, the replacement of
+every occurrence — carries them in `kioto::strings`.
 
 ## Method Syntax (Sugar)
 
@@ -76,7 +77,7 @@ load mire::str
 
 set s = "hello"
 
-s.upper()              // strings::upper(s)
+s.upper()              // str::upper(s)
 s.lower()
 s.trim()
 s.strip()
@@ -92,13 +93,12 @@ s.substr(1, 3)
 s.repeat(3)
 s.pad::left(10, "-")
 s.pad::right(10, "-")
-s.char_at(1)
 s.len()
-s + " world"           // strings::concat(s, " world")
+s + " world"           // str::concat(s, " world")
 ```
 
-- Parser normalizes `s.method()` -> `strings::method(s)`
-- Nested namespaces: `s.starts::with("he")` -> `strings::starts::with(s, "he")`
+- Parser normalizes `s.method()` -> `str::method(s)`
+- Nested namespaces: `s.starts::with("he")` -> `str::starts::with(s, "he")`
 - Overloads resolved by receiver type
 
 ## Concatenation
@@ -107,7 +107,7 @@ s + " world"           // strings::concat(s, " world")
 set a = "hello"
 set b = "world"
 set c = a + " " + b      // "hello world"
-set c = strings::concat(a, " ", b)
+set c = str::concat(a " " b)
 ```
 
 - `+` operator for string concatenation
@@ -138,7 +138,7 @@ r"raw\nstring"       // Raw string (no escapes)
 r#"raw with "quotes"//  // Raw with custom delimiter
 ```
 
-##// Escape Sequences
+### Escape Sequences
 
 | Sequence | Meaning |
 |----------|---------|
@@ -154,16 +154,12 @@ r#"raw with "quotes"//  // Raw with custom delimiter
 
 ```mire
 // To string
-strings::from::i64(42)     // "42"
-strings::from::u64(42)     // "42"
-strings::from::f64(3.14)   // "3.14"
-strings::from::bool(true)  // "true"
+str::from::i64(42)     // "42"
+str::from::f64(3.14)   // "3.14"
+str::from::bool(true)  // "true"
 
 // From string
-strings::to_i64("42")      // 42
-strings::to_u64("42")      // 42
-strings::to_f64("3.14")    // 3.14
-strings::to_bool("true")   // true
+str::to::i64("42")     // 42
 ```
 
 ## Length and Indexing
@@ -171,29 +167,23 @@ strings::to_bool("true")   // true
 ```mire
 set s = "hello"
 
-strings::len(s)        // 5 (byte length = codepoint length for ASCII)
-strings::char_at(s, 1) // 101 ('e' as i64)
-
-// For Unicode: len = byte count, char_at = codepoint
-set u = "héllo"        // 6 bytes, 5 codepoints
-strings::len(u)        // 6
-strings::char_at(u, 1) // 233 ('é')
+str::len(s)        // 5 (byte length = codepoint length for ASCII)
 ```
+
+The length is the number of bytes. A string of Unicode carries more bytes
+than codepoints, so a package that counts characters reads them one by one —
+`kioto::strings::char::at` is the helper that does it.
 
 ## C FFI
 
 ```mire
-// To C string (NUL-terminated)
-extern fn puts: (msg :*mut i8) :i32 lib "c"
-puts(strings::to_cstr(s))  // Requires manual C-string conversion
-
 // From C string
 extern fn getenv: (name :*const i8) :*mut i8 lib "c"
-set s = strings::from_cstr(getenv("PATH"))
+set s = mire::pal::host::from::cstr(getenv("PATH"))
 ```
 
 - Mire `str` is fat pointer, C expects `char*`
-- Conversion helpers in `strings::` module
+- The conversion helpers live in the platform layer of the standard library
 
 ## Performance
 
@@ -207,4 +197,3 @@ set s = strings::from_cstr(getenv("PATH"))
 | `upper/lower` | O(n) |
 
 - Strings are immutable (new allocation on modification)
-- Use `vec[str]` builder pattern for many concatenations

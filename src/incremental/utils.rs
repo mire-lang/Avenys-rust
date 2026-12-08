@@ -67,6 +67,7 @@ pub fn build_fingerprint(
     opt_level: OptLevel,
     emit_binary: bool,
     c_sources_combined: &str,
+    policy: u64,
 ) -> u64 {
     let mut hasher = FxHasher::new();
     normalize_path_key(source_path).hash(&mut hasher);
@@ -76,6 +77,7 @@ pub fn build_fingerprint(
     emit_binary.hash(&mut hasher);
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     compiler_fingerprint().hash(&mut hasher);
+    policy.hash(&mut hasher);
     c_sources_combined.hash(&mut hasher);
 
     let mut file_entries: Vec<_> = files.iter().collect();
@@ -123,10 +125,47 @@ pub(crate) fn mir_cache_key(
     )
 }
 
-pub fn dependency_fingerprint(files: &HashMap<PathBuf, LoadedFile>) -> u64 {
+/// Identity of the security policy in force.
+///
+/// The analysis cache holds the answer of the typecheck, and the typecheck
+/// answers differently under a different policy: a symbol the policy allows
+/// is accepted and one it does not is refused. A cached answer from another
+/// policy would answer for a policy that is not in force, so the policy is
+/// part of the fingerprint.
+///
+/// The policy comes from two places. `MIRE_SECURITY` is what the command line
+/// published — the merged form of `--security-mode`, `--extern`,
+/// `--extern-lib`, `--allow-macro` and `--allow-unsafe`. `MIRE_CONFIG` is the
+/// manifest, whose `[security]` section is the policy when the command line
+/// published none. Both are hashed: a build that changes the policy changes
+/// the fingerprint and misses the cache.
+pub(crate) fn security_fingerprint() -> u64 {
+    security_fingerprint_of(
+        std::env::var("MIRE_SECURITY").ok(),
+        std::env::var("MIRE_CONFIG").ok(),
+    )
+}
+
+/// The fingerprint of a policy, given what the environment says.
+fn security_fingerprint_of(security_json: Option<String>, config_path: Option<String>) -> u64 {
+    let mut hasher = FxHasher::new();
+    if let Some(json) = security_json {
+        json.hash(&mut hasher);
+    }
+    if let Some(path) = config_path.filter(|p| !p.is_empty()) {
+        path.hash(&mut hasher);
+        if let Ok(content) = fs::read_to_string(&path) {
+            content.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+pub fn dependency_fingerprint(files: &HashMap<PathBuf, LoadedFile>, policy: u64) -> u64 {
     let mut hasher = FxHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     compiler_fingerprint().hash(&mut hasher);
+    policy.hash(&mut hasher);
 
     let mut file_entries: Vec<_> = files.iter().collect();
     file_entries.sort_by_key(|(left, _)| *left);
@@ -157,8 +196,15 @@ pub(crate) fn analysis_cache_key(
     )
 }
 
-pub(crate) fn latest_analysis_key(source_path: &Path) -> String {
-    format!("{}::analysis::latest", normalize_path_key(source_path))
+pub(crate) fn latest_analysis_key(source_path: &Path, policy: u64) -> String {
+    // The alias names the most recent analysis of the file, and the analysis
+    // answers under the policy in force. The policy is part of the name, so a
+    // build under another policy does not reuse the statements of this one.
+    format!(
+        "{}::analysis::latest::{:#x}",
+        normalize_path_key(source_path),
+        policy,
+    )
 }
 
 pub(crate) fn normalize_path_key(path: &Path) -> String {
@@ -292,4 +338,51 @@ pub(crate) fn manifest_cache_settings(source_path: &Path) -> Result<CacheSetting
             .unwrap_or(defaults.compression),
         blob_checksum,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The policy is part of the key of every cached answer.
+    ///
+    /// The typecheck answers under the policy in force: a symbol the policy
+    /// allows is accepted and one it does not is refused. A cached answer
+    /// from another policy answers a question that was not asked, so the
+    /// policy has to be in the key.
+    #[test]
+    fn the_policy_is_part_of_the_cache_keys() {
+        let strict = security_fingerprint_of(
+            Some(r#"{"mode":"strict","externs":["rt_*"]}"#.to_string()),
+            None,
+        );
+        let open = security_fingerprint_of(
+            Some(r#"{"mode":"open","externs":[]}"#.to_string()),
+            None,
+        );
+        assert_ne!(strict, open, "two policies have one fingerprint");
+
+        let files: HashMap<PathBuf, LoadedFile> = HashMap::new();
+        assert_ne!(
+            dependency_fingerprint(&files, strict),
+            dependency_fingerprint(&files, open),
+            "the dependency fingerprint ignores the policy"
+        );
+
+        let path = Path::new("/tmp/avenys-policy-test.mire");
+        assert_ne!(
+            latest_analysis_key(path, strict),
+            latest_analysis_key(path, open),
+            "the latest analysis alias ignores the policy"
+        );
+    }
+
+    /// The same policy has one fingerprint, whatever the environment says.
+    #[test]
+    fn a_policy_has_one_fingerprint() {
+        let json = r#"{"mode":"strict","externs":["rt_*"]}"#.to_string();
+        let first = security_fingerprint_of(Some(json.clone()), None);
+        let second = security_fingerprint_of(Some(json), None);
+        assert_eq!(first, second);
+    }
 }

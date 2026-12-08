@@ -1054,6 +1054,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_canonical_path_of_the_in_module() {
+        // The canonical path of a module is the spelling that always names it,
+        // so it has to be writable for every module — including the one whose
+        // name is a keyword.
+        let source =
+            "load mire::std::in\npub fn main: () { set n = mire::std::in::line() }\n";
+        assert!(
+            parse(source).is_ok(),
+            "the canonical path of `in` must parse"
+        );
+    }
+
+    #[test]
     fn in_operator_still_parses_as_a_binary_expression() {
         // The whole reason `in` became a keyword. If recognising the module
         // name had shadowed the operator, every `x in y` would stop parsing.

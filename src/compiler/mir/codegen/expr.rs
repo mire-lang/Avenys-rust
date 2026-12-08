@@ -1,4 +1,4 @@
-use super::builtins::{builtin_to_pal, compile_pal_builtin};
+use super::builtins::{builtin_pal_target, compile_pal_builtin};
 use super::resolve::{coerce_to, coerce_to_bool, resolve_named_call, resolve_typed};
 use super::types::{llvm_type_str, render_struct_llvm_type};
 use super::{LlvmCtx, VEC_GROW_PUSH_I64, sanitize_fn_name, tmp_extra, tmp_result};
@@ -51,6 +51,36 @@ fn call_target_name(callee: &MirValue) -> Option<&str> {
     }
 }
 
+/// Lower a simple integer math leaf call to the LLVM arithmetic instruction
+/// that computes it directly. `rt_math_leaf_add(a, b) : i64` is pure `a + b`,
+/// `rt_math_leaf_mul(a, b) : i64` is pure `a * b`, and so on, so the call to the
+/// runtime leaf disappears and the compiler emits the instruction at the call
+/// site. Returns `None` for anything that is not a known leaf, which keeps the
+/// compiler on the PAL extern path.
+fn math_leaf_instruction(
+    inst: &MirInst,
+    ctx: &mut LlvmCtx,
+    name: &str,
+    args: &[MirValue],
+) -> Option<String> {
+    let (opcode, ty) = match name {
+        "rt_math_leaf_add" => ("add", "i64"),
+        "rt_math_leaf_sub" => ("sub", "i64"),
+        "rt_math_leaf_mul" => ("mul", "i64"),
+        _ => return None,
+    };
+    if args.len() != 2 {
+        return None;
+    }
+    let (a_s, a_t) = resolve_typed(&args[0], ctx);
+    let (b_s, b_t) = resolve_typed(&args[1], ctx);
+    if a_t != ty || b_t != ty {
+        return None;
+    }
+    let result = tmp_result(ctx, ty, inst.result);
+    Some(format!("%t{} = {} i64 {}, {}", result, opcode, a_s, b_s))
+}
+
 pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
     // ── Inline expansion of vec runtime calls ───────────────────────────
     // Intercept calls to rt_vecs_* and emit LLVM inline code instead of an
@@ -87,6 +117,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
         // Fast memory copy: lower to LLVM memcpy intrinsic
         if name == "rt_memcpy_fast" && args.len() == 3 {
             return compile_memcpy_fast(inst, ctx, args);
+        }
+        // Simple math leaves: lower to LLVM arithmetic instead of a runtime call.
+        // `rt_math_leaf_add(a, b) : i64` is pure `a + b`; the other integer
+        // leaves share the shape, so the substitution drops the runtime call and
+        // its frame from hot paths while the C leaf stays behind the curtain.
+        if let Some(instr) = math_leaf_instruction(inst, ctx, &name, args) {
+            return InstCompile::Normal(vec![instr]);
         }
         let _ = ret_ty;
     }
@@ -187,23 +224,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                     "%t{} = call ptr @rt_string_concat(ptr {}, ptr {})",
                     result, lhs, rhs
                 );
-                // A left operand that is a temporary is an intermediate in a
-                // concat chain, and `rt_string_concat` copies the bytes, so
-                // the allocation can be released after use.
-                //
-                // The condition must match `MirOp::Concat`'s lowering, which
-                // decides with `concat_operand_is_owned`: a fresh allocation
-                // whose result is a pointer. Testing the LLVM type name here
-                // instead would free a borrowed variable that happens to be
-                // held in a `ptr`-typed slot — LLVM's `ptr` does not
-                // distinguish a string from a vector, a map, or a borrow, so
-                // the type name cannot answer the ownership question.
-                let free_lhs = if lt == "ptr" && l_str.starts_with('%') {
-                    format!("\n  call void @rt_managed_free(ptr {})", lhs)
-                } else {
-                    String::new()
-                };
-                format!("{}{}", concat_call, free_lhs)
+                // Operand provenance is not represented by the LLVM pointer
+                // type: `%tN` can be a borrowed local, a vector, or a fresh
+                // managed string. Releasing it here can free a still-live
+                // mutable string binding (and later double-free it). The MIR
+                // ownership pass emits explicit Drop operations for owned
+                // values, so this lowering must leave both operands alone.
+                concat_call
             } else {
                 let ty = float_result_ty(&lt, &rt).unwrap_or("i64");
                 let result = tmp_result(ctx, ty, inst.result);
@@ -582,8 +609,8 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 ));
                 extra.push("call i32 @fflush(ptr null)".to_string());
                 String::new()
-            } else if name_opt == Some("env_args") {
-                // env_args() builtin — delegate to runtime
+            } else if name_opt == Some("env.args") {
+                // env::args() builtin — delegate to runtime
                 let result = tmp_result(ctx, "ptr", inst.result);
                 let argc = tmp_extra(ctx, "i32");
                 let argv = tmp_extra(ctx, "ptr");
@@ -649,23 +676,25 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                         _ => String::new(),
                     }
                 }
-            } else if name_opt == Some("thread.join") {
+            } else if name_opt == Some("thread.join")
+                && !ctx.defined_fn_names.contains("thread.join")
+            {
                 if args.is_empty() {
                     let result = tmp_result(ctx, "i64", inst.result);
-                    format!("%t{result} = call i64 @pal_thread_join(i64 0, ptr null)")
+                    format!("%t{result} = call i64 @rt_thread_join(i64 0, ptr null)")
                 } else {
                     let (tid_val, tid_ty) = resolve_typed(&args[0], ctx);
                     let ret_storage = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_storage} = alloca ptr"));
                     extra.push(format!(
-                        "call i64 @pal_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
+                        "call i64 @rt_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
                     ));
                     let ret_ptr = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_ptr} = load ptr, ptr {ret_storage}"));
                     let result_id = tmp_result(ctx, "i64", inst.result);
                     format!("%t{result_id} = ptrtoint ptr {ret_ptr} to i64")
                 }
-            } else if let Some(llvm_name) = builtin_to_pal(name_opt.unwrap_or("")) {
+            } else if let Some(llvm_name) = builtin_pal_target(name_opt.unwrap_or(""), ctx) {
                 compile_pal_builtin(inst, args, llvm_name, ctx, &mut extra)
             } else if name_opt == Some("call") {
                 // Indirect call via function pointer

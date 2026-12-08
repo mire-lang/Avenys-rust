@@ -1,4 +1,4 @@
-// Types
+# Types
 
 ## Primitive Types (Fixed Width)
 
@@ -110,15 +110,18 @@ set mut_ref = &mut x   // &mut i64 (mutable borrow)
 - `&mut T` = exclusive borrow (read-write)
 - Borrow checker enforces: no mutable + shared simultaneously
 
-##// Raw Pointers (FFI)
+### Raw Pointers (FFI)
 
 ```mire
-set p :*mut i8 = ptr_null()
-set cp :*const i8 = ptr_null()
+load mire::pal::host
+
+set p = host::null::ptr() :*mut i8
+set cp = host::null::ptr() :*const i8
 ```
 
 - Only for FFI interop
 - No safety guarantees
+- The null pointer comes from the platform layer of the standard library
 
 ## Zero-Sized Type
 

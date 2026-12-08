@@ -17,6 +17,7 @@
 mod files;
 mod lload;
 mod load;
+mod namespace;
 mod rename;
 mod rename_expression;
 mod select;
@@ -33,7 +34,8 @@ use crate::parser::ast::{
     AssignmentTarget, DataType, EnumVariantDef, Expression, Identifier, Literal, Statement,
 };
 use files::{collect_program_dependency_candidates, load_or_parse_file};
-use rename::prefix_loaded_statements_scoped;
+use namespace::{NamespaceRegistry, canonical_spellings};
+use rename::{apply_namespace_aliases, prefix_loaded_statements_scoped};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -85,6 +87,8 @@ struct ImportResolver<'a> {
     /// Files already visited by the candidate pre-scan, so the scan visits each
     /// canonical path once even when several modules load it.
     candidate_scan_seen: HashSet<PathBuf>,
+    /// The namespace each loaded file was assigned. See `namespace.rs`.
+    namespaces: NamespaceRegistry,
 }
 
 // Local imports may be deeply nested, but a hostile or accidental graph must
@@ -128,6 +132,7 @@ impl<'a> ImportResolver<'a> {
             expand_derives_entry: true,
             reachable_candidate_scope: HashSet::new(),
             candidate_scan_seen: HashSet::new(),
+            namespaces: NamespaceRegistry::new(),
         }
     }
 
@@ -391,6 +396,15 @@ impl<'a> ImportResolver<'a> {
                 direct_dependencies,
             },
         );
+        // A module that is loaded twice, or that is reached through two
+        // different paths, brings the same declarations twice into this
+        // file's expansion. Keeping one copy of each is what the program
+        // looks like anyway: the whole program is deduplicated the same way
+        // when it is assembled. Without this, the expansion of a module
+        // holds every module below it once per path that reaches it, and a
+        // package with a handful of modules that all load the same
+        // libraries grows by the square of that number.
+        let expanded = dedupe_identical_expanded(expanded);
         self.expanded_cache
             .insert(canonical.clone(), expanded.clone());
         self.current_file = previous_file;
@@ -434,6 +448,31 @@ impl<'a> ImportResolver<'a> {
             Err(e) => return Err(e),
         };
 
+        // The namespace follows the canonical route. The first module to ask
+        // for a short name keeps it; a later module with the same short name
+        // answers under its canonical path and the registry records a warning.
+        // Assignment happens before the module is expanded so the order is the
+        // order the `load` statements are read in.
+        let target_key = target.canonicalize().unwrap_or_else(|_| target.clone());
+        let last = path.last().cloned().unwrap_or_default();
+        let private = last.starts_with('_');
+        let candidate = alias.clone().unwrap_or_else(|| {
+            if path.len() == 1 && path[0] == "kioto" {
+                String::new()
+            } else {
+                last.clone()
+            }
+        });
+        let (canonical_short, canonical_full) = canonical_spellings(&path);
+        let assignment = self.namespaces.assign(
+            &target_key,
+            &candidate,
+            &canonical_short,
+            &canonical_full,
+            private,
+        );
+        let prefix = assignment.prefix;
+
         // Selection must consider every ancestor's references, not just this
         // file's. See `reachable_candidate_scope`.
         if self.reachable_candidate_scope.is_empty() {
@@ -458,22 +497,35 @@ impl<'a> ImportResolver<'a> {
             self.load_file(&target, load_span)?
         };
 
-        let prefix = alias.unwrap_or_else(|| {
-            if path.len() == 1 && path[0] == "kioto" {
-                return String::new();
-            }
-            path.last().cloned().unwrap_or_default()
-        });
-
         if prefix.is_empty() {
-            if dep_set.insert(target.clone()) {
-                direct_dependencies.push(target);
+            if dep_set.insert(target_key.clone()) {
+                direct_dependencies.push(target_key);
             }
             expanded.extend(imported);
         } else {
-            let prefixed = prefix_loaded_statements_scoped(imported, &prefix, &target);
-            if dep_set.insert(target.clone()) {
-                direct_dependencies.push(target);
+            // A module may refer to itself by the short name the `load` used
+            // (`fs::path::join` inside the `fs` module) even when it had to
+            // answer under a canonical prefix. Add the module's own spellings
+            // to the map so those references follow the prefix too.
+            let mut self_aliases: HashMap<String, String> = HashMap::new();
+            for spelling in [
+                candidate.as_str(),
+                last.as_str(),
+                canonical_short.as_str(),
+                canonical_full.as_str(),
+            ] {
+                if !spelling.is_empty() {
+                    self_aliases.insert(spelling.to_string(), prefix.clone());
+                }
+            }
+            let prefixed = prefix_loaded_statements_scoped(
+                imported,
+                &prefix,
+                &target_key,
+                &self_aliases,
+            );
+            if dep_set.insert(target_key.clone()) {
+                direct_dependencies.push(target_key);
             }
             expanded.extend(prefixed);
         }
@@ -560,11 +612,43 @@ impl<'a> ImportResolver<'a> {
         let span = Span::new(line, column);
         let (target, _depth) =
             lload::resolve_load_local_target(self, &rel_path, absolute, current_dir, span)?;
+        let target_key = target.canonicalize().unwrap_or_else(|_| target.clone());
         let namespace = rel_path.last().cloned().unwrap_or_default();
-        let imported = self.load_file(&target, span)?;
-        let prefixed = prefix_loaded_statements_scoped(imported, &namespace, &target);
-        if dep_set.insert(target.clone()) {
-            direct_dependencies.push(target);
+        let private = namespace.starts_with('_');
+        // A local module is keyed by the file it resolves to, like a package
+        // module, so loading it twice keeps one prefix and loading it under a
+        // name another module already owns moves it to its path under the
+        // project root.
+        let canonical_spelling = namespace::local_canonical_spelling(&self.project_root, &target_key)
+            .unwrap_or_else(|| {
+                if absolute {
+                    namespace.clone()
+                } else {
+                    rel_path.join(".")
+                }
+            });
+        let assignment = self.namespaces.assign(
+            &target_key,
+            &namespace,
+            &canonical_spelling,
+            &canonical_spelling,
+            private,
+        );
+        let prefix = assignment.prefix;
+        let imported = self.load_file(&target_key, span)?;
+        let mut self_aliases: HashMap<String, String> = HashMap::new();
+        for spelling in [namespace.as_str(), canonical_spelling.as_str()] {
+            if !spelling.is_empty() {
+                self_aliases.insert(spelling.to_string(), prefix.clone());
+            }
+        }
+        let prefixed = if prefix.is_empty() {
+            imported
+        } else {
+            prefix_loaded_statements_scoped(imported, &prefix, &target_key, &self_aliases)
+        };
+        if dep_set.insert(target_key.clone()) {
+            direct_dependencies.push(target_key);
         }
         expanded.extend(prefixed);
         // Keep the `load!` declaration in the program so later passes
@@ -674,10 +758,13 @@ pub fn load_program_with_metadata_with_settings(
         let mut resolver = ImportResolver::new(fallback.clone(), &mut cache, import_mode);
         let statements =
             dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+        let aliases = resolver.namespaces.alias_map();
+        let statements = apply_namespace_aliases(statements, &aliases, &canonical);
         let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
         let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
         let files = std::mem::take(&mut resolver.files);
         let sources = std::mem::take(&mut resolver.sources);
+        let namespace_warnings = resolver.namespaces.warnings().to_vec();
         drop(resolver);
         cache.save()?;
         return Ok(LoadedProgram {
@@ -689,16 +776,20 @@ pub fn load_program_with_metadata_with_settings(
             files,
             statement_origins,
             sources,
+            namespace_warnings,
         });
     };
 
     let mut cache = IncrementalCache::load_with_settings(&canonical, settings)?;
     let mut resolver = ImportResolver::new(project_root, &mut cache, import_mode);
     let statements = dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+    let aliases = resolver.namespaces.alias_map();
+    let statements = apply_namespace_aliases(statements, &aliases, &canonical);
     let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
     let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
     let files = std::mem::take(&mut resolver.files);
     let sources = std::mem::take(&mut resolver.sources);
+    let namespace_warnings = resolver.namespaces.warnings().to_vec();
     drop(resolver);
     cache.save()?;
     Ok(LoadedProgram {
@@ -710,6 +801,7 @@ pub fn load_program_with_metadata_with_settings(
         files,
         statement_origins,
         sources,
+        namespace_warnings,
     })
 }
 
@@ -739,8 +831,11 @@ pub fn load_program_with_cache(
         let mut resolver = ImportResolver::new(fallback.clone(), cache, import_mode);
         let statements =
             dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+        let aliases = resolver.namespaces.alias_map();
+        let statements = apply_namespace_aliases(statements, &aliases, &canonical);
         let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
         let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
+        let namespace_warnings = resolver.namespaces.warnings().to_vec();
         return Ok(LoadedProgram {
             program: Program {
                 file_attributes: vec![],
@@ -750,13 +845,17 @@ pub fn load_program_with_cache(
             files: resolver.files,
             statement_origins,
             sources: resolver.sources,
+            namespace_warnings,
         });
     };
 
     let mut resolver = ImportResolver::new(project_root, cache, import_mode);
     let statements = dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+    let aliases = resolver.namespaces.alias_map();
+    let statements = apply_namespace_aliases(statements, &aliases, &canonical);
     let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
     let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
+    let namespace_warnings = resolver.namespaces.warnings().to_vec();
     Ok(LoadedProgram {
         program: Program {
             file_attributes: vec![],
@@ -766,5 +865,66 @@ pub fn load_program_with_cache(
         files: resolver.files,
         statement_origins,
         sources: resolver.sources,
+        namespace_warnings,
     })
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use std::fs;
+
+    fn write_file(path: &Path, contents: &str) {
+        fs::create_dir_all(path.parent().expect("a file has a parent"))
+            .expect("the directory can be created");
+        fs::write(path, contents).expect("the file can be written");
+    }
+
+    /// The names the loaded program gives to its function declarations.
+    fn function_names(loaded: &LoadedProgram) -> Vec<String> {
+        loaded
+            .program
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::Function { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_module_keeps_the_short_name_and_the_second_answers_by_its_path() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path();
+        write_file(
+            &root.join("owl.toml"),
+            "[project]\nname = \"namespaceprobe\"\nversion = \"0.1.0\"\nentry = \"main.mire\"\n",
+        );
+        write_file(
+            &root.join("first/fs.mire"),
+            "module fs\n\npub fn value: () :i64 { return 1 }\n",
+        );
+        write_file(
+            &root.join("second/fs.mire"),
+            "module fs\n\npub fn value: () :i64 { return 2 }\n",
+        );
+        write_file(
+            &root.join("main.mire"),
+            "load! /first/fs\nload! /second/fs\n\npub fn main: () :i64 { return 0 }\n",
+        );
+
+        let loaded = load_program_with_metadata(&root.join("main.mire")).expect("the program loads");
+        let names = function_names(&loaded);
+
+        // The first module keeps the short name. The second one has to give it
+        // up, and answers under its path under the project root.
+        assert!(names.contains(&"fs.value".to_string()), "{names:?}");
+        assert!(names.contains(&"second.fs.value".to_string()), "{names:?}");
+
+        // And the program says which module kept the name.
+        assert_eq!(loaded.namespace_warnings.len(), 1);
+        let warning = &loaded.namespace_warnings[0];
+        assert!(warning.contains("'fs'"), "{warning}");
+    }
 }

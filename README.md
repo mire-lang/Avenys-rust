@@ -1,4 +1,4 @@
-# Avenys v4.4.42
+# Avenys v4.4.49
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -18,6 +18,16 @@ a standard library covering strings, collections, math, filesystem, processes, a
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/install.sh | bash -s -- --mireup
 ```
+
+The repository also provides a local `install/mire-up` wrapper for the same
+Linux quick-install mode. Bash and Zsh completion helpers for `mire` and
+`mire-up` are in `completions/` and `install/completions/`; source the helper
+for your shell to enable them. The Bash helpers read the shell's completion
+variables directly and do not require the `bash-completion` package. To make
+the wrapper available as `mire-up`, put it on `PATH` (for example, symlink it
+into `~/.local/bin/`). For Zsh, install
+the helper files as `_mire` and `_mire-up` in a directory on `fpath`, then run
+`autoload -Uz compinit && compinit`.
 
 ### 2) Interactive installation (choose what to install)
 
@@ -158,6 +168,12 @@ EOF
 #   --config <path>              # Owl-generated TOML (see `owl build --print-config`)
 #   --runtime minimal            # Required for tests and stdlib
 #   --artifact bin               # Default; use 'shared' for .so export
+#   --bundle static              # Default: prefer lib<name>.a, W0069 on .so fallback
+#   --link name=path             # Ecosystem library (repeatable)
+#   --hash sha256:<hex>          # Pin the preceding --link
+#   --link-dir <path>            # Plain native linker search directory
+#   --error-format human|short|json|json-rendered-ansi|sarif
+#   --color auto|always|never
 ```
 
 **Passing arguments to your program:**
@@ -174,9 +190,26 @@ mire test tests/ --config bin/.cache/mire-test-config.toml --lib-dir ~/.owl/libs
 
 > **Tip:** `owl build --print-config` prints the normalized config Owl would pass to the compiler. Pipe it to a file and use `--config` with `mire`.
 
+### Linking and bundling
+
+```bash
+# Ecosystem library by name, optionally pinned to a content hash
+mire build src/main.mire -L kioto=~/.owl/libs/kioto -H sha256:ab12...
+mire build src/main.mire --link sdl=~/.owl/libs/sdl --link-dir /usr/local/lib
+
+# Static archives are the default
+mire build src/main.mire --bundle static         # prefer .a, W0069 on .so fallback
+mire build src/main.mire --bundle static-strict  # require .a, E0404 otherwise
+mire build src/main.mire --bundle dynamic        # link the .so
+```
+
+`-L/--link` without `name=path` is the legacy linker-directory form. It still
+works but emits `W0061`; migrate to `--link-dir <path>`.
+
 ## Library status()
 
-Every official Mire library exposes `pub fn status: () :str`:
+Every official Mire library exposes `pub fn status: () :str` and
+`pub fn version: () :str`:
 
 ```mire
 load mire
@@ -185,17 +218,72 @@ use dasu(mire::status())
 use dasu(kioto::status())
 ```
 
+The report answers with the version of the package and one entry point per
+namespace, each with a one-line help:
+
+```
+Library: kioto
+Version: 3.1.1
+Entry points:
+  kioto::strings::len          length of a string in bytes
+  kioto::time::now::ms         milliseconds since the Unix epoch
+  ...
+```
+
 ## MOR Registry
 
 The official registry is at `mire-lang/libs`. Multi-version support:
-- `kioto@2.5.0`, `kioto@3.1.0` (default: 3.1.0)
-- `mire@1.2.4`, `mire@2.1.0-beta` (default: 2.1.0-beta)
-- `owl@1.6.2` (default: 1.6.2)
-- `sdl@1.0.1`, `sqlite@0.1.0`, `wasm@0.2.0`, `ilogical@0.1.0`
+- `kioto@2.5.0`, `kioto@3.1.0`, `kioto@3.1.1` (default: 3.1.1)
+- `mire@1.2.4`, `mire@2.1.4-beta`, `mire@2.1.5-beta` (default: 2.1.5-beta)
+- `owl@1.6.12` (default: 1.6.12)
+- `sdl@1.3.1`, `sdl@1.3.2` (default: 1.3.2), `sqlite@0.1.0`, `sqlite@0.1.1` (default: 0.1.1), `wasm@0.3.1`, `wasm@0.3.2` (default: 0.3.2), `ilogical@0.1.0`, `ilogical@0.1.1` (default: 0.1.1)
 
 ## Version History
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
+
+### v4.4.49 - 2026-12-04
+**The platform layer moves to the standard library**
+- **The C platform layer is gone.** `src/pal/` is deleted, and with it the `pal_*` symbols in the runtime. The compiler keeps the runtime — the language's own services, named `rt_*` — and nothing else.
+- **The platform layer is in the standard library.** It is written in Mire, in `mire/src/pal/`, one file per category: `load mire::pal::fs` and the calls are `fs::exists(path)`. It reaches the host through the C library.
+- **The Python tooling is gone.** The extern inventory was a copy of a header that no longer exists; the standard library's own suite covers the layer now.
+- **A static library builds.** The static path passed `--target` to `llc`, which is not one of llc's options, and the compiler reported a broken pipe instead of the option llc complained about.
+- **The dependencies are pinned to the migrated releases.** The manifest names `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes the standard libraries from the branches that carry the platform-layer migration.
+
+### v4.4.48 - 2026-11-30
+**Extern declarations agree, environment bridge**
+- **Conflicting `extern fn` declarations are reported.** The function table keeps one signature per symbol name, so two packages that declared the same C symbol with different Mire types silently overwrote each other and the second package was type-checked against a prototype it never wrote. The conflict now fails with `E0005` at the second declaration, naming the first one; identical redeclarations stay legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process environment under names of their own, so the stdlib no longer declares `pal_env_get` with a type that collides with the one Kioto declares for the same C symbol.
+
+### v4.4.47 - 2026-11-30
+**Ownership, diagnostics and the process PAL**
+- **A value returned from an inner scope stays alive.** The escape bookkeeping only marked the innermost scope, so a local declared outside a loop or a branch and returned from inside it was released on the return path. The caller received a pointer to freed memory: a string came back with a hole in the middle and the compiler that received it as an argument panicked on a non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and column were written back to the error but not to the diagnostic, so every replayed error reported "no source location available" and the SARIF region came out empty.
+- **Background processes.** `rt_proc_start_argv2`, `rt_proc_poll`, `rt_proc_take` and `rt_proc_cancel` run a child without blocking the caller; the reader thread owns the child, so the process slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout, which is what lets a language server read a request without spinning.
+
+### v4.4.46 - 2026-11-29
+**Runtime bootstrap**
+- **Math leaves lower to LLVM arithmetic.** The simple math leaves (`rt_math_leaf_add`, `rt_math_leaf_sub`, `rt_math_leaf_mul`) now emit the LLVM arithmetic instruction directly at the call site instead of forwarding through the runtime leaf wrapper. Hot math loops stop paying a runtime call per operation; outputs are unchanged.
+
+### v4.4.45 - 2026-11-25
+**Linking, bundling and diagnostics**
+- **`--bundle static|static-strict|dynamic`.** Static archives are preferred; `static` falls back to the shared object with `W0069`, `static-strict` fails with `E0404`, and CRT libraries are never forced to static.
+- **`-H/--hash sha256:<hex>`.** Pins the content of the preceding `--link name=path`; mismatches are `E0403`.
+- **`-L/--link` takes `name=path`.** The legacy directory form still works with `W0061`; `--link-dir` is the explicit native search path.
+- **Diagnostic formats.** `--error-format human|short|json|json-rendered-ansi|sarif`, `--message-format human|json`, `--color auto|always|never`.
+- **Hash map probing.** Bitmask bucket indexing over power-of-two capacities; `map_ops` 1.56× → 1.37× Rust and 1.63× → 1.43× C.
+
+### v4.4.44 - 2026-11-12
+**Runtime safety and installation**
+- **String addition preserves live operands.** Code generation leaves ownership decisions to MIR drops instead of treating every LLVM `ptr` temporary as owned. This prevents double frees in complex Owl builds.
+- **ARM installer defaults are verified.** Mire and Owl versions match their embedded release versions.
+
+### v4.4.43 - 2026-11-12
+**Runtime reliability and release validation**
+- **Managed string reuse respects physical capacity.** Reused blocks are selected by actual capacity, preventing writes beyond a smaller block after allocator churn.
+- **String vectors own stable copies.** Pushing a managed temporary no longer relies on the source expression remaining alive.
+- **Installer and release checks validate embedded versions.** Mismatched archives fail clearly instead of claiming the requested release was installed.
 
 ### v4.4.42 - 2026-11-11
 **Installer & CI**

@@ -1,5 +1,206 @@
 # Changelog
 
+## 4.4.49 - 2026-12-04
+
+### Added
+- **Hierarchical names in the parser.** A path segment may be any word, and
+  the segments are joined with `::`, so a function is named by the namespace
+  it belongs to: `pal::panic::loc`, `vec::push::i64`, `fs::read::file`. The
+  parser accepts a keyword as a segment — `of`, `at`, `as`, `find`, `in`,
+  `is`, `to`, `set`, `unsafe` and `load` are words a name may use — because a
+  namespace is named after what it does and the words of the language are the
+  words of the domain.
+- **A macro carries the namespace it belongs to.** A macro is a function with a
+  `!` at the call, and it follows the rule of the rest of the surface:
+  `assert::eq!(actual expected "message")`, `assert::ne!(actual unexpected
+  "message")` and `trace::i64!(value)`. The parser reads the path of the macro
+  before the `!`, so a macro is invoked with the same spelling as a function.
+- **A method of an `impl` block carries `::`.** The name of a method says which
+  namespace it belongs to, the same way a free function does: a method declared
+  `pub fn is::some` is called `value.is::some()`. The signature table kept the
+  raw name while the call arrived with the dotted one, so the method was
+  declared and never found. Both sides are canonicalized now, and the method
+  map the lowering reads is built from the same key.
+
+### Removed
+- **The C platform layer.** `src/pal/` is gone: the header, the Linux and
+  WASI backends, the dispatch layer and the generated extern inventory. The
+  compiler no longer carries a platform layer of its own, so there is no
+  `pal_*` symbol in the runtime, no platform source to select for a build and
+  no platform directory in the release artifact.
+- **The Python tooling.** `palace/tools/extract_externs.py` and the tests
+  beside it are gone. The extern inventory was a copy of a header that the
+  compiler no longer has; the platform layer is Mire code now, and the
+  standard library's own suite covers it.
+- **The PAL checks in CI.** The ABI inventory, the extern-compile check, the
+  Unix-domain socket smoke test and the runtime smoke tests that went through
+  the platform layer are gone with the layer they tested.
+
+### Changed
+- **The library report is the version and the entry points.** The official
+  libraries answer with the version of the package and one entry point per
+  namespace, each with a one-line help, and each exposes `version()` on its
+  own. The report used to be a banner of the runtime tier, the registry and
+  the dependencies.
+- **A call to a hierarchical name is normalized.** The declarations keep the
+  `::` of the name, and a call spells it the same way; the compiler turns it
+  into the dotted form the symbol carries, so `pal::panic::loc(...)` and
+  `pal.panic.loc(...)` name the same function.
+- **The builtins that carried an underscore are gone.** The registry of the
+  compiler is a promise: a name in it is accepted by the type checker, so it
+  is part of the surface a program may call. The names with an underscore
+  broke the rule that says a name says which namespace it belongs to, and
+  none of them had a lowering: they were the leftovers of an older design,
+  and the standard library carries the working spellings now. The compiler
+  dropped them — `fs_write`, `fs_read`, `env_set`, `time_sleep_ms`,
+  `proc_exec` and the rest — rather than keeping a promise it cannot keep.
+  A program that called one now gets the ordinary "unknown function"
+  diagnostic instead of a failure at the back end.
+- **`env_args` is `env::args`.** The builtin that hands the arguments of the
+  program to a program follows the rule of the rest of the surface, and the
+  name says which namespace it belongs to.
+- **The compiler no longer links LLVM.** `inkwell` was declared in
+  `Cargo.toml` but never used in the source; depending on it pulled in
+  `llvm-sys` and pinned the build to one LLVM major version. The compiler only
+  runs the LLVM tools (`opt`, `llc`, `llvm-ar`) and clang/lld, so any recent
+  LLVM major works and no `llvm-config` or development headers are needed.
+  CI, the source installer and the riscv64 script install LLVM 23 (22 on the
+  riscv64 ports image, which has no 23), the version the compiler is tested
+  with.
+- **The platform layer is in the standard library.** It is written in Mire, in
+  `mire/src/pal/`, one file per category, and it reaches the host through the
+  C library. A program loads the category it wants:
+  `load mire::pal::fs`. The compiler is left with the runtime — the language's
+  own services, named `rt_*`.
+- **The runtime is free of platform calls.** The standard streams, the
+  machine primitives, the startup capture, the thread, the font and the
+  WebSocket handshake are the runtime's own now, and they reach the host
+  directly. The runtime's `pal_bridge/` is gone.
+- **The dependencies are pinned to the migrated releases.** The manifest names
+  `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes
+  the standard libraries from the branches that carry the platform-layer
+  migration. The branches named before it carry the code from before it, and
+  that code does not build against the migrated compiler.
+- **A module keeps the short name it claimed first.** A `load` asks for a short
+  namespace, the last segment of its path, and two modules can ask for the same
+  one: the platform layer's `fs` and a package's own `fs`, for one. The first
+  module loaded keeps the short name; a later one answers under its canonical
+  path (`pal.fs`, `kioto.fs`, `tests.Modules.Namespace.fs`) and the loader
+  records the duplicate as `W0050 duplicate_namespace`, a warning unless the
+  build denies it. Both stay reachable: the short form follows load order, and
+  the canonical path always names the module it spells. A module that refers
+  to itself by the name the load used follows the prefix it was assigned.
+
+### Fixed
+- **A static library builds.** The static path passed `--target` to `llc`,
+  which is not one of llc's options: llc refused the command line and the
+  compiler reported a broken pipe on the IR instead of the option llc
+  complained about. The target is passed as `-mtriple` now, the way every
+  other artifact passes it.
+- **A path segment may be the `in` keyword.** The canonical path of a module
+  is the spelling that always names it, and the standard library's stdin
+  module is called `in`, so `mire::std::in::line()` has to be writable. The
+  keyword was accepted as the head of a namespaced call and nowhere else.
+
+## 4.4.48 - 2026-11-30
+
+### Added
+- **Conflicting `extern fn` declarations are rejected.** The function table keys
+  by name, so two packages declaring the same C symbol with different Mire types
+  silently overwrote each other: the second package was type-checked against a
+  prototype it never wrote, and the error surfaced at an innocent call site
+  ("cannot compare Ref with I64"). The conflicting declaration now fails with
+  `E0005` at the second `extern fn`, naming the first one. Identical
+  redeclarations (the same header reached through two `load` paths) remain
+  legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process
+  environment to the standard library. They have names of their own because
+  `pal_env_get` is also declared by Kioto with a different Mire type; one type
+  per symbol name is the rule the new diagnostic enforces.
+
+### Fixed
+- **PAL declarations shared with Kioto agree again.** `pal::dir_next_name` and
+  `pal::random_fill` now take `&mut str`, the same prototype Kioto uses for the
+  same C functions, instead of a raw `ptr` that two packages could not share.
+
+## 4.4.47 - 2026-11-30
+
+### Added
+- **Background processes.** `rt_proc_start_argv2` starts a child with an
+  explicit argument vector and returns a job handle; `rt_proc_poll` reports
+  whether the job is still running, `rt_proc_take` collects its output and
+  `rt_proc_cancel` stops it. The reader thread owns the child, so the process
+  slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout
+  (`pal_stdin_wait`), so a server can wait for a request without spinning.
+
+### Fixed
+- **A value returned from an inner scope stays alive.** The escape bookkeeping
+  only marked the innermost scope, so a local declared outside a loop or a
+  branch and returned from inside it was released on the return path. The
+  caller received a pointer to freed memory: a string came back with a hole in
+  the middle, and a compiler that received it as an argument panicked on a
+  non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and
+  column were written back to the error but not to the diagnostic, so every
+  replayed error reported "no source location available" and the SARIF region
+  came out empty.
+
+## 4.4.46 - 2026-11-29
+
+### Changed
+- **PAL bootstrap step 2: math leaves lower to LLVM arithmetic.** `rt_math_leaf_add`,
+  `rt_math_leaf_sub` and `rt_math_leaf_mul` calls in Mire now emit the LLVM
+  instruction (`add` / `sub` / `mul`) directly at the call site instead of
+  forwarding through the runtime leaf wrapper, mirroring the vector-leaf
+  substitution. Hot math loops no longer pay a runtime call per operation; the
+  emitted arithmetic is identical, so behaviour and outputs are unchanged.
+
+## 4.4.45 - 2026-11-25
+
+### Added
+- Linux Bash and Zsh completion helpers for `mire` and the `mire-up` installer wrapper; the Bash helpers require no `bash-completion` package.
+- **Bundle selection.** `--bundle static|static-strict|dynamic` (default
+  `static`). `static` prefers `lib<name>.a` and falls back to the shared object
+  with `W0069`; `static-strict` refuses the fallback with `E0404`; `dynamic`
+  keeps the shared object. CRT libraries (`c`, `m`, `pthread`, `dl`, `rt`,
+  `gcc`, `gcc_s`, `stdc++`, `util`) are never forced to static.
+- **Library hashes.** `-H/--hash sha256:<hex>` pins the content of the
+  preceding `--link name=path`. Compiler-owned SHA-256; directory digests use a
+  deterministic relative-path walk that skips `.git`, `bin`, `target`, `.cache`,
+  `logs` and `node_modules`.
+- **Diagnostic formats.** `--error-format
+  human|short|json|json-rendered-ansi|sarif`, `--message-format human|json` and
+  `--color auto|always|never`, available on `build`, `run`, `test` and `debug`.
+
+### Changed
+- CLI and compiler documentation now match the commands and options shown by the v4.4.45 help output.
+- **`-L/--link` now names ecosystem libraries** as `name=path`. The legacy
+  linker-directory form still works but reports `W0061`; use `--link-dir <path>`
+  for a plain native search directory.
+- **Diagnostics carry codes, spans and help**; hash mismatches are `E0403` and
+  missing native dependencies are `E0404`.
+
+### Fixed
+- **Hash map probing.** Power-of-two capacities and bitmask bucket indexing.
+  `map_ops` improved from 1.56× to 1.37× Rust and from 1.63× to 1.43× C.
+- The legacy colour path no longer leaks escape codes into non-human formats.
+
+## 4.4.44 - 2026-11-12
+
+- String addition no longer infers ownership from LLVM pointer types; MIR drops remain authoritative.
+- Added a regression test proving a managed string stays valid after subsequent concatenations.
+- Installer defaults to Mire 4.4.44 and Owl 1.6.12 releases and checks embedded versions.
+- **Version alignment.** `owl.toml` and `docs/cli/README.md` now report 4.4.44, matching `Cargo.toml` and `mire --version`. The Kioto dependency is pinned to 3.1.0.
+- **CI builds Owl against Kioto `main`.** The `build-owl` job no longer checks out Kioto `master` (2.5.0, `core/` layout), which lacked `fs::unrestricted` and failed with `Unknown function 'fs.unrestricted.enter'`.
+- **Config fossils removed.** The test manifest uses `runtime = "minimal"` (`full` had been aliased away) and points macros at `mire/src/aux/macros/` instead of the deleted `mire/core/` tree.
+
+## 4.4.43 - 2026-11-12
+
+- Fixed managed string reuse when free-list blocks have different capacities.
+- Made vectors own independent copies of pushed strings.
+- Installer validates embedded binary versions and release builds reject mismatched compiler tags.
+
 ## 4.4.42 - 2026-11-11
 ### Installer & CI
 - **Install script rewrite.** Progress is printed on a single line, the script
@@ -1130,3 +1331,4 @@ something that is not a failure.
 - **WASM/WASI targets**: `wasm32-wasip1` (WASI SDK sysroot) and
   `wasm32-unknown-unknown` (no-libc freestanding).
 - `strings_minimal.c`: POSIX-free string operations for the minimal tier.
+

@@ -2,8 +2,8 @@
 fn main() {
     let mut seed = std::hint::black_box(987654321i64);
     let mut i: i64 = 0;
-    while i < 100_000 {
-        let sz = 64 + (i % 16384) * 64;
+    while i < 2_048 {
+        let sz = 64 + (i % 2048) * 512;
         let mut src: Vec<i64> = Vec::with_capacity((sz / 8) as usize);
         let mut j: i64 = 0;
         while j < sz / 8 {

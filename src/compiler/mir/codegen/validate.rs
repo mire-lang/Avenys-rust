@@ -1,6 +1,6 @@
 use crate::compiler::mir::{MirOp, MirProgram, MirValue};
 
-use super::builtins::{builtin_to_pal, pal_extern_decls};
+use super::builtins::{builtin_to_pal, runtime_extern_decls};
 use std::collections::HashSet;
 
 const SPECIAL_BARE_CALLS: &[&str] = &[
@@ -8,7 +8,7 @@ const SPECIAL_BARE_CALLS: &[&str] = &[
     "dasu",
     "print",
     "ireru",
-    "env_args",
+    "env.args",
     "call",
     "__if_expr",
     "__do_while",
@@ -17,9 +17,9 @@ const SPECIAL_BARE_CALLS: &[&str] = &[
     "contains",
 ];
 
-fn pal_decl_names() -> HashSet<String> {
+fn runtime_decl_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for decl in pal_extern_decls() {
+    for decl in runtime_extern_decls() {
         if let Some(rest) = decl.strip_prefix("declare ")
             && let Some(start) = rest.find('@')
         {
@@ -40,7 +40,7 @@ pub(crate) fn find_first_undefined_call(program: &MirProgram) -> Option<(String,
         .map(|e| e.name.clone())
         .collect();
     let struct_names: HashSet<String> = program.struct_types.keys().cloned().collect();
-    let pal_decls = pal_decl_names();
+    let runtime_decls = runtime_decl_names();
     for func in &program.functions {
         for block in &func.blocks {
             for inst in &block.insts {
@@ -68,7 +68,7 @@ pub(crate) fn find_first_undefined_call(program: &MirProgram) -> Option<(String,
                     }
                     if defined.contains(n)
                         || extern_names.contains(n)
-                        || pal_decls.contains(n)
+                        || runtime_decls.contains(n)
                         || struct_names.contains(n)
                     {
                         continue;

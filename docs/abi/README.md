@@ -2,9 +2,9 @@
 
 > Stable Application Binary Interface for the Mire programming language.
 
-Version: **4.4.15**
+Version: **4.4.49**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-11-29**
 
 ---
 
@@ -29,7 +29,7 @@ The following are **language semantics**, not ABI concerns:
 - Generic type representation (monomorphized internally)
 - Async state machine layout
 - Panic/unwind mechanics (v1 = abort)
-- PAL internals (separate PAL ABI v4)
+- The platform layer (it is Mire code in the standard library)
 
 ---
 
@@ -165,19 +165,22 @@ Closure:   _C<capture_hash><func_len><func><types>
 
 ## Runtime Tiers & ABI
 
-| Tier | Runtime Symbols | PAL Symbols |
-|------|-----------------|-------------|
-| `minimal` (default) | Demand-driven (used only) | Demand-driven |
-| `none` | None (user provides) | User provides |
+| Tier | Runtime Symbols |
+|------|-----------------|
+| `minimal` (default) | Demand-driven (used only) |
+| `none` | None (user provides) |
 
 The legacy configuration value `full` aliases `minimal`; it does not select a
 separate runtime or expand the linked ABI surface.
+
+The platform layer has no ABI of its own: it is Mire code in the standard
+library, and what it reaches is the C ABI of the C library.
 
 ---
 
 ## Object and Library Production
 
-Mire IR is lowered to native objects by LLVM tooling. Static Mire libraries use `llc` for IR-to-object lowering and `llvm-ar` for archive creation. PAL and runtime C sources remain separate inputs: they are compiled as C objects and linked into the final library using their documented C ABI.
+Mire IR is lowered to native objects by LLVM tooling. Static Mire libraries use `llc` for IR-to-object lowering and `llvm-ar` for archive creation. The runtime C sources remain a separate input: they are compiled as C objects and linked into the final library using their documented C ABI.
 
 Shared-library linking uses `ld.lld` directly. Executable linking uses the Clang driver only as a target-aware CRT/libc/native-library link stage; Mire IR has already been lowered to an object by `llc`.
 
@@ -193,7 +196,6 @@ Documentation is not sufficient to establish ABI compatibility. A release is ABI
 
 ```bash
 cargo test --release --test abi_consistency
-cargo test --release --test pal_conformance
 # Expected: 126 symbols (128 compiler-emitted minus 2 struct-return)
 ```
 
@@ -202,7 +204,7 @@ cargo test --release --test pal_conformance
 ## Related
 
 - [Runtime Config](../rt/README.md)
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Avenys Doc Index](../README.md)
 
 ---

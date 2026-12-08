@@ -136,6 +136,7 @@ struct TypeChecker {
     function_alias_scopes: Vec<HashMap<String, String>>,
     function_value_sig_scopes: Vec<HashMap<String, FunctionSig>>,
     functions: HashMap<String, FunctionSig>,
+    function_origins: HashMap<String, String>,
     function_return_signatures: HashMap<String, FunctionSig>,
     classes: HashMap<String, ClassSig>,
     enum_variants: HashMap<String, EnumVariantSig>,
@@ -176,6 +177,7 @@ impl TypeChecker {
             function_alias_scopes: vec![HashMap::new()],
             function_value_sig_scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            function_origins: HashMap::new(),
             function_return_signatures: HashMap::new(),
             classes: HashMap::new(),
             enum_variants: HashMap::new(),
@@ -209,29 +211,42 @@ impl TypeChecker {
         // PAL panic functions are always available without requiring
         // `load mire::aux::pal`. They are used by the compiler for unreachable
         // code paths and by test infrastructure.
-        ctx.functions.insert(
-            "pal.assert_fail".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![DataType::Str],
-                return_type: DataType::None,
-            },
-        );
-        ctx.functions.insert(
-            "pal.panic_loc".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![
-                    DataType::Str,
-                    DataType::I64,
-                    DataType::I64,
-                    DataType::Str,
-                ],
-                return_type: DataType::None,
-            },
-        );
+        //
+        // The names are the canonical ones: the platform layer lives in Mire
+        // under `mire::aux::pal`, and a macro that reaches for the panic hook
+        // names it by that path. The short spelling is the one the module
+        // answers under when it keeps the `pal` namespace, so both are
+        // registered.
+        for name in [
+            "pal.assert.fail",
+            "mire.aux.pal.assert.fail",
+        ] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![DataType::Str],
+                    return_type: DataType::None,
+                },
+            );
+        }
+        for name in ["pal.panic.loc", "mire.aux.pal.panic.loc"] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![
+                        DataType::Str,
+                        DataType::I64,
+                        DataType::I64,
+                        DataType::Str,
+                    ],
+                    return_type: DataType::None,
+                },
+            );
+        }
         ctx
     }
 
@@ -315,6 +330,11 @@ impl TypeChecker {
     }
 
     /// Check if a macro name is allowed in strict mode.
+    ///
+    /// The allowlist names a macro the way the manifest spells it, and a
+    /// hierarchical name is spelled with `::` there (`assert::eq`), while the
+    /// call site arrives in the dotted form the tables carry (`assert.eq`).
+    /// Both sides are canonicalized before they are compared.
     fn is_macro_allowed(&self, name: &str) -> bool {
         let config = match &self.security_config {
             Some(c) => c,
@@ -326,7 +346,7 @@ impl TypeChecker {
         if config.macros.is_empty() {
             return false;
         }
-        config.macros.iter().any(|allowed| allowed == name)
+        macro_is_allowed(&config.macros, name)
     }
 
     /// Check if `unsafe` is allowed in strict mode.
@@ -354,11 +374,39 @@ impl TypeChecker {
                 Statement::Function {
                     name, attributes, ..
                 } if attributes.iter().any(|a| a.name == "macro!") => {
-                    self.macro_names.insert(name.clone());
+                    // The declaration may use the hierarchical separator
+                    // (`pub fn assert::eq`), while a call site arrives dotted
+                    // (`assert::eq!(...)`).
+                    self.macro_names.insert(crate::canonical_fn_name(name));
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Remember which file a function was declared in.
+    ///
+    /// The file of the callee is what tells a call into an imported module
+    /// apart from a call a module makes into itself.
+    pub(super) fn record_function_origin(&mut self, key: &str, index: usize) {
+        if let Some(origin) = self.statement_origins.get(index) {
+            self.function_origins.insert(key.to_string(), origin.clone());
+        }
+    }
+
+    /// Whether a call names a function of the file the call is written in.
+    ///
+    /// A module that calls a group of its own writes the group's name, and
+    /// the loader gives that call the module's namespace — the same
+    /// namespace a call from outside the module would use. The file the
+    /// callee was declared in is what tells the two apart.
+    pub(super) fn call_stays_inside_its_file(&self, name: &str) -> bool {
+        let Some(current) = self.current_filename.as_ref() else {
+            return false;
+        };
+        self.function_origins
+            .get(&canonical_fn_name(name))
+            .is_some_and(|origin| origin == current)
     }
 
     fn collect_global_bindings(&mut self, statements: &[Statement], statement_mask: &[bool]) {
@@ -672,4 +720,36 @@ impl TypeChecker {
 
 fn type_error(line: usize, column: usize, message: String) -> MireError {
     crate::error::type_error(line, column, message)
+}
+
+/// Whether an allowlist of macro names covers a macro.
+///
+/// The allowlist is written the way a manifest spells a macro, and a
+/// hierarchical name is spelled with `::` there (`assert::eq`), while the
+/// call site arrives in the dotted form the tables carry (`assert.eq`). Both
+/// sides are canonicalized before they are compared.
+fn macro_is_allowed(allowlist: &[String], name: &str) -> bool {
+    let wanted = canonical_fn_name(name);
+    allowlist
+        .iter()
+        .any(|allowed| canonical_fn_name(allowed) == wanted)
+}
+
+#[cfg(test)]
+mod macro_allowlist_tests {
+    use super::macro_is_allowed;
+
+    #[test]
+    fn a_hierarchical_macro_is_allowed_by_its_manifest_spelling() {
+        let allowlist = vec!["assert".to_string(), "assert::eq".to_string()];
+        assert!(macro_is_allowed(&allowlist, "assert.eq"));
+        assert!(macro_is_allowed(&allowlist, "assert"));
+    }
+
+    #[test]
+    fn a_macro_outside_the_allowlist_is_not_allowed() {
+        let allowlist = vec!["assert::eq".to_string()];
+        assert!(!macro_is_allowed(&allowlist, "assert.ne"));
+        assert!(!macro_is_allowed(&allowlist, "dbg"));
+    }
 }

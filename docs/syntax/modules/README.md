@@ -1,4 +1,4 @@
-// Modules
+# Modules
 
 ## Package Modules (load)
 
@@ -9,7 +9,7 @@ load kioto::fs
 load mylib::math
 
 // Direct calls (no use! needed)
-set s = str::from_i64(42)
+set s = str::from::i64(42)
 set content = fs::read("file.txt")
 ```
 
@@ -99,6 +99,34 @@ pub use mire::str::{from_i64, to_i64}
 - `package::module::function` call syntax
 - `pub use` re-exports symbols
 
+### Which name a module answers to
+
+A `load` asks for a short namespace: the last segment of the path. `load
+mire::pal::fs` asks for `fs`, and `load kioto::fs` asks for the same one.
+Two modules may ask for the same short name, and the loader has to choose:
+
+- The first module loaded under a name keeps it.
+- A later module with the same name answers under its canonical path
+  (`pal.fs`, `kioto.fs`, `tests.Modules.Namespace.fs`), and the loader records
+  the duplicate.
+- Both stay reachable: the short form follows the order the modules were
+  loaded in, and the canonical path always names the module it spells.
+
+The duplicate is reported as `W0050 duplicate_namespace`, a warning unless the
+build denies it (`--deny W0050`). The compiler accepts the code either way, so
+denying the warning turns an ambiguous program into a failed build.
+
+The canonical path is the spelling to use when the name can be ambiguous,
+because it does not depend on the order the modules were loaded in. A package
+that has a module of its own for a category of the platform layer should say
+`mire::pal::fs::exists` rather than `fs::exists`; the platform layer says the
+same about its own categories, and the standard library reaches its runtime
+bindings by `mire::aux::pal::` for the same reason.
+
+A module that refers to itself by the name the load used follows the prefix it
+was assigned, and the same goes for a `use!` call that names a loaded module:
+the source spelling is rewritten to the prefix the module carries.
+
 ## Cyclic Dependencies
 
 - Not allowed between packages
@@ -127,3 +155,5 @@ pub use mire::str::{from_i64, to_i64}
 3. **Keep modules small** - single responsibility
 4. **Use `pub use` for clean APIs** - hide internal structure
 5. **Avoid deep nesting** - max 2 levels for `load!`
+6. **Name a module by its canonical path** when another module may ask for the
+   same short name - the canonical path does not depend on load order

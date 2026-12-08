@@ -2,9 +2,9 @@
 
 > Avenys compiler commands, flags, and usage.
 
-Version: **4.4.42**
+Version: **4.4.49**
 Status: **Stable**
-Date: **2026-11-11**
+Date: **2026-11-29**
 
 ---
 
@@ -75,14 +75,6 @@ mire test -j 8                     # Parallel execution
 mire test --log                    # Record metrics
 ```
 
-### `mire check`
-
-Analyze without building a binary.
-
-```bash
-mire check src/main.mire
-```
-
 ### `mire debug`
 
 Emit intermediate representations for debugging.
@@ -106,15 +98,39 @@ mire debug src/main.mire --run     # Run with debug output
 | `--cache-dir <dir>` | Incremental cache location |
 | `--target <triple>` | LLVM target triple |
 | `--cpu <name>` | LLVM CPU for instruction selection (native, x86-64-v3, ...) |
-| `--runtime <tier>` | minimal/none |
+| `--runtime <tier>` | `minimal` or `none` |
 | `--artifact <bin\|static\|shared>` | Output type |
+| `--bundle <mode>` | `static` (default), `static-strict` or `dynamic` |
+| `-L, --link <name=path>` | Ecosystem library, repeatable; the legacy `<dir>` form warns `W0061` |
+| `--link-dir <path>` | Native linker search directory, repeatable |
+| `-H, --hash <sha256:hex>` | Pin the content of the preceding `--link`; mismatch is `E0403` |
+| `-l, --link-lib <name>` | Link a system library by name, repeatable |
+| `--error-format <fmt>` | `human` (default), `short`, `json`, `json-rendered-ansi` or `sarif` |
+| `--color <policy>` | `auto` (default), `always` or `never` |
+| `--debug` | Use the debug build profile (the default) |
 | `--release` | Release build |
 | `-O, --opt-level <0-3\|s\|z>` | Optimization level |
-| `--config <file>` | Config file |
-| `--no-analysis-cache` | Disable analysis cache |
+| `--config <file>` | Config file (deprecated once the Owl protocol replaces it) |
 | `--verbose` | Verbose output |
 | `--help` | Show help |
 | `--version` | Show version |
+
+`--message-format human|json` and `--no-analysis-cache` are also accepted by
+the compiler but omitted from its concise help output. The former selects the
+diagnostic envelope; the latter disables analysis caching for a build.
+
+### `mire test` flags
+
+| Flag | Description |
+|------|-------------|
+| `--no-run` | Compile selected tests without executing them |
+| `--jobs, -j <n>` | Set parallel test jobs; `0` uses logical CPU count |
+| `--log` | Write test metrics under `tests/log/` |
+| `--no-categorize` | Disable directory-based test grouping |
+| `--show-warn`, `--sh-warn` | Show warning summary |
+| `--position`, `--pos` | Show warning positions |
+| `-r`, `--release` | Use release optimization for test binaries |
+| `-d`, `--debug` | Use debug optimization for test binaries |
 
 ### Native C Compilation (repeatable)
 
@@ -146,6 +162,60 @@ mire debug src/main.mire --run     # Run with debug output
 | `--no-warn <cat>` | Suppress warning category (repeatable) |
 | `-W <code>` | Promote warning to error |
 | `--deny <code>` | Deny specific warning code |
+
+---
+
+## Linking and Bundling
+
+`-L/--link` names an ecosystem library and `-H/--hash` pins its content:
+
+```bash
+mire build src/main.mire -L kioto=~/.owl/libs/kioto -H sha256:ab12...
+mire build src/main.mire --link sdl=~/.owl/libs/sdl --link-dir /usr/local/lib
+```
+
+A legacy `-L <dir>` (a bare directory, no `name=`) is still accepted as a
+native linker search path, but emits `W0061`; use `--link-dir <path>` instead.
+`-l/--link-lib` links a system library by name.
+
+`--bundle` controls how ecosystem libraries are resolved:
+
+| Mode | Behaviour |
+|------|-----------|
+| `static` (default) | Prefer `lib<name>.a`; if only the shared object exists, link it and report `W0069` |
+| `static-strict` | Require `lib<name>.a`; a missing archive is `E0404`, never a fallback |
+| `dynamic` | Link the shared object explicitly |
+
+The CRT libraries (`c`, `m`, `pthread`, `dl`, `rt`, `gcc`, `gcc_s`, `stdc++`,
+`util`) are always linked the platform way and are never forced to static.
+
+## Diagnostics
+
+`--error-format` selects how errors and warnings are rendered:
+
+| Format | Use |
+|--------|-----|
+| `human` | Default; code, span, note and help |
+| `short` | One line per diagnostic, `file:line:col: severity: message` |
+| `json` | One JSON object per diagnostic, or an array when there are several |
+| `json-rendered-ansi` | The same JSON plus a `rendered` field holding the coloured human text |
+| `sarif` | SARIF 2.1.0 for GitHub code scanning and other CI viewers |
+
+`--color auto|always|never` overrides terminal detection. The separate
+`--message-format human|json` option is accepted by build/run/debug; it selects
+the diagnostic message envelope independently of `--error-format`.
+
+## Shell completion (Linux)
+
+The repository includes Bash and Zsh completion helpers in `../../completions/`.
+For Bash, source `/path/to/avenys/completions/mire.bash` from `~/.bashrc` and
+`/path/to/avenys/install/completions/mire-up.bash` for the installer wrapper.
+The Bash helpers use `COMP_WORDS` and `COMP_CWORD` directly and do not require
+the `bash-completion` package.
+For Zsh, copy `completions/mire.zsh` and
+`install/completions/mire-up.zsh` to a directory on `fpath` as `_mire` and
+`_mire-up`, then run
+`autoload -Uz compinit && compinit`.
 
 ---
 
@@ -221,11 +291,12 @@ libs = "~/.owl/libs"
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | Compilation error |
-| 2 | Usage error (invalid flags) |
-| 3 | Linker error |
-| 4 | Test failure |
-| 124 | Timeout (when used with `timeout`) |
+| 1 | Any failure: compilation, link, usage error or failing tests |
+| 124 | Timeout, when the process is run under `timeout(1)` |
+
+The compiler reports one non-zero status for every failure. Scripts that need
+to distinguish kinds should read `--error-format json` or `sarif` rather than
+the exit status.
 
 ---
 
@@ -235,7 +306,7 @@ libs = "~/.owl/libs"
 
 ```toml
 # owl.toml
-[c]
+[build]
 runtime = "none"
 nostartfiles = true
 nostdlib = true
@@ -245,7 +316,22 @@ nostdlib = true
 mire build src/main.mire --release -O3
 ```
 
-Produces a **~15 KB binary** with no external dependencies.
+A freestanding build links no runtime and no C library, so the
+program has to provide the entry point itself, in a `[c]` source:
+
+```c
+/* [c] source */
+extern int main(int argc, char **argv);
+
+void _start(void) {
+    int code = main(0, 0);
+    /* leave through the exit syscall of the target */
+}
+```
+
+The result is a static ELF with no interpreter, no dynamic symbols and no
+unresolved symbols. See [Runtime tiers](../rt/README.md) for what the program
+has to provide besides the entry point.
 
 ### Library Build
 

@@ -181,6 +181,21 @@ impl Parser {
                     Expression::Identifier(Identifier {
                         name, line, column, ..
                     }) => (name.clone(), *line, *column),
+                    // A hierarchical name (`assert::eq`) arrives as a member
+                    // access: the macro is the function at the end of that
+                    // path, and the call carries the whole path.
+                    Expression::MemberAccess { target, .. } => {
+                        let Some(name) = Self::member_access_name(&expr) else {
+                            return Err(
+                                self.error("macro invocation requires a function name before '!'")
+                            );
+                        };
+                        let (line, column) = match target.as_ref() {
+                            Expression::Identifier(Identifier { line, column, .. }) => (*line, *column),
+                            _ => (0, 0),
+                        };
+                        (name, line, column)
+                    }
                     _ => {
                         return Err(
                             self.error("macro invocation requires a function name before '!'")
@@ -243,7 +258,7 @@ impl Parser {
                 continue;
             }
 
-            if self.check_double_colon() && Self::is_member_name_token(self.peek_n(2).ttype) {
+            if self.check_double_colon() && self.is_member_name_token(&self.peek_n(2)) {
                 self.advance();
                 self.advance();
                 let member = self.expect_member_name()?;

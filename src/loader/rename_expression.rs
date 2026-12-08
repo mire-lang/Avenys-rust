@@ -255,8 +255,12 @@ impl<'a> ModuleRenamer<'a> {
                 column: 0,
             },
             Expression::Ascription { .. } => expression,
-            Expression::UseMacro { .. } => expression,
-            Expression::MacroCall { .. } => expression,
+            Expression::UseMacro { inner } => Expression::UseMacro {
+                inner: Box::new(self.rename_wrapped_call(*inner, scope_stack)),
+            },
+            Expression::MacroCall { inner } => Expression::MacroCall {
+                inner: Box::new(self.rename_wrapped_call(*inner, scope_stack)),
+            },
             Expression::Literal {
                 lit: literal,
                 line,
@@ -294,6 +298,47 @@ impl<'a> ModuleRenamer<'a> {
                 line,
                 column,
             },
+        }
+    }
+
+    /// Rename the arguments of a wrapped call without prefixing its name.
+    ///
+    /// `use! module::symbol(...)` and `name!(...)` name a symbol in another
+    /// module — a loaded module or a macro — so the name is already spelled
+    /// the way that module spells it and must not receive this module's
+    /// prefix. It is still the spelling the source wrote for a loaded module,
+    /// so the alias map applies: a `use! fs::write(...)` written after
+    /// `load kioto::fs` has to follow `kioto::fs` when that module had to
+    /// answer under its canonical path. The arguments are ordinary
+    /// expressions of the current module and are renamed like any other call.
+    fn rename_wrapped_call(
+        &self,
+        expression: Expression,
+        scope_stack: &[HashSet<String>],
+    ) -> Expression {
+        match expression {
+            Expression::Call {
+                name,
+                args,
+                type_args,
+                name_line,
+                name_column,
+                data_type,
+            } => Expression::Call {
+                name: self.apply_alias(name, scope_stack),
+                args: args
+                    .into_iter()
+                    .map(|arg| self.rename_expression(arg, scope_stack))
+                    .collect(),
+                type_args: type_args
+                    .into_iter()
+                    .map(|data_type| self.rename_data_type(data_type, scope_stack))
+                    .collect(),
+                name_line,
+                name_column,
+                data_type: self.rename_data_type(data_type, scope_stack),
+            },
+            other => self.rename_expression(other, scope_stack),
         }
     }
 

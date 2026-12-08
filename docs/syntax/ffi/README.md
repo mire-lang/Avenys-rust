@@ -1,4 +1,4 @@
-// Foreign Function Interface (FFI)
+# Foreign Function Interface (FFI)
 
 ## Overview
 
@@ -43,7 +43,7 @@ extern fn function_name: (params) :return_type lib "library"
 
 ## Examples
 
-##// libc
+### libc
 
 ```mire
 extern fn puts: (msg :*mut i8) :i32 lib "c"
@@ -53,7 +53,7 @@ pub fn main: () {
 }
 ```
 
-##// SDL2
+### SDL2
 
 ```mire
 module sdl2
@@ -72,25 +72,37 @@ pub fn quit: () {
 }
 ```
 
-## Binding to PAL (kioto Pattern)
+## Binding to the platform layer
+
+The platform layer is Mire code in the standard library, so a program that
+wants the filesystem does not declare externs of its own: it loads the
+category.
 
 ```mire
-// kioto/core/fs/mod.mire
-extern fn pal_root_remove: (root :i64, path :&str) :bool lib "c"
-extern fn pal_last_error: () :i64 lib "c"
+// kioto/modules/fs/mod.mr
+load mire::pal::root
 
-pub fn remove: (path :&str) :bool {
-    set root = pal_root_open(fs::path::dir(path))
-    if root <= 0 { return false }
-    set ok = pal_root_remove(root, fs::path::name(path))
-    pal_root_close(root)
+pub fn remove: (name :&str) :bool {
+    set root = mire::pal::root::open(".")
+    if root == 0 { return false }
+    set ok = mire::pal::root::remove(root name)
+    mire::pal::root::close(root)
     return ok
 }
 ```
 
-- Declare exactly needed PAL primitives
-- Wrap in safe Mire functions
-- Compose recursion in Mire, not PAL
+- Load the category, not a pile of `extern fn` declarations
+- Wrap the calls in functions with names the package wants
+- Keep the platform layer's vocabulary; the package's vocabulary is its own
+
+The canonical path is used here because the package has a module of its own
+called `fs`: the short name of a category follows the order the modules were
+loaded in, and the canonical path always names the category it spells. A
+category is published once, under that path.
+
+A program that declares its own `extern fn ... lib "c"` still has to allowlist
+those symbols, and the symbols the platform layer reaches, when its manifest
+says `mode = "strict"`.
 
 ## How It Works
 
@@ -121,7 +133,7 @@ pub fn remove: (path :&str) :bool {
 ## Exporting Mire Functions to C
 
 ```mire
-// In library (libt = "cdylib")
+// In library (artifact = "shared")
 @[export_c]
 pub fn add: (a :i64, b :i64) :i64 {
     return a + b

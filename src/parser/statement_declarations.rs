@@ -32,8 +32,8 @@ impl Parser {
         let name_token = self.peek();
         let name_line = name_token.line;
         let name_column = name_token.column;
-        let mut name = self.expect_ident()?;
-        while self.check_double_colon() && Self::is_member_name_token(self.peek_n(2).ttype) {
+        let mut name = self.expect_decl_name()?;
+        while self.check_double_colon() && self.is_member_name_token(&self.peek_n(2)) {
             self.advance();
             self.advance();
             let member = self.expect_member_name()?;

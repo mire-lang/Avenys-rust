@@ -117,52 +117,28 @@ pub(super) fn compile_binary_from_ir(
         // package it together with the runtime/PAL objects using llvm-ar.
         let ir_object = binary_path.with_extension("mire.ir.o");
         // LLVM owns IR-to-object lowering here. Clang is intentionally not
-        // involved in producing the Mire object; PAL/runtime C objects are
+        // involved in producing the Mire object; the runtime C objects are
         // still compiled separately by the C compiler below.
-        let mut compile = Command::new("llc");
-        compile
-            .arg("-filetype=obj")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        compile.arg("-o").arg(&ir_object);
-        // `as_opt_flag` is the single source of truth: llc rejects `-Os`/`-Oz`
-        // outright ("invalid optimization level"), so both sites had to agree.
-        compile.arg(opt_level.as_opt_flag());
-        if let Some(target) = &c_defs.target {
-            compile.arg("--target").arg(target);
-        }
-        let mut child = compile.spawn().map_err(|err| {
-            MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("Failed to run llc for static library: {}", err),
-            })
-            .with_filename(source_filename.to_string())
-        })?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin.write_all(ir.as_bytes()).map_err(|err| {
-                MireError::new(ErrorKind::Runtime {
-                    span: crate::error::Span::unknown(),
-                    message: format!("Failed to stream IR into llc: {}", err),
-                })
-                .with_filename(source_filename.to_string())
-            })?;
-        }
-        let status = child.wait().map_err(|err| {
-            MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("Failed to wait for llc static library: {}", err),
-            })
-            .with_filename(source_filename.to_string())
-        })?;
-        if !status.success() {
-            return Err(MireError::new(ErrorKind::Runtime {
-                span: crate::error::Span::unknown(),
-                message: format!("llc failed while compiling static library ({status})"),
-            })
-            .with_filename(source_filename.to_string()));
-        }
+        //
+        // The lowering goes through `lower_ir_to_object`, like every other
+        // artifact. The target is passed as `-mtriple`, which is the spelling
+        // llc knows: `--target` is not one of llc's options, and llc refused
+        // the whole command line when it saw it. The archive was never built
+        // and the compiler reported a broken pipe on the IR rather than the
+        // option llc complained about.
+        //
+        // The objects of a static archive are not position-independent: the C
+        // objects beside them are compiled without `-fPIC` too.
+        lower_ir_to_object(
+            ir,
+            &ir_object,
+            c_defs.target.as_deref(),
+            c_defs.cpu.as_deref(),
+            opt_level,
+            source_filename,
+            false,
+            false,
+        )?;
 
         // The destination may be a stale executable from an older compiler
         // version; llvm-ar otherwise tries to update it as an archive.
@@ -206,6 +182,7 @@ pub(super) fn compile_binary_from_ir(
             opt_level,
             source_filename,
             true,
+            false,
         )?;
 
         let mut linker = Command::new("ld.lld");
@@ -238,8 +215,20 @@ pub(super) fn compile_binary_from_ir(
                 linker.arg(format!("-l{}", clean_name));
             }
         }
+        let mut bundle_warned = std::collections::HashSet::new();
         for lib in &c_defs.libs {
-            linker.arg(format!("-l{}", lib.trim_start_matches("lib")));
+            let clean_name = if lib.contains('.') {
+                lib.rsplit('.').next().unwrap_or(lib)
+            } else {
+                lib
+            };
+            push_bundled_library(
+                &mut linker,
+                clean_name.trim_start_matches("lib"),
+                &c_defs.cflags,
+                c_defs.bundle,
+                &mut bundle_warned,
+            )?;
         }
         let output = linker.output().map_err(|err| {
             MireError::runtime(format!("Failed to run ld.lld: {err}"))
@@ -268,6 +257,16 @@ pub(super) fn compile_binary_from_ir(
         .as_deref()
         .map(|triple| triple.starts_with("aarch64") || triple.starts_with("riscv64"))
         .unwrap_or(cfg!(any(target_arch = "aarch64", target_arch = "riscv64")));
+    // A build that asks for no start files or no libc cannot be linked by tcc:
+    // tcc rejects `-nostartfiles` outright ("invalid option -- '-nostartfiles'")
+    // and only knows `-nostdlib`. clang understands both, so the freestanding
+    // path is driven by clang.
+    let freestanding_link = c_defs.nostartfiles || c_defs.nostdlib;
+    let is_binary = matches!(c_defs.artifact, super::config::LibType::Bin);
+    // A freestanding binary starts at a user-provided `_start`. Without the C
+    // runtime there is nothing to hand control to `main`, and the process
+    // entry point must not return: a `ret` there jumps to address zero.
+    let freestanding_binary = freestanding_link && is_binary;
     let ir_object = binary_path.with_extension("mire.ir.o");
     lower_ir_to_object(
         ir,
@@ -276,14 +275,18 @@ pub(super) fn compile_binary_from_ir(
         c_defs.cpu.as_deref(),
         opt_level,
         source_filename,
-        !static_executable,
+        !static_executable && !freestanding_binary,
+        freestanding_binary,
     )?;
 
-    // On aarch64/riscv64 tcc's linker rejects the GOT relocations emitted by
-    // LLVM, so drive the link with clang there instead (it understands the
-    // object and supplies the CRT). Elsewhere tcc stays the link driver.
-    let link_program = if static_executable {
-        "clang".to_string()
+    let link_program = if static_executable || freestanding_link {
+        build_support::find_clang().ok_or_else(|| {
+            MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: "clang not found. A freestanding build (nostartfiles/nostdlib) is linked with clang: install clang or set the CLANG_PATH environment variable."
+                    .to_string(),
+            })
+        })?
     } else {
         build_support::find_tcc().ok_or_else(|| {
             MireError::new(ErrorKind::Runtime {
@@ -294,9 +297,12 @@ pub(super) fn compile_binary_from_ir(
         })?
     };
     let mut linker = Command::new(&link_program);
-    if static_executable {
+    if static_executable || freestanding_binary {
         // The IR was lowered non-PIC; pairing it with a PIE link would fail.
-        linker.arg("-no-pie");
+        // `-fno-pie` rather than `-no-pie`: the latter is a link-only spelling
+        // and clang warns that it went unused when the link has no source to
+        // compile, which is the case for a freestanding binary.
+        linker.arg("-fno-pie");
         if let Some(triple) = c_defs.target.as_deref() {
             linker.arg(format!("--target={triple}"));
         }
@@ -355,7 +361,6 @@ pub(super) fn compile_binary_from_ir(
         }
         linker.arg("-nostartfiles");
     }
-
     // True no-libc: skip standard library (libc, libgcc, etc.)
     if c_defs.nostdlib {
         if !is_none_tier {
@@ -385,12 +390,45 @@ pub(super) fn compile_binary_from_ir(
         linker.arg("-ffreestanding");
     }
 
-    linker.arg("-pthread");
+    if freestanding_binary {
+        // No dynamic loader and no C runtime: the result is a static ELF that
+        // starts at the symbol the program provides. `-e` names that symbol;
+        // without it the linker looks for `_start` anyway, but the explicit
+        // form says what the build expects and survives a toolchain whose
+        // default entry differs.
+        linker.arg("-static");
+        linker.arg("-Wl,-e,_start");
+        // A linker that cannot find the entry symbol only warns and falls
+        // back to the first byte of the text segment. The result is a binary
+        // that starts in the middle of whatever function happens to be there,
+        // so the warning has to be the end of the build rather than a note
+        // the user scrolls past.
+        linker.arg("-Wl,--fatal-warnings");
+        // Drop the functions the program never calls. Together with the
+        // per-function sections of the IR object, this keeps the standard
+        // macros -- which reach the runtime -- out of a binary that links no
+        // runtime.
+        linker.arg("-Wl,--gc-sections");
+        // The unwind table header indexes the frames of the program. With the
+        // functions in separate sections the header can point at overlapping
+        // frames, and the linker refuses the result. A freestanding binary
+        // has no unwinder to serve.
+        linker.arg("-Wl,--no-eh-frame-hdr");
+    }
+
+    // A freestanding binary links no C library, so there is no pthread to ask
+    // for. Passing `-pthread` there is harmless for clang but would define
+    // `_REENTRANT` for a program that has no libc headers.
+    if !freestanding_binary {
+        linker.arg("-pthread");
+    }
 
     // `-x ir -` applies to subsequent inputs in clang. Reset the language
     // before passing native .so/.a files, otherwise clang parses archives as
-    // LLVM text and reports a misleading IR syntax error.
-    linker.arg("-x").arg("none");
+    // LLVM text and reports a misleading IR syntax error. The reset is added
+    // where the first native library follows it: clang warns when `-x none`
+    // trails the last input, and a freestanding link has no native library.
+    let mut language_reset = false;
     for (lib_name, lib_path) in extern_libs {
         let clean_name = if lib_name.contains('.') {
             lib_name.rsplit('.').next().unwrap_or(lib_name)
@@ -400,6 +438,10 @@ pub(super) fn compile_binary_from_ir(
         let explicit_native =
             lib_path.ends_with(".so") || lib_path.ends_with(".dylib") || lib_path.ends_with(".a");
         if explicit_native {
+            if !language_reset {
+                linker.arg("-x").arg("none");
+                language_reset = true;
+            }
             let native_path = std::path::Path::new(&lib_path);
             // Resolve to an absolute path so the linker finds the file
             // regardless of the process working directory and regardless of
@@ -433,14 +475,27 @@ pub(super) fn compile_binary_from_ir(
         }
     }
 
-    for lib in super::build_support::c_defs().libs.iter() {
+    let mut bundle_warned = std::collections::HashSet::new();
+    for lib in c_defs.libs.iter() {
         let clean_name = if lib.contains('.') {
             lib.rsplit('.').next().unwrap_or(lib)
         } else {
             lib
         };
-        linker.arg("-l");
-        linker.arg(clean_name);
+        // A bundled library may be handed to the linker as an archive or a
+        // shared object rather than as `-lname`, so the language reset has to
+        // be in place before it.
+        if !language_reset {
+            linker.arg("-x").arg("none");
+            language_reset = true;
+        }
+        push_bundled_library(
+            &mut linker,
+            clean_name.trim_start_matches("lib"),
+            &c_defs.cflags,
+            c_defs.bundle,
+            &mut bundle_warned,
+        )?;
     }
 
     // Some tcc builds refuse to mix an LLVM-emitted object with their own
@@ -454,7 +509,7 @@ pub(super) fn compile_binary_from_ir(
         .get_args()
         .map(|a| a.to_os_string())
         .collect::<Vec<_>>();
-    let mut output = run_tcc_link(&link_program, &link_args)?;
+    let mut output = run_link(&link_program, &link_args)?;
     if link_failed_on_gnu_stack_note(&output) {
         output = retry_link_without_gnu_stack_note(&link_program, &link_args, &ir_object)?;
     }
@@ -482,22 +537,31 @@ pub(super) fn compile_binary_from_ir(
         if !extra.is_empty() {
             let mut retry = link_args.clone();
             retry.extend(extra.iter().map(|lib| std::ffi::OsString::from(*lib)));
-            output = run_tcc_link(&link_program, &retry)?;
+            output = run_link(&link_program, &retry)?;
         }
     }
 
     let _ = std::fs::remove_file(&ir_object);
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut message = format!(
+            "{} failed building `{}` (source: {}) with status {}.\nstdout:\n{}\nstderr:\n{}",
+            link_program,
+            binary_path.display(),
+            source_filename,
+            output.status,
+            String::from_utf8_lossy(&output.stdout).trim(),
+            stderr.trim()
+        );
+        if freestanding_binary && stderr.contains("_start") {
+            message.push_str(
+                "\nA freestanding binary starts at `_start`, the symbol the C runtime would normally provide. \
+                 Declare `_start` in a [c] source and let it call the program's `main`.",
+            );
+        }
         return Err(MireError::new(ErrorKind::Runtime {
             span: crate::error::Span::new(1, 1),
-            message: format!(
-                "tcc failed building `{}` (source: {}) with status {}.\nstdout:\n{}\nstderr:\n{}",
-                binary_path.display(),
-                source_filename,
-                output.status,
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            message,
         })
         .with_filename(source_filename.to_string()));
     }
@@ -515,8 +579,8 @@ pub(super) fn compile_binary_from_ir(
     Ok(())
 }
 
-fn run_tcc_link(tcc_path: &str, args: &[std::ffi::OsString]) -> Result<std::process::Output> {
-    Command::new(tcc_path)
+fn run_link(linker_path: &str, args: &[std::ffi::OsString]) -> Result<std::process::Output> {
+    Command::new(linker_path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -525,7 +589,7 @@ fn run_tcc_link(tcc_path: &str, args: &[std::ffi::OsString]) -> Result<std::proc
         .map_err(|err| {
             MireError::new(ErrorKind::Runtime {
                 span: crate::error::Span::unknown(),
-                message: format!("Failed to run tcc: {}", err),
+                message: format!("Failed to run {}: {}", linker_path, err),
             })
         })
 }
@@ -630,23 +694,87 @@ fn link_failed_on_gnu_stack_note(output: &std::process::Output) -> bool {
     stderr.contains("section type conflict") && stderr.contains(".note.GNU-stack")
 }
 
-/// Drop `.note.GNU-stack` from the IR object and run the same link again.
+/// A number that tells one link attempt's scratch directory from another's.
+///
+/// The scratch directory holds the stripped copies of the archives on the link
+/// line, and it is removed when the link is done. Two links that ran at the
+/// same time - a test suite building several binaries - shared one directory
+/// when it was named after the process alone, and the first link to finish
+/// took the copies the second link was still using away from it.
+fn next_gnu_stack_scratch_id() -> u64 {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Drop `.note.GNU-stack` from every object and archive on the link line and
+/// run the same link again.
+///
+/// The note is the disagreement: LLVM writes it as a PROGBITS section, the C
+/// library's startup objects write it as a NOTE section, and tcc merges the
+/// two by name and refuses the pair. The IR object is one half of it; an
+/// archive that contributes a member is the other, because the member carries
+/// the note the compiler that built the archive wrote.
+///
+/// An archive belongs to the project, so it is copied rather than rewritten:
+/// the copy is what the link sees, and the file on disk stays as it was.
 fn retry_link_without_gnu_stack_note(
     tcc_path: &str,
     link_args: &[std::ffi::OsString],
     ir_object: &Path,
 ) -> Result<std::process::Output> {
-    if let Err(err) = strip_gnu_stack_note(ir_object) {
-        return Err(MireError::new(ErrorKind::Runtime {
-            span: crate::error::Span::unknown(),
-            message: format!(
-                "tcc rejected the LLVM object over .note.GNU-stack and the section \
-                 could not be removed: {}",
-                err
-            ),
-        }));
+    let scratch = std::env::temp_dir().join(format!(
+        "mire-gnu-stack-{}-{}",
+        std::process::id(),
+        next_gnu_stack_scratch_id()
+    ));
+    let _ = std::fs::create_dir_all(&scratch);
+    let mut replacement: Vec<std::ffi::OsString> = Vec::with_capacity(link_args.len());
+    for arg in link_args {
+        let path = Path::new(arg);
+        let is_object = path.is_file()
+            && matches!(
+                path.extension().and_then(|extension| extension.to_str()),
+                Some("o") | Some("a")
+            );
+        if !is_object {
+            replacement.push(arg.clone());
+            continue;
+        }
+        if path == ir_object {
+            // The IR object is the compiler's own scratch file: it can be
+            // rewritten in place.
+            if let Err(err) = strip_gnu_stack_note(path) {
+                let _ = std::fs::remove_dir_all(&scratch);
+                return Err(MireError::new(ErrorKind::Runtime {
+                    span: crate::error::Span::unknown(),
+                    message: format!(
+                        "tcc rejected the LLVM object over .note.GNU-stack and the section \
+                         could not be removed: {}",
+                        err
+                    ),
+                }));
+            }
+            replacement.push(arg.clone());
+            continue;
+        }
+        // The archive is the project's own file: it is copied into the scratch
+        // directory and the copy is stripped.
+        let Some(name) = path.file_name() else {
+            replacement.push(arg.clone());
+            continue;
+        };
+        let copy = scratch.join(name);
+        let stripped = std::fs::copy(path, &copy)
+            .ok()
+            .filter(|_| strip_gnu_stack_note(&copy).is_ok());
+        match stripped {
+            Some(_) => replacement.push(copy.into_os_string()),
+            None => replacement.push(arg.clone()),
+        }
     }
-    run_tcc_link(tcc_path, link_args)
+    let output = run_link(tcc_path, &replacement);
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(output?)
 }
 
 fn strip_gnu_stack_note(object: &Path) -> std::io::Result<()> {
@@ -677,6 +805,7 @@ fn lower_ir_to_object(
     opt_level: OptLevel,
     source_filename: &str,
     position_independent: bool,
+    function_sections: bool,
 ) -> Result<()> {
     let mut command = Command::new("llc");
     command
@@ -698,6 +827,13 @@ fn lower_ir_to_object(
         .stderr(Stdio::piped());
     if position_independent {
         command.arg("-relocation-model=pic");
+    }
+    if function_sections {
+        // One section per function, so the linker can drop the functions the
+        // program never calls. A freestanding binary needs this: the standard
+        // macros the project declares reach the runtime, and a binary that
+        // links no runtime cannot resolve them even when nothing calls them.
+        command.arg("-function-sections");
     }
     if let Some(target) = target {
         command.arg("-mtriple").arg(target);
@@ -740,6 +876,121 @@ fn lower_ir_to_object(
 /// directly. Tcc normally supplies these implicitly; bypassing Tcc means
 /// that common libraries such as sqlite3 would otherwise be invisible to the
 /// linker even though they are installed and available to normal C builds.
+/// Library names that belong to the C runtime itself. Static-linking `libc.a`
+/// or `libm.a` is a different decision from bundling a library dependency, and
+/// doing it implicitly breaks the CRT setup on most hosts.
+fn is_runtime_library(name: &str) -> bool {
+    matches!(
+        name,
+        "c" | "m" | "pthread" | "dl" | "rt" | "gcc" | "gcc_s" | "stdc++" | "util"
+    )
+}
+
+fn library_file_name(name: &str, extension: &str) -> String {
+    format!("lib{}.{extension}", name.trim_start_matches("lib"))
+}
+
+fn library_search_dirs(cflags: &[String]) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    let mut i = 0;
+    while i < cflags.len() {
+        let flag = &cflags[i];
+        if let Some(rest) = flag.strip_prefix("-L") {
+            if !rest.is_empty() {
+                dirs.push(std::path::PathBuf::from(rest));
+            } else if let Some(next) = cflags.get(i + 1) {
+                dirs.push(std::path::PathBuf::from(next));
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    for dir in [
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/local/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/lib",
+        "/lib64",
+        "/lib/x86_64-linux-gnu",
+    ] {
+        dirs.push(std::path::PathBuf::from(dir));
+    }
+    dirs
+}
+
+fn find_library_file(
+    name: &str,
+    extension: &str,
+    cflags: &[String],
+) -> Option<std::path::PathBuf> {
+    let file = library_file_name(name, extension);
+    library_search_dirs(cflags)
+        .into_iter()
+        .map(|dir| dir.join(&file))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Resolve one `-l<name>` according to `--bundle`.
+///
+/// `static` prefers the archive and falls back to the shared object with
+/// W0069; `static-strict` refuses the fallback with E0404; `dynamic` keeps the
+/// linker's normal `-l` lookup. Runtime libraries and already-absolute paths
+/// are left alone.
+fn push_bundled_library(
+    linker: &mut Command,
+    name: &str,
+    cflags: &[String],
+    bundle: super::config::BundleMode,
+    warned: &mut std::collections::HashSet<String>,
+) -> Result<()> {
+    use super::config::BundleMode;
+
+    if matches!(bundle, BundleMode::Dynamic) || is_runtime_library(name) {
+        // `-l` and the name are separate arguments on purpose: tcc treats
+        // `-lfoo` and `-l foo` differently in a few versions.
+        linker.arg("-l");
+        linker.arg(name);
+        return Ok(());
+    }
+
+    if let Some(archive) = find_library_file(name, "a", cflags) {
+        linker.arg(archive);
+        return Ok(());
+    }
+
+    let shared = find_library_file(name, "so", cflags);
+    if matches!(bundle, BundleMode::StaticStrict) || shared.is_none() {
+        let detail = match shared {
+            Some(path) => format!(
+                "only the shared object `{}` was found",
+                path.display()
+            ),
+            None => "neither a static archive nor a shared object was found".to_string(),
+        };
+        return Err(MireError::native_dependency(
+            format!(
+                "native dependency `{name}` is missing a static archive\n  = note: {:?} requires `{}`\n  = note: {detail}\n  = help: install the static archive, or use `--bundle dynamic` to link the shared object on purpose",
+                bundle,
+                library_file_name(name, "a")
+            ),
+            crate::error::diagnostic::DiagnosticCode::E0404,
+        ));
+    }
+
+    if warned.insert(name.to_string()) {
+        let shared = shared.expect("checked above");
+        eprintln!(
+            "warning[W0069 static_bundle_fallback]: no static archive for `{name}`; linking dynamically\n  = note: `--bundle static` prefers `{}`; only `{}` was found\n  = help: install the static archive, or request dynamic linking explicitly with `--bundle dynamic`\n  = help: use `--bundle static-strict` to fail instead of falling back in CI",
+            library_file_name(name, "a"),
+            shared.display()
+        );
+    }
+    linker.arg("-l");
+    linker.arg(name);
+    Ok(())
+}
+
 fn add_tcc_library_search_paths(tcc_path: &str, linker: &mut Command) {
     let output = match Command::new(tcc_path).arg("-print-search-dirs").output() {
         Ok(output) if output.status.success() => output,

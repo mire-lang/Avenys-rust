@@ -2,15 +2,17 @@
 
 > Runtime tiers, verified symbol reference, and configuration.
 
-Version: **4.4.15**
+Version: **4.4.49**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-11-29**
 
 ---
 
 ## Overview
 
-Mire supports two runtime tiers that control how much of the standard runtime is linked into your program. The tier is configured via `[build].runtime` in `owl.toml`.
+Mire supports two runtime tiers that control how much of the standard runtime is linked into your program. The tier is configured via `[build].runtime` in `owl.toml` and defaults to `minimal`. Avenys selects runtime C files from the symbols used by the program: the files that hold nothing the program reaches are left out of the link.
+
+The platform layer is not part of the runtime. It lives in the Mire standard library, in Mire code, and reaches the C library itself — so there are no platform sources for the compiler to select, and no `pal_*` symbol in the runtime. See [The platform layer](../pal/README.md).
 
 ---
 
@@ -18,14 +20,16 @@ Mire supports two runtime tiers that control how much of the standard runtime is
 
 | Feature | `minimal` (default) | `none` |
 |---------|---------------------|--------|
-| String/vector/map operations | On demand | No runtime provided |
-| File I/O and process support | On demand through PAL | User provides |
-| Managed memory and safety | Included when used | User provides |
-| PAL | Included when referenced | User provides |
-| Libraries linked | Only those required by selected runtime/PAL code | `-lc` or freestanding |
+| String/vector/map operations | On demand | Not provided; the program brings its own |
+| Managed memory and safety | Included when used | Not provided; the program brings its own |
+| Standard streams | On demand | Not provided; the program brings its own |
+| Libraries linked | Only those required by the selected runtime code | The C library, unless `nostdlib` is set |
 
 The legacy value `runtime = "full"` is accepted as an alias for `minimal`;
-it does not force-link otherwise unused runtime or PAL modules.
+it does not force-link otherwise unused runtime modules. `nostartfiles`,
+`nostdlib`, `artifact`, `bundle`, `runtime`, and `target` are `[build]` options.
+The `[c]` section is for user-declared C sources, include paths, flags, and
+native libraries.
 
 ---
 
@@ -33,25 +37,61 @@ it does not force-link otherwise unused runtime or PAL modules.
 
 ```toml
 # owl.toml
-[c]
+[build]
 runtime = "minimal"    # minimal | none
 target = "x86_64-unknown-linux-gnu"  # optional LLVM target override
-nostartfiles = false   # requires runtime = "none" or libt = static/shared
+artifact = "bin"       # bin | static | shared
+bundle = "static"      # static | static-strict | dynamic
+nostartfiles = false   # requires runtime = "none"
 nostdlib = false       # requires runtime = "none" + nostartfiles
-libt = "bin"           # bin | static | shared
 ```
 
 ### Freestanding (Zero Runtime)
 
 ```toml
-[c]
+[build]
 runtime = "none"
 nostartfiles = true
 nostdlib = true
-libt = "bin"
+artifact = "bin"
 ```
 
-Produces a **~15 KB statically-linked binary** with **zero external dependencies**.
+A freestanding build links no Mire runtime and no C library. What
+the program uses, the program provides:
+
+| The program uses | It has to provide |
+|---|---|
+| Runtime helpers (`rt_*`) | The helper itself, in a `[c]` source |
+| C library calls the compiler emits (`printf`, `fflush`, `malloc`, `free`) | The function itself, in a `[c]` source |
+| C library calls the platform layer makes | The function itself, in a `[c]` source |
+
+The compiler checks this before the link and names the symbols that are
+missing, instead of letting the linker report an undefined symbol. Only the
+symbols the program actually reaches are counted, so the standard macros a
+project declares are dropped from the binary when the program does not call
+them.
+
+The entry point is the `_start` the program provides: without a C runtime
+there is nothing to hand control to `main`, and the process entry point must
+not return.
+
+```c
+/* [c] source */
+extern int main(int argc, char **argv);
+
+void _start(void) {
+    int code = main(0, 0);
+    /* leave through the exit syscall of the target */
+}
+```
+
+The result is a static ELF with no interpreter, no dynamic symbols and no
+unresolved symbols. `nostartfiles` requires `runtime = "none"`, and
+`nostdlib` requires `nostartfiles`.
+
+A freestanding link is driven by clang, which understands `-nostartfiles`
+and `-nostdlib`; tcc rejects `-nostartfiles` outright. Set `CLANG_PATH` if
+clang is not on the `PATH`.
 
 ---
 
@@ -77,10 +117,10 @@ All symbols below are extracted from `src/runtime/runtime.h` and verified to exi
 ### Raw C Buffers
 
 `rt_strdup_raw`, `rt_strdup_raw_n`, and `rt_alloc_printf_raw_i64` return
-unmanaged buffers allocated through the PAL. Release these buffers with
-`pal_free`, not `rt_managed_free`. The argument-vector helpers follow the same
-contract: `rt_build_argv` returns PAL-owned strings and `rt_free_argv` releases
-the complete vector.
+unmanaged buffers allocated through the runtime's own heap. Release these
+buffers with `rt_free` (or `free`), not `rt_managed_free`. The argument-vector
+helpers follow the same contract: `rt_build_argv` returns heap strings and
+`rt_free_argv` releases the complete vector.
 | `rt_managed_retain(data_ptr)` | void | Increment refcount |
 | `rt_string_header(data)` | `*` | Get MireManagedString header |
 | `rt_string_growth_cap(min_cap)` | `size_t` | Compute growth capacity |
@@ -281,6 +321,12 @@ the complete vector.
 
 ### Math (`rt_math_*`)
 
+The arithmetic the language can express is in Mire now: the square root,
+the power, the exponential, the logarithm, the integer arithmetic and the
+reductions over a list of numbers live in `mire::runtime`. The symbols
+below are the part the language has no expression for, plus the rounding
+the compiler's `round`, `floor` and `ceil` builtins reach.
+
 | Symbol | Return | Description |
 |--------|--------|-------------|
 | `rt_math_pi()` | `f64` | pi |
@@ -289,24 +335,13 @@ the complete vector.
 | `rt_math_sin(value)` | `f64` | Sine |
 | `rt_math_cos(value)` | `f64` | Cosine |
 | `rt_math_tan(value)` | `f64` | Tangent |
-| `rt_math_sqrt(value)` | `f64` | Square root |
-| `rt_math_pow(base, exp)` | `f64` | Power |
-| `rt_math_log(value)` | `f64` | Natural log |
-| `rt_math_log10(value)` | `f64` | Base-10 log |
-| `rt_math_exp(value)` | `f64` | Exponential |
 | `rt_math_atan2(y, x)` | `f64` | Arctangent |
 | `rt_math_asin(value)` | `f64` | Arc sine |
 | `rt_math_acos(value)` | `f64` | Arc cosine |
+| `rt_math_sqrt(value)` | `f64` | Square root (kioto still names it; `mire::runtime::math` has its own) |
 | `rt_math_round(value)` | `i64` | Round |
 | `rt_math_floor(value)` | `i64` | Floor |
 | `rt_math_ceil(value)` | `i64` | Ceiling |
-| `rt_math_sum_i64(list)` | `i64` | Sum |
-| `rt_math_min_list_i64(list)` | `i64` | Min |
-| `rt_math_max_list_i64(list)` | `i64` | Max |
-| `rt_math_mean_i64(list)` | `f64` | Mean |
-| `rt_math_variance_i64(list)` | `f64` | Variance |
-| `rt_math_stddev_i64(list)` | `f64` | Std dev |
-| `rt_math_median_i64(list)` | `f64` | Median |
 | `rt_math_range_i64(end)` | `*mut` | Range |
 | `rt_math_range_between_i64(start, end)` | `*mut` | Range |
 | `rt_math_range_step_i64(start, end, step)` | `*mut` | Range |
@@ -320,13 +355,6 @@ the complete vector.
 | `rt_math_neg_inf()` | `f64` | Negative infinity |
 | `rt_math_nan()` | `f64` | NaN |
 | `rt_math_epsilon()` | `f64` | Epsilon |
-| `rt_math_comb(n, k)` | `i64` | Combinations |
-| `rt_math_factorial(n)` | `i64` | Factorial |
-| `rt_math_gcd(a, b)` | `i64` | GCD |
-| `rt_math_isqrt(n)` | `i64` | Integer sqrt |
-| `rt_math_lcm(a, b)` | `i64` | LCM |
-| `rt_math_perm(n, k)` | `i64` | Permutations |
-| `rt_math_fabs(value)` | `f64` | Absolute value |
 | `rt_math_fmod(x, y)` | `f64` | Modulo |
 | `rt_math_remainder(x, y)` | `f64` | IEEE remainder |
 | `rt_math_trunc(value)` | `f64` | Truncate |
@@ -385,36 +413,58 @@ the complete vector.
 | `ireru(prompt)` | `*mut` | Read line from stdin |
 | `rt_get_args(argc, argv)` | `*mut` | Get arguments |
 | `rt_time_elapsed_ms_str(start_ns)` | `*mut` | Time elapsed |
-| `rt_cpu_elapsed_ms_str(start_ms)` | `*mut` | CPU elapsed from a `pal_cpu_time_ms()` timestamp |
+| `rt_cpu_elapsed_ms_str(start_ms)` | `*mut` | CPU elapsed from a `rt_cpu_time_ms()` timestamp |
 
-### Byte/File Utilities
+### Standard Streams (`rt_stream_*`, `rt_io_*`)
+
+| Symbol | Return | Description |
+|--------|--------|-------------|
+| `rt_stream_read(buffer, capacity)` | `i64` | Read from stdin |
+| `rt_stream_write(selector, buffer, length)` | `i64` | Write to a stream |
+| `rt_stream_available()` | `i64` | Bytes available |
+| `rt_stream_wait(timeout_ms)` | `i64` | Wait for readability |
+| `rt_stream_is_tty()` | `i64` | Is it a terminal? |
+| `rt_stream_error(selector)` | `i64` | The stream's error |
+| `rt_stream_clear_error(selector)` | `i64` | Clear the stream's error |
+| `rt_io_read_line()` | `*mut` | Read a line from stdin |
+| `rt_io_read_all()` | `*mut` | Read all of stdin |
+| `rt_io_read_bytes(count)` | `*mut` | Read bytes from stdin |
+| `rt_io_read_char()` | `i64` | Read one character |
+| `rt_io_available()` | `i64` | Bytes available on stdin |
+| `rt_io_wait(timeout_ms)` | `i64` | Wait for stdin |
+| `rt_io_is_tty()` | `i64` | Is stdin a terminal? |
+| `rt_io_write(selector, data)` | `i64` | Write to a stream |
+| `rt_io_write_n(selector, data, count)` | `i64` | Write bytes to a stream |
+| `rt_io_write_line(selector, data)` | `i64` | Write a line to a stream |
+| `rt_io_write_i64(selector, value, newline)` | `i64` | Write an integer to a stream |
+| `rt_io_write_f64(selector, value, newline)` | `i64` | Write a float to a stream |
+| `rt_io_flush(selector)` | `i64` | Flush a stream |
+| `rt_io_error(selector)` | `i64` | The stream's error |
+| `rt_io_clear(selector)` | `i64` | Clear the stream's error |
+| `rt_io_fd(selector)` | `i64` | The descriptor of a stream |
+
+### Machine (`rt_cpu_*`, `rt_mem_*`, `rt_random_*`)
+
+| Symbol | Return | Description |
+|--------|--------|-------------|
+| `rt_cpu_count()` | `i64` | Number of processors |
+| `rt_cpu_time_ms()` | `i64` | CPU time in milliseconds |
+| `rt_time_now_ms()` | `i64` | Wall clock in milliseconds |
+| `rt_time_now_ns()` | `i64` | Wall clock in nanoseconds |
+| `rt_time_monotonic_ns()` | `i64` | Monotonic clock in nanoseconds |
+| `rt_mem_available()` | `i64` | Memory still available |
+| `rt_mem_total()` | `i64` | Total memory |
+| `rt_mem_process()` | `i64` | Memory this process uses |
+| `rt_random_fill(buffer, length)` | `bool` | Fill a buffer with entropy |
+| `rt_capture_startup_cwd()` | void | Capture the working directory |
+| `rt_startup_cwd()` | `*mut` | The captured working directory |
+
+### Bytes
 
 | Symbol | Return | Description |
 |--------|--------|-------------|
 | `rt_crypto_byte_at(s, i)` | `i64` | Byte at index |
-| `rt_crypto_sha256_hex(s)` | `*mut` | SHA-256 hex |
-| `rt_crypto_sha512_hex(s)` | `*mut` | SHA-512 hex |
-| `rt_read_bytes(path)` | `*mut` | Read file bytes |
-| `rt_hex_to_file(path, hex)` | `i64` | Hex to file |
-| `rt_fs_read_bytes(path)` | `*mut` | Read file as managed |
-
-### Process
-
-| Symbol | Return | Description |
-|--------|--------|-------------|
-| `rt_build_argv(cmd, args_vec, argc_out)` | `**mut` | Build argv |
-| `rt_free_argv(argv, argc)` | void | Free argv |
-| `rt_proc_capture_output(cmd)` | `*mut` | Capture output |
-| `rt_proc_capture_argv(cmd, args)` | `*mut` | argv capture |
-| `rt_proc_capture_argv2(cmd, args, cwd, merge_err)` | `*mut` | Extended capture |
-| `rt_proc_last_exit()` | `i64` | Last exit code |
-| `rt_read_tty()` | `*mut` | Read from tty |
-
-### Channel
-
-| Symbol | Return | Description |
-|--------|--------|-------------|
-| `rt_channel_recv_into(ch, buf, cap)` | `i64` | Receive into buffer |
+| `rt_blend_u32(ptr, color, alpha)` | void | Blend a colour into a pixel |
 
 ### Font
 
@@ -429,6 +479,14 @@ the complete vector.
 | Symbol | Return | Description |
 |--------|--------|-------------|
 | `rt_thread_spawn_closure(fn_ptr, env_ptr)` | `i64` | Spawn thread |
+| `rt_thread_join(thread)` | `i64` | Join a thread |
+
+### Process
+
+| Symbol | Return | Description |
+|--------|--------|-------------|
+| `rt_build_argv(cmd, args_vec, argc_out)` | `**mut` | Build argv |
+| `rt_free_argv(argv, argc)` | void | Free argv |
 
 ### Raw Memory
 
@@ -468,6 +526,7 @@ the complete vector.
 | Symbol Pattern | C File |
 |----------------|--------|
 | `rt_string_*`, `rt_i64_to_string`, etc. | `strings.c` |
+| `rt_get_args`, `rt_build_argv`, `rt_free_argv` | `strings.c` |
 | `rt_list_*`, `rt_vecs_*`, `rt_lists_*` | `vecs.c` |
 | `rt_dict_*`, `rt_dicts_*`, `rt_maps_*` | `maps.c` / `maps_internal.c` |
 | `rt_math_*` | `math.c` |
@@ -475,12 +534,16 @@ the complete vector.
 | `rt_managed_*`, `rt_panic_*` | `managed.c` / `managed_minimal.c` |
 | `rt_check_bounds_*`, `rt_div_*`, `rt_rem_*` | `safety.c` / `safety_minimal.c` |
 | `rt_closure_env_*` | `safety.c` |
-| `rt_get_args`, `rt_build_argv`, `rt_free_argv` | `strings.c` |
 | `rt_thread_*` | `thread.c` |
-| `rt_crypto_*`, `rt_read_bytes`, `rt_hex_to_file` | `mire_io.c` |
-| `rt_font_*`, `rt_read_cstr`, `rt_blend_u32` | `helpers.c` |
-| `rt_proc_*` | `helpers.c` |
-| `rt_channel_recv_into` | `helpers.c` |
+| `rt_crypto_byte_at`, `rt_read_*`, `rt_write_*`, `rt_alloc_raw` | `bytes.c` |
+| `rt_font_*`, `rt_read_cstr`, `rt_blend_u32` | `font.c` / `bytes.c` |
+| `rt_cpu_*`, `rt_mem_*`, `rt_random_fill`, `rt_alloc`, `rt_free` | `machine.c` |
+| `rt_time_*` | `time.c` |
+| `rt_capture_startup_cwd`, `rt_startup_cwd` | `startup.c` |
+| `rt_websocket_*`, `rt_web_log_append` | `websocket.c` |
+| `rt_stream_*` | `std/streams/streams.c` |
+| `rt_io_read_*`, `rt_io_available`, `rt_io_wait`, `rt_io_is_tty`, `ireru` | `std/input/input.c` |
+| `rt_io_write*`, `rt_io_flush`, `dasu` | `std/output/output.c` |
 
 **Always included**: `managed.c` + `safety.c` (safety baselines)
 
@@ -493,9 +556,11 @@ strings.c -> vecs.c -> strings.c  (cycle, resolved via fixed-point)
 maps.c -> vecs.c -> managed.c
 maps_internal.c -> managed.c
 math.c -> vecs.c
-helpers.c -> strings.c -> managed.c
+bytes.c -> managed.c
 mire_types.c -> strings.c -> managed.c -> safety.c
-mire_io.c -> managed.c
+machine.c -> managed.c
+std/input/input.c -> std/streams/streams.c
+std/output/output.c -> std/streams/streams.c
 ```
 
 ---
@@ -503,9 +568,8 @@ mire_io.c -> managed.c
 ## Verification
 
 ```bash
-# All symbols verified against src/runtime/runtime.h (595 lines)
+# All symbols verified against src/runtime/runtime.h
 # No symbol documented here is missing from the source
-# No symbol in the source is omitted from this reference
 
 # Check what C files are compiled
 mire build --verbose 2>&1 | grep "\.c"
@@ -514,7 +578,7 @@ mire build --verbose 2>&1 | grep "\.c"
 ldd bin/release/myprogram
 
 # Check symbols in binary
-nm -D bin/release/myprogram | grep -E "rt_|pal_"
+nm -D bin/release/myprogram | grep -E "rt_"
 ```
 
 ---
@@ -522,7 +586,7 @@ nm -D bin/release/myprogram | grep -E "rt_|pal_"
 ## Related
 
 - [Runtime Configuration](../../docs/README.md)
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Mire ABI v4](../abi/README.md)
 - [Avenys Documentation Index](../README.md)
 

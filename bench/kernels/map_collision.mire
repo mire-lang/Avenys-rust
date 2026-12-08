@@ -10,14 +10,14 @@ pub fn main: () :i32 {
     // Insert 2048 keys with colliding hashes (similar prefixes)
     set i = 0 :i64 mut
     while i < 2048 {
-        set k = str::concat_literal_i64("key_collision_" i)
+        set k = str::concat::literal::i64("key_collision_" i)
         set m = map::set::i64(m k i * 3)
         set i += 1
     }
     // Lookup all keys
     set i = 0 :i64 mut
     while i < 2000000 {
-        set k = str::concat_literal_i64("key_collision_" i % 2048)
+        set k = str::concat::literal::i64("key_collision_" i % 2048)
         set v = map::get::i64(m k)
         set seed = (seed + v) % 1000003
         set i += 1

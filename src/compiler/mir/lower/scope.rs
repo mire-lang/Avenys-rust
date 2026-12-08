@@ -117,8 +117,21 @@ impl MirLower {
     }
 
     /// Record that a local's value escaped and must not be released here.
+    ///
+    /// The name is recorded in *every* open frame, not only the innermost one.
+    /// A local is released by the frame that owns it, and a return from an
+    /// inner scope — the body of a loop, the branch of an `if` — returns a
+    /// local that lives in an enclosing scope. Marking only the innermost frame
+    /// left the owning frame unaware, so the local was released on the return
+    /// path and the caller received a pointer to freed memory.
     pub(crate) fn mark_local_escaped(&mut self, name: &str) {
-        self.frame_mut().escaped_locals.insert(name.to_string());
+        if self.scope_stack.is_empty() {
+            self.scope_stack
+                .push(crate::compiler::mir::lower::ScopeFrame::default());
+        }
+        for frame in self.scope_stack.iter_mut() {
+            frame.escaped_locals.insert(name.to_string());
+        }
     }
 
     /// Stop the innermost scope's exit walk: the rest of the body is not on
@@ -180,8 +193,9 @@ impl MirLower {
         }
     }
 
-    /// Release the owned locals of every open frame without popping any of
-    /// them. This is what a `return` needs.
+    /// Emit releases for the values owned on this return path without removing
+    /// their ownership records from the lowering state. This is what a `return`
+    /// needs while lowering a control-flow branch.
     ///
     /// `return` used to call `end_scope_and_release`, which releases one frame
     /// and pops it. At the top level of a function body that frame IS the
@@ -193,10 +207,11 @@ impl MirLower {
     /// released a second time. That is a double free, and it is why
     /// `owl info --json` aborted with one.
     ///
-    /// Releasing every frame here and leaving them in place keeps the invariant
-    /// that a name is tracked in exactly one frame. The emitted drops still sit
-    /// in the block of the `return`, so only the `return` that actually runs
-    /// performs them and each local is released on exactly one path.
+    /// Removing records here made an early return in one branch erase ownership
+    /// from the sibling/fallthrough path. A later rebind then registered that
+    /// outer local in an inner loop scope and freed it on every iteration. Keep
+    /// the records for that fallthrough path; the drops remain in this return
+    /// block, so the returning path still releases each owned local once.
     pub(crate) fn release_all_frames(&mut self) {
         let mut pending: Vec<(String, usize, DataType)> = Vec::new();
         let mut escaped: Vec<String> = Vec::new();
@@ -204,8 +219,14 @@ impl MirLower {
             if frame.blocked {
                 continue;
             }
-            pending.extend(std::mem::take(&mut frame.owned_locals));
-            escaped.extend(std::mem::take(&mut frame.escaped_locals));
+            pending.extend(frame.owned_locals.iter().cloned());
+            // The escape marks are read, not taken. A function with two
+            // returns releases the same locals on both paths, and the first
+            // release used to consume the marks — so the second path released
+            // the local that the first one had skipped. The local that a
+            // return hands back, and the local that was moved into a global,
+            // have to stay unreleased on every path.
+            escaped.extend(frame.escaped_locals.iter().cloned());
         }
         if pending.is_empty() {
             return;
@@ -263,11 +284,12 @@ impl MirLower {
 
         match expr {
             E::Identifier(id) => {
+                // Every open frame is searched: the local a return hands back
+                // is usually declared outside the scope the return sits in.
                 let tracked = self
                     .scope_stack
-                    .last()
-                    .map(|frame| frame.owned_locals.iter().any(|(n, _, _)| *n == id.name))
-                    .unwrap_or(false);
+                    .iter()
+                    .any(|frame| frame.owned_locals.iter().any(|(n, _, _)| *n == id.name));
                 if tracked {
                     self.mark_local_escaped(&id.name);
                 }
@@ -278,15 +300,15 @@ impl MirLower {
                 // unaffected.
                 let names: Vec<String> = self
                     .scope_stack
-                    .last()
-                    .map(|frame| {
+                    .iter()
+                    .flat_map(|frame| {
                         frame
                             .owned_locals
                             .iter()
                             .map(|(n, _, _)| n.clone())
-                            .collect()
+                            .collect::<Vec<String>>()
                     })
-                    .unwrap_or_default();
+                    .collect();
                 for name in names {
                     self.mark_local_escaped(&name);
                 }
@@ -308,15 +330,15 @@ impl MirLower {
                 // Indexed reads can yield an interior pointer.
                 let names: Vec<String> = self
                     .scope_stack
-                    .last()
-                    .map(|frame| {
+                    .iter()
+                    .flat_map(|frame| {
                         frame
                             .owned_locals
                             .iter()
                             .map(|(n, _, _)| n.clone())
-                            .collect()
+                            .collect::<Vec<String>>()
                     })
-                    .unwrap_or_default();
+                    .collect();
                 for name in names {
                     self.mark_local_escaped(&name);
                 }

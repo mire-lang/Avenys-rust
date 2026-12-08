@@ -32,6 +32,13 @@ struct MirLower {
     enum_payloads: HashMap<String, Vec<(String, DataType)>>,
     bare_to_qualified: HashMap<String, String>,
     function_names: HashSet<String>,
+    /// The names of the extern functions the program declares.
+    ///
+    /// An extern declaration is an exact name: a module that declares
+    /// `extern fn poll` calls the C library with that name, and the bare
+    /// name map must not carry the call to a module function that happens
+    /// to have the same last component.
+    extern_fn_names: HashSet<String>,
     method_map: HashMap<String, HashMap<String, String>>,
     current_block: usize,
     /// Stack of enclosing loop targets as `(continue_target, break_target)`
@@ -190,7 +197,14 @@ fn extract_method_map(program: &Program) -> HashMap<String, HashMap<String, Stri
             let entry = map.entry(norm).or_default();
             for method in methods {
                 if let Statement::Function { name, .. } = method {
-                    entry.insert(name.clone(), format!("{}.{}", type_name, name));
+                    // The declaration may use the hierarchical separator
+                    // (`pub fn is::some`); a call site arrives dotted
+                    // (`value.is.some`), and the MIR symbol is dotted too.
+                    let method_name = canonical_fn_name(name);
+                    entry.insert(
+                        method_name.clone(),
+                        format!("{}.{}", canonical_fn_name(type_name), method_name),
+                    );
                 }
             }
         }
@@ -414,6 +428,10 @@ pub fn lower_program_with_filename(
 
     let bare_to_qualified = extract_bare_name_map(program, &seen_functions);
     let function_names: HashSet<String> = seen_functions.clone();
+    let extern_fn_names: HashSet<String> = extern_functions
+        .iter()
+        .map(|ext| canonical_fn_name(&ext.name))
+        .collect();
 
     // Collect module-level `set`/`let` bindings. These are lowered as true
     // globals so they are visible from *every* function (not only `main`),
@@ -497,6 +515,7 @@ pub fn lower_program_with_filename(
                     enum_payloads: enum_payloads.clone(),
                     bare_to_qualified: bare_to_qualified.clone(),
                     function_names: function_names.clone(),
+                    extern_fn_names: extern_fn_names.clone(),
                     method_map: method_map.clone(),
                     current_block: 0,
                     loop_stack: Vec::new(),
@@ -574,6 +593,7 @@ pub fn lower_program_with_filename(
                             enum_payloads: enum_payloads.clone(),
                             bare_to_qualified: bare_to_qualified.clone(),
                             function_names: function_names.clone(),
+                            extern_fn_names: extern_fn_names.clone(),
                             method_map: method_map.clone(),
                             current_block: 0,
                             loop_stack: Vec::new(),
@@ -619,6 +639,14 @@ impl MirLower {
     /// the target without changing the emitted ABI.
     pub(crate) fn resolve_call_name(&self, name: &str) -> String {
         if let Some(q) = self.bare_to_qualified.get(name) {
+            // An extern declaration is an exact name, and it wins over the
+            // bare name map: the call `poll(...)` inside the module that
+            // declares `extern fn poll` is a call to the C library, not to
+            // the module function `proc.poll` that happens to share the
+            // name.
+            if self.extern_fn_names.contains(name) {
+                return name.to_string();
+            }
             return q.clone();
         }
         if self.function_names.contains(name) {

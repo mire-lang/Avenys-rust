@@ -59,6 +59,37 @@ impl OptLevel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BundleMode {
+    /// Prefer a static archive (`lib<name>.a`); fall back to the shared object
+    /// with W0069 when only the `.so` exists.
+    #[default]
+    Static,
+    /// Require a static archive; a missing `.a` is E0404, never a fallback.
+    StaticStrict,
+    /// Keep the default dynamic link (`lib<name>.so`).
+    Dynamic,
+}
+
+impl BundleMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "static" => Some(Self::Static),
+            "static-strict" => Some(Self::StaticStrict),
+            "dynamic" => Some(Self::Dynamic),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::StaticStrict => "static-strict",
+            Self::Dynamic => "dynamic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ImportMode {
     #[default]
     Reachable,
@@ -162,6 +193,9 @@ pub struct CDefs {
     /// Output artifact: executable, static archive, or shared object.
     #[serde(default)]
     pub artifact: LibType,
+    /// Native linking preference: static (default) | static-strict | dynamic.
+    #[serde(default)]
+    pub bundle: BundleMode,
 }
 
 impl Default for CDefs {
@@ -177,6 +211,7 @@ impl Default for CDefs {
             nostartfiles: false,
             nostdlib: false,
             artifact: LibType::default(),
+            bundle: BundleMode::default(),
         }
     }
 }
@@ -196,8 +231,9 @@ pub struct MireMacros {
 /// Controls how much of the Mire runtime is linked into the final binary.
 /// - `minimal`: only symbols actually referenced in the program are declared and linked.
 /// - `none`:  no Mire runtime at all; the program must provide its own panic handler
-///   and any PAL symbols it needs.  PAL declarations are still emitted when
-///   the program actually calls PAL functions (PAL is separate from the runtime).
+///   and any platform symbols it needs.  The declarations of the platform symbols
+///   are still emitted when the program actually calls them (the platform is
+///   separate from the runtime).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RuntimeTier {
     #[default]
@@ -368,9 +404,15 @@ pub struct MireDependencies {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MireDependency {
-    Simple { version: String },
+    // The variants are tried in this order on purpose. `Simple` only names
+    // the version, and an untagged enum takes the first variant that fits:
+    // with `Simple` first, a dependency that names a path was read as a
+    // version-only one and the path was dropped, so the dependency resolved
+    // to the installed copy in `~/.owl/libs` instead of the checkout the
+    // manifest points at.
     WithPath { version: String, path: String },
     PathOnly { path: String },
+    Simple { version: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

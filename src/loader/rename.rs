@@ -1,14 +1,16 @@
 use super::*;
+use crate::canonical_fn_name;
 
 pub(crate) fn prefix_loaded_statements_scoped(
     statements: Vec<ExpandedStatement>,
     module_name: &str,
     module_path: &Path,
+    self_aliases: &HashMap<String, String>,
 ) -> Vec<ExpandedStatement> {
     let mut symbols_by_prefix: HashMap<String, HashSet<String>> = HashMap::new();
     for statement in &statements {
         let prefix = statement_prefix(module_name, module_path, &statement.origin);
-        if let Some(name) = statement_export_name(&statement.statement) {
+        if let Some(name) = statement_prefixable_name(&statement.statement) {
             symbols_by_prefix
                 .entry(prefix)
                 .or_default()
@@ -16,6 +18,7 @@ pub(crate) fn prefix_loaded_statements_scoped(
         }
     }
 
+    let no_aliases: HashMap<String, String> = HashMap::new();
     statements
         .into_iter()
         .map(|mut statement| {
@@ -24,9 +27,21 @@ pub(crate) fn prefix_loaded_statements_scoped(
                 return statement;
             }
             let module_symbols = symbols_by_prefix.get(&prefix).cloned().unwrap_or_default();
+            // The alias map belongs to the module this file is: it maps the
+            // spellings the module's own source used to the prefix the
+            // module was assigned. Statements from nested modules were
+            // rewritten when those modules were expanded, so applying this
+            // file's map to them would be wrong.
+            let aliases = if statement.origin == module_path {
+                self_aliases
+            } else {
+                &no_aliases
+            };
             let renamer = ModuleRenamer {
                 prefix: &prefix,
                 module_symbols: &module_symbols,
+                aliases,
+                deeper_aliases: false,
             };
             statement.statement = renamer.rename_statement(statement.statement, true);
             statement
@@ -34,8 +49,42 @@ pub(crate) fn prefix_loaded_statements_scoped(
         .collect()
 }
 
+/// The name a top-level declaration contributes to its module's symbol set.
+///
+/// Exported (`pub`) declarations get the module prefix so consumers can reach
+/// them. Private declarations must be prefixed too: a private helper is
+/// module-scoped, and two modules that both define `name_offset` or `close`
+/// would otherwise collapse into a single symbol at link time. Whichever
+/// module happened to be loaded first would silently supply the body for
+/// both, which is exactly the kind of bug that depends on load order.
+fn statement_prefixable_name(statement: &Statement) -> Option<&str> {
+    if let Statement::ExternFunction { lib_name, .. } = statement
+        && lib_name == "c"
+    {
+        // A C extern keeps its symbol name and the renamer never prefixes its
+        // declaration, so it must not enter the set that prefixes calls.
+        return None;
+    }
+    if let Some(name) = statement_export_name(statement) {
+        return Some(name);
+    }
+    match statement {
+        // The entry point is looked up by its bare name.
+        Statement::Function { name, .. } if name != "main" => Some(name.as_str()),
+        _ => None,
+    }
+}
+
 fn statement_prefix(module_name: &str, module_path: &Path, origin: &Path) -> String {
     if origin == module_path {
+        // A module whose name starts with an underscore is a private helper:
+        // the modules that load it use its symbols without a namespace. The
+        // same is true of a file whose name starts with an underscore, and
+        // both spellings mean the same thing: the helper is called by the
+        // names it declares, not through a prefix.
+        if module_name.starts_with('_') {
+            return String::new();
+        }
         let file_stem = module_path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -99,6 +148,17 @@ fn statement_prefix(module_name: &str, module_path: &Path, origin: &Path) -> Str
 pub(crate) struct ModuleRenamer<'a> {
     pub(super) prefix: &'a str,
     pub(super) module_symbols: &'a HashSet<String>,
+    /// Source spelling → internal prefix, for the modules the file loaded.
+    pub(super) aliases: &'a HashMap<String, String>,
+    /// Whether an alias only applies to a name that goes *inside* the module
+    /// the alias names.
+    ///
+    /// The canonical path of a module and the name of a function can be the
+    /// same string: `math.sum` is the sum of the math module and also the
+    /// canonical path of the `math::sum` module. A reference that stops at the
+    /// module's own path names the function, and the alias must leave it
+    /// alone; a reference that goes deeper names something the module holds.
+    pub(super) deeper_aliases: bool,
 }
 
 impl<'a> ModuleRenamer<'a> {
@@ -567,6 +627,7 @@ impl<'a> ModuleRenamer<'a> {
     }
 
     pub(super) fn rename_type_name(&self, name: String, scope_stack: &[HashSet<String>]) -> String {
+        let name = self.apply_alias(name, scope_stack);
         if self.should_prefix(&name, scope_stack) {
             format!("{}.{}", self.prefix, name)
         } else {
@@ -574,8 +635,97 @@ impl<'a> ModuleRenamer<'a> {
         }
     }
 
+    /// Replace the source spelling of a loaded module with the prefix that
+    /// module actually carries.
+    ///
+    /// The longest matching spelling wins, so `mire.pal.fs.exists` is rewritten
+    /// by the `mire.pal.fs` entry and not by a shorter `fs` entry that another
+    /// module owns. A local binding of the same name shadows the module: a
+    /// variable called `fs` is a value, not a namespace.
+    ///
+    /// With `deeper_aliases` set, only a spelling the name goes *inside* is
+    /// used: `math.sum` names the math module's own sum, not the `math::sum`
+    /// module, and `math.sum.fsum` names a function of that module.
+    pub(super) fn apply_alias(&self, name: String, scope_stack: &[HashSet<String>]) -> String {
+        if self.aliases.is_empty() {
+            return name;
+        }
+        let head = name.split('.').next().unwrap_or(name.as_str());
+        if is_shadowed(scope_stack, head) {
+            return name;
+        }
+
+        let mut matches: Vec<(&String, &String)> = self
+            .aliases
+            .iter()
+            .filter(|(spelling, _)| {
+                if spelling.is_empty() {
+                    return false;
+                }
+                name == **spelling
+                    || (name.starts_with(spelling.as_str())
+                        && name.as_bytes().get(spelling.len()) == Some(&b'.'))
+            })
+            .collect();
+        matches.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+        let chosen = if self.deeper_aliases {
+            let name_segments = name.split('.').count();
+            matches
+                .iter()
+                .copied()
+                .find(|(spelling, _)| spelling.split('.').count() < name_segments)
+        } else {
+            matches.first().copied()
+        };
+
+        let Some((spelling, prefix)) = chosen else {
+            return name;
+        };
+        if prefix.is_empty() {
+            // A bare module name is not a value; drop the spelling only when
+            // something follows it.
+            if name.len() == spelling.len() {
+                return name;
+            }
+            return name[spelling.len() + 1..].to_string();
+        }
+        format!("{}{}", prefix, &name[spelling.len()..])
+    }
+
     fn should_prefix(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
-        self.module_symbols.contains(name) && !is_shadowed(scope_stack, name) && !name.contains('.')
+        if self.module_symbols.contains(name) && !is_shadowed(scope_stack, name) && !name.contains('.')
+        {
+            return true;
+        }
+        self.should_prefix_nested_group(name, scope_stack)
+    }
+
+    /// Whether a call to a nested group of this module needs the module prefix.
+    ///
+    /// The parser normalizes `group::child` to `group.child` while the
+    /// declaration keeps the `::`, so the call arrives here spelled with a
+    /// dot and the declaration with two colons. Both name the same symbol,
+    /// and the call needs the prefix the declaration is given — otherwise a
+    /// loaded module cannot call a group of its own.
+    ///
+    /// Only a symbol the module declares itself is eligible. A symbol whose
+    /// name already carries a dot was prefixed by an inner load, and the
+    /// calls that reach it are already spelled the way that prefix made
+    /// them, so they are left alone.
+    fn should_prefix_nested_group(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
+        if !name.contains('.') {
+            return false;
+        }
+        // A local binding of the same name is a value, not a namespace: the
+        // call is a method call on the local and not a call into the group.
+        let head = name.split('.').next().unwrap_or(name);
+        if is_shadowed(scope_stack, head) {
+            return false;
+        }
+        self.module_symbols
+            .iter()
+            .any(|symbol| !symbol.contains('.') && canonical_fn_name(symbol) == name)
     }
 
     pub(super) fn rename_data_type(
@@ -771,4 +921,316 @@ fn statement_bindings(statement: &Statement) -> Vec<String> {
         _ => {}
     }
     bindings
+}
+
+/// Rewrite the canonical paths a program wrote to the prefixes the modules
+/// were assigned.
+///
+/// A program names a module by the path it knows: `crypto::encode::base64`
+/// is the canonical path of Kioto's base64 module. The module may carry a
+/// shorter prefix when another module claimed the short name first, and the
+/// spelling in the program has to follow it.
+///
+/// The rewrite matters because name lookup strips leading namespaces to find
+/// a symbol, and two modules can answer to the same stripped name. With the
+/// platform layer's `encode` category and Kioto's `crypto::encode` in one
+/// program, `encode.base64.decode` is the platform layer's decoder while
+/// `crypto.encode.base64.decode` is Kioto's. Rewriting the canonical path to
+/// the assigned prefix settles it, because the program said which module it
+/// meant.
+///
+/// Only the program's own file is rewritten. The statements of a loaded module
+/// already carry the prefix the loader gave them, and a name the loader wrote
+/// is the name of a symbol: `math.sum` is the sum of the math module, not the
+/// canonical path of the `math::sum` module, and rewriting it would send the
+/// call to the wrong body.
+pub(crate) fn apply_namespace_aliases(
+    statements: Vec<ExpandedStatement>,
+    aliases: &HashMap<String, String>,
+    program_file: &Path,
+) -> Vec<ExpandedStatement> {
+    if aliases.is_empty() {
+        return statements;
+    }
+    let no_symbols: HashSet<String> = HashSet::new();
+    statements
+        .into_iter()
+        .map(|mut statement| {
+            if statement.origin != program_file {
+                return statement;
+            }
+            let renamer = ModuleRenamer {
+                prefix: "",
+                module_symbols: &no_symbols,
+                aliases,
+                deeper_aliases: true,
+            };
+            statement.statement = renamer.rename_statement(statement.statement, true);
+            statement
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::ast::{DataType, Expression, Identifier, Visibility};
+    use std::path::PathBuf;
+
+    fn function(name: &str, body: Vec<Statement>) -> Statement {
+        Statement::Function {
+            name: name.to_string(),
+            attributes: vec![],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body,
+            return_type: DataType::None,
+            visibility: Visibility::Public,
+            is_method: false,
+            name_line: 0,
+            name_column: 0,
+        }
+    }
+
+    fn private_function(name: &str, body: Vec<Statement>) -> Statement {
+        Statement::Function {
+            name: name.to_string(),
+            attributes: vec![],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body,
+            return_type: DataType::None,
+            visibility: Visibility::Private,
+            is_method: false,
+            name_line: 0,
+            name_column: 0,
+        }
+    }
+
+    fn call(name: &str) -> Expression {
+        Expression::Call {
+            name: name.to_string(),
+            args: vec![],
+            type_args: vec![],
+            name_line: 0,
+            name_column: 0,
+            data_type: DataType::Unknown,
+        }
+    }
+
+    fn statement_name(statement: &Statement) -> String {
+        match statement {
+            Statement::Function { name, .. } => name.clone(),
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    fn called_name(statement: &Statement) -> String {
+        match statement {
+            Statement::Function {
+                body,
+                ..
+            } => match body.as_slice() {
+                [Statement::Return(Some(Expression::Call { name, .. }))] => name.clone(),
+                _ => panic!("expected a function returning a call, got {statement:?}"),
+            },
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    fn prefix(
+        statements: Vec<ExpandedStatement>,
+        module: &str,
+        path: &Path,
+    ) -> Vec<ExpandedStatement> {
+        prefix_loaded_statements_scoped(statements, module, path, &HashMap::new())
+    }
+
+    /// A loaded module calls a group of its own.
+    ///
+    /// The parser normalizes `group::child` to `group.child` while the
+    /// declaration keeps the `::`, so the call has to be given the module
+    /// prefix the declaration is given. Without that the call reaches the
+    /// backend as `group.child` while the function lives at
+    /// `module.group.child`, and the call does not resolve.
+    #[test]
+    fn a_loaded_module_calls_a_group_of_its_own() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![
+            ExpandedStatement {
+                statement: function("list::total", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: function(
+                    "mean",
+                    vec![Statement::Return(Some(call("list.total")))],
+                ),
+                origin,
+            },
+        ];
+
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
+
+        assert_eq!(statement_name(&prefixed[0].statement), "math.list::total");
+        assert_eq!(called_name(&prefixed[1].statement), "math.list.total");
+    }
+
+    /// A name that already carries a prefix was prefixed by an inner load and
+    /// must not be prefixed a second time.
+    #[test]
+    fn an_already_prefixed_name_is_not_prefixed_again() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "mean",
+                vec![Statement::Return(Some(call("math.list.total")))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
+
+        assert_eq!(called_name(&prefixed[0].statement), "math.list.total");
+    }
+
+    /// A call into a module the file loaded is not a call into a group of
+    /// this module, and keeps the name the loaded module gave it.
+    #[test]
+    fn a_call_into_a_loaded_module_keeps_its_name() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "total",
+                vec![Statement::Return(Some(call("vec.get.i64")))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
+
+        assert_eq!(called_name(&prefixed[0].statement), "vec.get.i64");
+    }
+
+    /// A local binding of the same name is a value, not a namespace.
+    #[test]
+    fn a_local_binding_shadows_a_group_name() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![ExpandedStatement {
+            statement: function(
+                "mean",
+                vec![Statement::Return(Some(Expression::Identifier(Identifier {
+                    name: "list.total".to_string(),
+                    data_type: DataType::Unknown,
+                    line: 0,
+                    column: 0,
+                })))],
+            ),
+            origin,
+        }];
+
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
+
+        match &prefixed[0].statement {
+            Statement::Function { body, .. } => match body.as_slice() {
+                [Statement::Return(Some(Expression::Identifier(identifier)))] => {
+                    assert_eq!(identifier.name, "list.total");
+                }
+                _ => panic!("expected an identifier, got {:?}", prefixed[0].statement),
+            },
+            other => panic!("expected an identifier, got {other:?}"),
+        }
+    }
+
+    /// Private top-level helpers are module-scoped.
+    ///
+    /// Two modules may legitimately both define a private `helper`. Without a
+    /// prefix the two declarations collapse into one symbol, and whichever
+    /// module was loaded first silently supplies the body for both — a bug
+    /// that depends on load order. The declaration and every call to it must
+    /// carry the module prefix.
+    #[test]
+    fn a_private_helper_is_scoped_to_its_module() {
+        let load = |module: &str| {
+            let path = PathBuf::from(format!("/pkg/src/{module}.mire"));
+            let statements = vec![
+                ExpandedStatement {
+                    statement: private_function("helper", vec![Statement::Return(None)]),
+                    origin: path.clone(),
+                },
+                ExpandedStatement {
+                    statement: private_function(
+                        "caller",
+                        vec![Statement::Return(Some(call("helper")))],
+                    ),
+                    origin: path.clone(),
+                },
+            ];
+            prefix(statements, module, &path)
+        };
+
+        let alpha = load("alpha");
+        let beta = load("beta");
+
+        assert_eq!(statement_name(&alpha[0].statement), "alpha.helper");
+        assert_eq!(called_name(&alpha[1].statement), "alpha.helper");
+        assert_eq!(statement_name(&beta[0].statement), "beta.helper");
+        assert_eq!(called_name(&beta[1].statement), "beta.helper");
+    }
+
+    /// A call inside a `use!` wrapper is renamed like any other call.
+    ///
+    /// The wrapper names a symbol of another module, so its own name is left
+    /// alone; the arguments are expressions of the current module, and a
+    /// private helper among them needs the module prefix. Without it the call
+    /// and the declaration carry two different names and the call does not
+    /// resolve.
+    #[test]
+    fn a_private_helper_called_inside_a_use_macro_is_prefixed() {
+        let origin = PathBuf::from("/pkg/src/registry.mire");
+        let statements = vec![
+            ExpandedStatement {
+                statement: private_function("sc", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: private_function(
+                    "caller",
+                    vec![Statement::Return(Some(Expression::UseMacro {
+                        inner: Box::new(Expression::Call {
+                            name: "util::trim_value".to_string(),
+                            args: vec![call("sc")],
+                            type_args: vec![],
+                            name_line: 0,
+                            name_column: 0,
+                            data_type: DataType::Unknown,
+                        }),
+                    }))],
+                ),
+                origin,
+            },
+        ];
+
+        let prefixed = prefix(statements, "registry", &PathBuf::from("/pkg/src/registry.mire"));
+
+        assert_eq!(statement_name(&prefixed[0].statement), "registry.sc");
+        match &prefixed[1].statement {
+            Statement::Function { body, .. } => match body.as_slice() {
+                [Statement::Return(Some(Expression::UseMacro { inner }))] => match inner.as_ref() {
+                    Expression::Call { name, args, .. } => {
+                        assert_eq!(name, "util::trim_value");
+                        match args.as_slice() {
+                            [Expression::Call { name, .. }] => assert_eq!(name, "registry.sc"),
+                            other => panic!("expected a call, got {other:?}"),
+                        }
+                    }
+                    other => panic!("expected a call, got {other:?}"),
+                },
+                other => panic!("expected a use! expression, got {other:?}"),
+            },
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
 }

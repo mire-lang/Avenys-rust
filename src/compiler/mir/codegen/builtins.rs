@@ -3,30 +3,49 @@ use super::types::llvm_type_str;
 use super::{LlvmCtx, tmp_extra, tmp_result};
 use crate::compiler::mir::{MirInst, MirOp, MirValue};
 
-/// Maps a builtin function name to its PAL/LLVM callee name.
+/// The symbol a builtin call lowers to, unless the program defines the
+/// name itself.
+///
+/// A function the program defines wins over the compiler's built-in. The
+/// built-ins below name the symbols the runtime defines, and the standard
+/// library now defines those same names in Mire (`cpu.count`,
+/// `random.fill`, `mem.process`, ...): a program that calls `cpu.count`
+/// means the function it wrote, not the symbol the runtime happens to
+/// export.
+pub(crate) fn builtin_pal_target(name: &str, ctx: &LlvmCtx) -> Option<&'static str> {
+    if ctx.defined_fn_names.contains(name) {
+        return None;
+    }
+    builtin_to_pal(name)
+}
+
+/// Maps a builtin function name to its runtime callee name.
 pub(crate) fn builtin_to_pal(name: &str) -> Option<&'static str> {
     match name {
         // Math
         "abs" => Some("abs"),
-        "sqrt" => Some("rt_math_sqrt"),
-        "pow" => Some("rt_math_pow"),
         "round" => Some("rt_math_round"),
         "floor" => Some("rt_math_floor"),
         "ceil" => Some("rt_math_ceil"),
         // Stateless services (no handles, no structs)
-        "time.now.ms" | "time_unix_ms" => Some("pal_time_now_ms"),
-        "time.now.ns" => Some("pal_time_now_ns"),
-        "cpu.count" | "cpu_count" => Some("pal_cpu_count"),
-        "mem.total" => Some("pal_mem_total"),
-        "mem.available" => Some("pal_mem_available"),
-        "mem.process" => Some("pal_mem_process"),
-        "random.fill" => Some("pal_random_fill"),
-        // Memory (PAL-owned)
-        "pal.alloc" => Some("pal_alloc"),
-        "pal.free" => Some("pal_free"),
+        "time.now.ms" | "time.unix.ms" => Some("rt_time_now_ms"),
+        "time.now.ns" => Some("rt_time_now_ns"),
+        "cpu.count" => Some("rt_cpu_count"),
+        "mem.total" => Some("rt_mem_total"),
+        "mem.available" => Some("rt_mem_available"),
+        "mem.process" => Some("rt_mem_process"),
+        "random.fill" => Some("rt_random_fill"),
+        // Memory (runtime-owned)
+        "pal.alloc" => Some("rt_alloc"),
+        "pal.free" => Some("rt_free"),
         // Safety / panic
-        "pal.assert_fail" => Some("rt_panic"),
-        "pal.panic_loc" => Some("rt_panic_loc"),
+        //
+        // The platform layer lives in Mire, under `mire::aux::pal`, and a
+        // macro that reaches for the panic hook names it by that path. The
+        // short spelling is the one the module answers under when it keeps
+        // the `pal` namespace, so both lower to the same runtime hook.
+        "pal.assert.fail" | "mire.aux.pal.assert.fail" => Some("rt_panic"),
+        "pal.panic.loc" | "mire.aux.pal.panic.loc" => Some("rt_panic_loc"),
         _ => None,
     }
 }
@@ -81,7 +100,14 @@ pub(crate) fn compile_pal_builtin(
     }
 }
 
-pub(crate) fn pal_extern_decls() -> Vec<String> {
+/// The declarations of the runtime symbols the compiler may emit.
+///
+/// These are the symbols of the C runtime: the managed allocator, the
+/// string helpers, the collections, the safety checks and the machine
+/// primitives the built-ins lower to. The platform layer is not here — it
+/// is written in Mire, in `mire::pal`, and a program reaches it by loading
+/// it.
+pub(crate) fn runtime_extern_decls() -> Vec<String> {
     vec![
         // ── Runtime helpers ────────────────────────────────────────────
         "declare ptr @rt_get_args(i32, ptr)".to_string(),
@@ -99,74 +125,23 @@ pub(crate) fn pal_extern_decls() -> Vec<String> {
         "declare ptr @rt_u128_to_string(i128)".to_string(),
         "declare i32 @fflush(ptr)".to_string(),
         "declare i64 @abs(i64)".to_string(),
-        "declare double @rt_math_sqrt(double)".to_string(),
-        "declare double @rt_math_pow(double, double)".to_string(),
         "declare i64 @rt_math_round(double)".to_string(),
         "declare i64 @rt_math_floor(double)".to_string(),
         "declare i64 @rt_math_ceil(double)".to_string(),
         "declare ptr @ireru(ptr)".to_string(),
-        // ── PAL v4 — Filesystem ────────────────────────────────────────
-        // Handles are {i32 index, i32 generation} = i64 in LLVM
-        "declare i64 @pal_root_open(ptr)".to_string(),
-        "declare void @pal_root_close(i64)".to_string(),
-        "declare i64 @pal_file_open(i64, ptr, i32)".to_string(),
-        "declare i64 @pal_file_read(i64, ptr, i64)".to_string(),
-        "declare i64 @pal_file_write(i64, ptr, i64)".to_string(),
-        "declare i64 @pal_file_seek(i64, i64, i32)".to_string(),
-        "declare i1 @pal_file_stat(i64, ptr)".to_string(),
-        "declare i64 @pal_file_size(i64)".to_string(),
-        "declare i64 @pal_file_clone(i64)".to_string(),
-        "declare void @pal_file_close(i64)".to_string(),
-        "declare i64 @pal_dir_open(i64, ptr)".to_string(),
-        // NOTE: pal_dir_next returns pal_dir_entry_t (259B, struct-return ABI);
-        // the codegen has no struct-return support. Mire code must use the
-        // safe variants: pal_dir_next_name / pal_dir_next_into.
-        "declare void @pal_dir_close(i64)".to_string(),
-        // ── PAL v4 — Process ───────────────────────────────────────────
-        "declare i64 @pal_proc_create(ptr, i32, i64, i64, i64)".to_string(),
-        "declare i64 @pal_proc_wait(i64)".to_string(),
-        "declare i1 @pal_proc_kill(i64)".to_string(),
-        "declare i64 @pal_proc_stdin(i64)".to_string(),
-        "declare i64 @pal_proc_stdout(i64)".to_string(),
-        "declare i64 @pal_proc_stderr(i64)".to_string(),
-        "declare i64 @pal_proc_transfer(i64)".to_string(),
-        "declare void @pal_proc_close(i64)".to_string(),
-        // ── PAL v4 — Channels ──────────────────────────────────────────
-        "declare i64 @pal_channel_create()".to_string(),
-        "declare i64 @pal_channel_send(i64, ptr, i64)".to_string(),
-        // NOTE: pal_channel_recv returns pal_bytes_t (16B struct returned in
-        // RAX:RDX); the codegen has no struct-return support. Mire code must
-        // use the runtime bridge: rt_channel_recv_into.
-        "declare void @pal_channel_close(i64)".to_string(),
-        // ── PAL v4 — Networking ────────────────────────────────────────
-        "declare i64 @pal_socket_connect(ptr, i16, i32)".to_string(),
-        "declare i64 @pal_listener_bind(i16, i32)".to_string(),
-        "declare i64 @pal_listener_accept(i64)".to_string(),
-        "declare i64 @pal_socket_send(i64, ptr, i64)".to_string(),
-        "declare i64 @pal_socket_recv(i64, ptr, i64)".to_string(),
-        "declare void @pal_socket_close(i64)".to_string(),
-        "declare void @pal_listener_close(i64)".to_string(),
-        // ── PAL v4 — Crypto ────────────────────────────────────────────
-        "declare i64 @pal_secret_create(i64)".to_string(),
-        "declare i64 @pal_secret_export_public(i64)".to_string(),
-        "declare i64 @pal_secret_sign(i64, ptr, i64, ptr, i64)".to_string(),
-        "declare i1 @pal_pubkey_verify(i64, ptr, i64, ptr, i64)".to_string(),
-        "declare void @pal_secret_close(i64)".to_string(),
-        "declare void @pal_pubkey_free(i64)".to_string(),
-        // ── PAL v4 — Stateless Services ────────────────────────────────
-        "declare i64 @pal_time_now_ms()".to_string(),
-        "declare i64 @pal_time_now_ns()".to_string(),
-        "declare i64 @pal_cpu_count()".to_string(),
-        "declare i64 @pal_mem_total()".to_string(),
-        "declare i64 @pal_mem_available()".to_string(),
-        "declare i64 @pal_mem_process()".to_string(),
-        "declare i1 @pal_random_fill(ptr, i64)".to_string(),
-        // ── PAL v4 — Memory ────────────────────────────────────────────
-        "declare ptr @pal_alloc(i64)".to_string(),
-        "declare void @pal_free(ptr)".to_string(),
-        "declare ptr @pal_realloc(ptr, i64)".to_string(),
-        "declare ptr @pal_secure_alloc(i64)".to_string(),
-        "declare void @pal_secure_free(ptr)".to_string(),
+        // ── The machine ─────────────────────────────────────────────────
+        // The primitives the built-ins lower to.
+        "declare i64 @rt_time_now_ms()".to_string(),
+        "declare i64 @rt_time_now_ns()".to_string(),
+        "declare i64 @rt_time_monotonic_ns()".to_string(),
+        "declare i64 @rt_cpu_time_ms()".to_string(),
+        "declare i64 @rt_cpu_count()".to_string(),
+        "declare i64 @rt_mem_total()".to_string(),
+        "declare i64 @rt_mem_available()".to_string(),
+        "declare i64 @rt_mem_process()".to_string(),
+        "declare i1 @rt_random_fill(ptr, i64)".to_string(),
+        "declare ptr @rt_alloc(i64)".to_string(),
+        "declare void @rt_free(ptr)".to_string(),
         // ── Safety (spans) ────────────────────────────────────────────
         "declare void @rt_panic(ptr)".to_string(),
         "declare void @rt_panic_loc(ptr, i64, i64, ptr)".to_string(),

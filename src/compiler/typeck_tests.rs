@@ -663,13 +663,13 @@ fn integer_literal_range_validation_does_not_scan_unrelated_scope_bindings() {
 
 #[test]
 fn unimplemented_builtin_fallback_has_a_direct_type_error() {
-    let source = "pub fn main: () { fs_write() }\n";
+    let source = "pub fn main: () { strings.concat() }\n";
     let mut program = parse(source).expect("source should parse");
 
     let error = check_program_types(&mut program, source)
         .expect_err("unimplemented builtin must not pass type checking");
     assert!(
-        error.to_string().contains("fs_write")
+        error.to_string().contains("strings.concat")
             && error.to_string().contains("no compiler lowering"),
         "expected a direct unsupported-builtin diagnostic, got: {error}"
     );
@@ -678,7 +678,7 @@ fn unimplemented_builtin_fallback_has_a_direct_type_error() {
 #[test]
 fn loaded_function_can_override_an_unimplemented_builtin_name() {
     let source =
-        "pub fn fs_write: () :i64 { return 1 }\npub fn main: () { set result = fs_write() }\n";
+        "pub fn strings::concat: () :i64 { return 1 }\npub fn main: () { set result = strings::concat() }\n";
     let mut program = parse(source).expect("source should parse");
 
     check_program_types(&mut program, source)
@@ -1103,4 +1103,35 @@ fn a_return_with_a_value_is_unaffected() {
     let source = "pub fn f: (v :i64) :i64 {\nreturn v\n}\n";
     let mut program = parse(source).expect("parse should succeed");
     check_program_types(&mut program, source).expect("returning a value is fine");
+}
+
+// ── Conflicting `extern fn` declarations ──────────────────────────────
+//
+// The function table keys by name, so two packages that declare the same C
+// symbol with different Mire types silently overwrite each other. The first
+// declaration loaded used to lose, and the second package was type-checked
+// against a prototype it never wrote: a `ptr` return became `&str`, and a
+// pointer comparison then failed with "cannot compare Ref with I64" pointing
+// at the innocent call site. The conflict has to be reported at the second
+// declaration instead.
+
+#[test]
+fn rejects_extern_redeclaration_with_a_different_signature() {
+    let source = "extern fn pal_env_get: (name: &str) :ptr lib \"c\"\nextern fn pal_env_get: (name: &str) :&str lib \"c\"\n\npub fn main: () {\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("conflicting extern declarations must be rejected");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("pal_env_get") && message.contains("different signature"),
+        "error should name the symbol and the conflict: {message}"
+    );
+}
+
+#[test]
+fn accepts_identical_extern_redeclaration() {
+    let source = "extern fn rt_dup_ok: (a: i64) :i64 lib \"c\"\nextern fn rt_dup_ok: (a: i64) :i64 lib \"c\"\n\npub fn main: () {\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    check_program_types(&mut program, source)
+        .expect("identical redeclarations are the same prototype and must pass");
 }

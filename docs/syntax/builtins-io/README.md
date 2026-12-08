@@ -1,4 +1,4 @@
-// Built-in I/O Primitives
+# Built-in I/O Primitives
 
 ## dasu (Print)
 
@@ -49,7 +49,7 @@ dasu(result)  // "hello\n"
 - `proc::run::output(cmd, args) :str`
 - argv-safe, NO shell
 - Returns stdout as string
-- Stderr not captured (use `output_cwd` for merge)
+- Stderr not captured (use `output::cwd` for merge)
 
 ## proc::run::spawn (Async Process)
 
@@ -73,34 +73,34 @@ set result = proc::run::shell("echo hello | grep hello")
 - Uses `/bin/sh -c`
 - Use sparingly (security)
 
-## proc::run::output_cwd (With Working Dir)
+## proc::run::output::cwd (With Working Dir)
 
 ```mire
-set result = proc::run::output_cwd("git" ["status"] "/path/to/repo" true)
+set result = proc::run::output::cwd("git" ["status"] "/path/to/repo" true)
 ```
 
-- `proc::run::output_cwd(cmd, args, cwd, merge_err) :str`
+- `proc::run::output::cwd(cmd, args, cwd, merge_err) :str`
 - `cwd` - working directory (optional)
 - `merge_err` - merge stderr into stdout
 
-## proc::run::last_exit (Exit Code)
+## proc::run::last::exit (Exit Code)
 
 ```mire
 proc::run::output("false" [])
-set code = proc::run::last_exit()  // 1
+set code = proc::run::last::exit()  // 1
 ```
 
-- `proc::run::last_exit() :i64`
+- `proc::run::last::exit() :i64`
 - Returns exit code of last `proc::run::*` call
 - Only valid immediately after
 
-## proc::run::read_line (TTY Input)
+## proc::run::read::line (TTY Input)
 
 ```mire
-set answer = proc::run::read_line()  // "y" or "n"
+set answer = proc::run::read::line()  // "y" or "n"
 ```
 
-- `proc::run::read_line() :str`
+- `proc::run::read::line() :str`
 - Reads from `/dev/tty` directly
 - Returns `"y"` in non-interactive contexts
 
@@ -125,35 +125,37 @@ async::channel::close(ch)
 ```mire
 load kioto::fs
 
-// Read entire file
+// Read the whole file
 set content = fs::read("file.txt")
 
-// Write file
+// Write the file
 fs::write("file.txt", "content")
 
-// Append
-fs::append("file.txt", "more")
-
-// Binary
-set bytes = fs::read_bytes("file.bin")
-fs::write_bytes("file.bin", bytes)
+// Create a file, or open it for appending
+set handle = fs::open::create("file.txt")
+set other = fs::open::append("file.txt")
 ```
+
+- The content of a file is a string, and the reads are binary safe
+- There is no separate "bytes" call: a file is read with `fs::read` and
+  written with `fs::write`
+- `fs::open::*` gives a handle that is read or written in pieces
 
 ## Stdio Channels
 
 ```mire
 load kioto::proc
 
-set proc = proc::create("cat" [])
-set stdin = proc::stdin(proc)
-set stdout = proc::stdout(proc)
-set stderr = proc::stderr(proc)
+// Start a process
+set child = proc::run::create("cat" [] 0 (-1) (-1) (-1))
 
-// Write to stdin
-proc::write(stdin, "input")
+// The streams of the process
+set stdin = proc::stream::input(child)
+set stdout = proc::stream::output(child)
+set stderr = proc::stream::error(child)
 
-// Read from stdout
-set output = proc::read(stdout)
+// Wait for it and read the exit code
+set code = proc::wait(child)
 ```
 
 ## Printing Patterns
@@ -169,9 +171,9 @@ dasu("Result: {result}")
 dasu("Line 1\nLine 2")
 
 // Formatted numbers
-dasu("Value: " + strings::from_i64(x))
-dasu("Value: " + strings::from_f64(y))
-dasu("Flag: " + strings::from_bool(flag))
+dasu("Value: " + strings::from::i64(x))
+dasu("Value: " + strings::from::f64(y))
+dasu("Flag: " + strings::from::bool(flag))
 ```
 
 ## Key Points

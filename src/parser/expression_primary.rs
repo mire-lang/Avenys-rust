@@ -215,11 +215,11 @@ impl Parser {
                         data_type: DataType::Str,
                     });
                 }
-                if self.check_double_colon() && Self::is_member_name_token(self.peek_n(2).ttype) {
+                if self.check_double_colon() && self.is_member_name_token(&self.peek_n(2)) {
                     let mut full_name = name.clone();
                     while self.check(TokenType::Colon)
                         && self.peek_n(1).ttype == TokenType::Colon
-                        && Self::is_member_name_token(self.peek_n(2).ttype)
+                        && self.is_member_name_token(&self.peek_n(2))
                     {
                         self.advance(); // first :
                         self.advance(); // second :
@@ -468,37 +468,68 @@ impl Parser {
     }
 
     fn check_keyword_ident(&self) -> bool {
-        matches!(
-            self.peek().ttype,
+        let ttype = self.peek().ttype;
+        if matches!(
+            ttype,
             TokenType::NewKw
-                  | TokenType::DropKw
-                  | TokenType::MoveKw
-                  | TokenType::OwnKw
-                  | TokenType::Set
-                  | TokenType::To
-                  // `in` reaches an expression in one position only: the head of
-                  // a namespaced call, as in `in::line()`. The membership operator
-                  // and the `for ... in` clause both consume the token themselves
-                  // — the operator after a complete left operand, the clause via
-                  // expect(TokenType::In) — so neither can be mistaken for a name.
-                  | TokenType::In
+                | TokenType::DropKw
+                | TokenType::MoveKw
+                | TokenType::OwnKw
+                | TokenType::Set
+                | TokenType::To
+                // `in` reaches an expression in one position only: the head of
+                // a namespaced call, as in `in::line()`. The membership operator
+                // and the `for ... in` clause both consume the token themselves
+                // — the operator after a complete left operand, the clause via
+                // expect(TokenType::In) — so neither can be mistaken for a name.
+                | TokenType::In
+        ) {
+            return true;
+        }
+        // A keyword heads a path when `::` follows it: `is::nan(x)` is a call
+        // to a member of the `is` namespace, and the `is` operator — which
+        // needs a complete left operand — cannot sit at the head of an
+        // expression. The keywords that begin a statement or an expression of
+        // their own are not paths, and the parser keeps its own error for
+        // them.
+        Self::keyword_can_head_path(ttype)
+            && self.peek_n(1).ttype == TokenType::Colon
+            && self.peek_n(2).ttype == TokenType::Colon
+            && self.is_member_name_token(&self.peek_n(3))
+    }
+
+    /// The keywords that may head a path.
+    ///
+    /// The keywords that start a statement or an expression of their own are
+    /// not in the set: `if::x` is a mistake, not a path, and the parser has a
+    /// better error for it than a path it cannot resolve.
+    fn keyword_can_head_path(ttype: TokenType) -> bool {
+        matches!(
+            ttype,
+            TokenType::Is
+                | TokenType::Of
+                | TokenType::As
+                | TokenType::At
+                | TokenType::Find
+                | TokenType::Cons
+                | TokenType::Mut
+                | TokenType::Const
+                | TokenType::Unsafe
+                | TokenType::Asm
+                | TokenType::Extends
+                | TokenType::Super
+                // `load` is a statement, but at the head of an expression it
+                // can only be a path: the statement form is `load <path>`,
+                // and the loader never sees a `::` there.
+                | TokenType::Load
         )
     }
 
     fn parse_keyword_identifier(&mut self) -> Expression {
         let token = self.peek();
-        let name = match token.ttype {
-            TokenType::NewKw => "new",
-            TokenType::DropKw => "drop",
-            TokenType::MoveKw => "move",
-            TokenType::OwnKw => "own",
-            TokenType::Set => "set",
-            TokenType::To => "to",
-            TokenType::In => "in",
-            _ => unreachable!(),
-        };
+        let name = self.token_surface(token.clone());
         self.advance();
-        identifier_expr_with_pos(name, token.line, token.column)
+        identifier_expr_with_pos(&name, token.line, token.column)
     }
 
     fn check_lifecycle_expression_prefix(&self) -> bool {

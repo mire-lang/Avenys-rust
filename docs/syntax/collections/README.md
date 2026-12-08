@@ -1,88 +1,91 @@
-// Collections
+# Collections
 
 ## Vectors (`vec[T]`)
 
 Dynamic arrays, heap-allocated.
 
 ```mire
+load mire::vec
+
 // Creation
 set v = [] :vec[i64] mut
 set v = [1 2 3] :vec[i64]  // Immutable literal
+set v = vec::with::capacity::i64(8)
 
 // Operations
-vec::push(v, 4)                    // v = [1 2 3 4] (returns new vec)
-vec::push::i64(v, 5)               // Typed variant
-vec::pop(v)                        // Removes last, returns it
-vec::pop::i64(v)
-vec::get(v, 0)                     // Returns value at index
-vec::get::i64(v, 0)
-vec::set(v, 0, 10)                 // v = [10 2 3] (returns new vec)
-vec::set::i64(v, 0, 10)
-vec::len(v)                        // Length
-vec::len::i64(v)
-vec::is_empty(v)                   // Bool
-vec::contains(v, 2)                // Bool
-vec::contains::i64(v, 2)
-vec::slice(v, 1, 3)                // Sub-vector [1..3]
-vec::filter::i64(v, (x) => x > 2)  // Filter
-vec::map::i64_i64(v, (x) => x * 2) // Map
-vec::fold::i64(v, 0, (a b) => a + b) // Reduce
-vec::find::i64(v, (x) => x > 2)    // First matching
-vec::reverse(v)                    // Reverse in place
-vec::unique(v)                     // Remove duplicates
-vec::concat(v1, v2)                // Concatenate
+vec::push::i64(v, 4)         // Returns a new vector
+vec::pop::i64(v)             // Removes the last one, returns it
+vec::get::i64(v, 0)          // The value at an index
+vec::set::i64(v, 0, 10)      // Returns a new vector
+vec::len(v)                  // The length
+vec::first::i64(v)           // The first value
+vec::last::i64(v)            // The last value
+vec::contains::i64(v, 2)     // Whether the value is there
+vec::index::i64(v, 2)        // The index of the value, or -1
+vec::remove(v, 0)            // Removes an index
+vec::clear(v)                // Empties the vector
+vec::sort(v)                 // Sorts in place
+vec::reverse(v)              // Returns the vector reversed
+vec::unique(v)               // Returns the vector without duplicates
+vec::slice(v, 1, 3)          // The sub-vector [1..3]
+vec::flatten(v)              // Flattens a vector of vectors
+vec::concat(v1, v2)          // Appends the second one
+vec::clone(v)                // Copies the vector
+vec::binary::search(v, 2)    // Searches a sorted vector
+vec::join(v, ", ")           // Joins the values into a string
 ```
 
-##// Method Syntax (Sugar)
+- The functions that carry a value take the type of that value: `push::i64`,
+  `get::str`, `set::str`, ...
+- A function that changes the vector returns the new one; the caller keeps
+  the old value until it assigns the result.
+
+### Method Syntax (Sugar)
 
 ```mire
 set v = [1 2 3] :vec[i64] mut
-v.push(4)              // vec::push(v, 4)
-v.get(0)               // vec::get(v, 0)
+v.push(4)              // vec::push::i64(v, 4)
+v.get(0)               // vec::get::i64(v, 0)
 v.len()                // vec::len(v)
-v.contains(2)          // vec::contains(v, 2)
-v.filter((x) => x > 2) // vec::filter(v, ...)
+v.contains(2)          // vec::contains::i64(v, 2)
 ```
 
-- Parser normalizes `v.method()` -> `vec::method(v)`
-- Overloads resolved by receiver type
+- The compiler resolves the receiver and picks the function that fits
+- The name of the method says the namespace it belongs to, and the segments
+  are joined with `::`: `v.push::i64(4)`
 
 ## Maps (`map[K V]`)
 
 Hash maps, heap-allocated.
 
 ```mire
+load mire::map
+
 // Creation
 set m = {} :map[str i64] mut
-set m = {"a": 1, "b": 2} :map[str i64]
 
 // Operations
-map::set(m, "c", 3)           // Returns new map
-map::set::str(m, "c", 3)
-map::get(m, "a")              // Returns value or panics
-map::get::str(m, "a")
-map::get_or(m, "z", 0)        // With default
-map::has(m, "a")              // Bool
-map::has::str(m, "a")
-map::remove(m, "a")           // Removes key, returns unit
-map::keys(m)                  // vec[str]
-map::values(m)                // vec[i64]
-map::values::i64(m)
-map::entries(m)               // vec[tuple[str i64]]
-map::len(m)                   // Size
-map::is_empty(m)              // Bool
-map::merge(m1, m2)            // Merge (m2 wins conflicts)
-map::clear(m)                 // Empty map
+map::set::i64(m, "c", 3)       // Returns a new map
+map::get::i64(m, "a")          // The value of a key
+map::get::str(m, "a")          // A string value
+map::has(m, "a")               // Whether the key is there
+map::remove(m, "a")            // Removes the key
+map::keys(m)                   // The keys
+map::values::i64(m)            // The values
+map::entries(m)                // The entries
+map::len(m)                    // The size
+map::is::empty(m)              // Whether it has no keys
+map::merge(m1, m2)             // Merges the second one into the first
 ```
 
-##// Method Syntax
+### Method Syntax
 
 ```mire
-set m = {"a": 1} :map[str i64] mut
-m.set("b", 2)           // map::set(m, "b", 2)
-m.get("a")              // map::get(m, "a")
-m.has("a")              // map::has(m, "a")
-m.len()                 // map::len(m)
+set m = {} :map[str i64] mut
+m.set::i64("b", 2)       // map::set::i64(m, "b", 2)
+m.get::i64("a")          // map::get::i64(m, "a")
+m.has("a")               // map::has(m, "a")
+m.len()                  // map::len(m)
 ```
 
 ## Arrays (`arr[T N]`)
@@ -90,15 +93,22 @@ m.len()                 // map::len(m)
 Fixed-size, stack-allocated, compile-time length.
 
 ```mire
+load mire::arr
+
 set arr = [1 2 3 4 5] :arr[i64 5]
 
 // Access
 set x = arr at 2        // Index (bounds checked)
 set x = arr[2]          // Same
 
-// Properties
-arr.len()               // Returns N (compile-time constant)
-// Note: len() on array returns 1 (size of array as value), not N
+// Operations
+arr::len(arr)           // The length
+arr::first::i64(arr)    // The first value
+arr::last::i64(arr)     // The last value
+arr::contains::i64(arr 2)
+arr::index::of::i64(arr 2)
+arr::reverse::i64(arr)
+arr::join(arr ", ")
 ```
 
 - Length part of type: `arr[i64 5]` != `arr[i64 4]`
@@ -128,11 +138,11 @@ set list = List::Cons(1, box(List::Cons(2, box(List::Nil))))
 
 ## Common Patterns
 
-##// Iteration
+### Iteration
 
 ```mire
 for item in vec {
-    dasu(str::from_i64(item))
+    dasu(str::from::i64(item))
 }
 
 for item, idx in vec {
@@ -140,37 +150,26 @@ for item, idx in vec {
 }
 ```
 
-##// Chaining
+### Chaining
+
+The functions that change a vector return the new one, so a chain is a
+sequence of calls where each one takes the result of the previous:
 
 ```mire
-set result = vec
-    .filter((x) => x > 0)
-    .map((x) => x * 2)
-    .fold(0, (a b) => a + b)
+set result = vec::reverse(vec::unique(v))
 ```
 
-##// Performance Notes
+## Performance Notes
 
 | Operation | Vec | Map | Array |
 |-----------|-----|-----|-------|
-| Push/Insert | Amortized O(1) | O(1) avg | N/A |
-| Get/Index | O(1) | O(1) avg | O(1) |
-| Remove | O(n) | O(1) avg | N/A |
-| Iterate | O(n) | O(n) | O(n) |
-| Memory | Contiguous | Hash table | Stack |
+| Read by index | O(1) | — | O(1) |
+| Append | O(n) | — | — |
+| Insert/remove | O(n) | — | O(n) |
+| Search | O(n) | O(1) avg | O(n) |
+| Memory | heap | heap | stack |
 
-## Type Parameters
-
-```mire
-// Vec of vectors
-set matrix = [] :vec[vec[i64]] mut
-
-// Map with vec values
-set groups = {} :map[str vec[i64]] mut
-
-// Nested generics
-set complex = Box[vec[map[str i64]]](value: [])
-```
-
-- All collections support nested generics
-- Type inference works in most cases
+- Vector append copies the buffer; reserve capacity with
+  `vec::with::capacity::i64` when the size is known
+- Map operations hash the key
+- Arrays live in the stack frame and are copied on assignment
