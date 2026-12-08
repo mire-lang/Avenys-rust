@@ -61,34 +61,34 @@ the layer's own surface is one file.
 
 | category | what it covers |
 |----------|----------------|
-| `mire::pal::sbx` | the sandbox policy: `permit`, `set_root`, `root`, `set_tool_home`, `tool_home`, `set_unsafe`, `unsafe_depth`, `reason`, `reason_text`, `detail` |
-| `mire::pal::err` | the last error: `last`, `last_message`, `text(code)`, `clear` |
+| `mire::pal::sbx` | the sandbox policy: `reason::allowed`, `reason::no::root`, `reason::absolute`, `reason::escape`, `reason::traversal`, `reason::symlink`, `set::root`, `root`, `set::tool::home`, `tool::home`, `set::unsafe`, `unsafe::depth`, `reason`, `reason::text`, `detail`, `permit`, `permit::or::error` |
+| `mire::pal::err` | the last error: `last`, `last::message`, `text` |
 | `mire::pal::backend` | the backend registry: `register` |
-| `mire::pal::mem` | the heap and the memory counters: `alloc`, `realloc`, `free`, `reserve`, `release`, `total`, `available`, `process`, `process_bytes`, `format` |
+| `mire::pal::mem` | the heap and the memory counters: `alloc`, `realloc`, `free`, `reserve`, `release`, `total`, `available`, `process`, `process::bytes`, `format` |
 | `mire::pal::secure` | the wiped heap: `alloc`, `free` |
 | `mire::pal::root` | the directory capability: `open`, `close`, `remove` |
 | `mire::pal::file` | the file capability: `open`, `read`, `write`, `seek`, `size`, `close` |
-| `mire::pal::dir` | the directory capability: `open`, `open_path`, `next_name`, `close` |
-| `mire::pal::fs` | the host filesystem: `exists`, `mkdir`, `rmdir`, `unlink`, `remove`, `read_file`, `read_text`, `write`, `is_file`, `copy`, `move`, `chmod`, and the path helpers `ext`, `dir`, `name` |
-| `mire::pal::proc` | the processes: `spawn`, `spawn_wait`, `capture`, `capture_stdout`, `capture_stderr`, `capture_merged`, `capture_in`, `start`, `start_in`, `start_merged`, `create`, `stdin`, `stdout`, `stderr`, `wait`, `wait_child`, `kill`, `kill_child`, `close`, `close_child`, `shell`, `shell_run`, `shell_status`, `shell_run_status`, `last_exit`, `last_exit_status`, `poll`, `take`, `cancel` |
-| `mire::pal::process` | the process itself: `exit(status)` |
-| `mire::pal::stdin` | the standard input: `read`, `available`, `wait`, `is_tty` |
-| `mire::pal::tty` | the controlling terminal: `read_line(buffer, capacity)` |
-| `mire::pal::stdio` | the standard streams: `write(selector, buffer, length)`, `error(selector)`, `clear_error(selector)` |
-| `mire::pal::io` | `print_err(msg)` |
+| `mire::pal::dir` | the directory capability: `open`, `open::path`, `next::name`, `close` |
+| `mire::pal::fs` | the host filesystem: `exists`, `mkdir`, `rmdir`, `unlink`, `remove`, `read::file`, `read::text`, `write`, `ext`, `dir`, `name`, `is::file`, `copy`, `move`, `chmod` |
+| `mire::pal::proc` | the processes: `spawn::wait`, `capture::stdout`, `capture::stderr`, `merge::stderr`, `last::exit`, `last::exit::status`, `capture`, `capture::in`, `capture::merged`, `start`, `start::in`, `start::merged`, `spawn`, `create`, `stdin`, `stdout`, `stderr`, `close`, `close::child`, `wait`, `wait::child`, `kill`, `kill::child`, `shell::status`, `shell::run::status`, `shell`, `shell::run`, `poll`, `take`, `cancel` |
+| `mire::pal::process` | the process itself: `exit` |
+| `mire::pal::stdin` | the standard input: `read`, `available`, `wait`, `is::tty` |
+| `mire::pal::tty` | the controlling terminal: `read::line` |
+| `mire::pal::stdio` | the standard streams: `write`, `error`, `clear::error` |
+| `mire::pal::io` | the diagnostics output: `print::err` |
 | `mire::pal::env` | the environment: `get`, `all`, `cwd`, `args`, `chdir` |
 | `mire::pal::socket` | the sockets: `tcp`, `udp`, `connect`, `send`, `recv`, `close` |
 | `mire::pal::listener` | the listeners: `tcp`, `udp`, `bind`, `adopt`, `accept`, `send`, `recv`, `close` |
 | `mire::pal::unix` | the Unix-domain sockets: `stream`, `connect`, `bind` |
 | `mire::pal::channel` | the channels: `create`, `send`, `recv`, `wait`, `close` |
-| `mire::pal::secret` | the secret keys: `ed25519`, `x25519`, `create`, `public_key`, `sign`, `bytes`, `close` |
-| `mire::pal::pubkey` | the public keys: `verify`, `bytes`, `close`, `from_bytes`, `from_pem`, `verify_b64`, `verify_file` |
-| `mire::pal::hash` | the digests: `sha256`, `sha512`, `sha256_bytes`, `sha512_bytes`, `sha256_hex`, `sha512_hex`, `sha256_file_hex`, `sha512_file_hex` |
-| `mire::pal::encode` | the encodings: `base64`, `base64_decode`, `hex`, `hex_decode` |
+| `mire::pal::secret` | the secret keys: `ed25519`, `x25519`, `create`, `public::key`, `sign`, `bytes`, `close` |
+| `mire::pal::pubkey` | the public keys: `verify`, `bytes`, `close`, `from::bytes`, `from::pem`, `verify::b64`, `verify::file` |
+| `mire::pal::hash` | the digests: `sha256::bytes`, `sha512::bytes`, `sha256`, `sha512`, `sha256::hex`, `sha512::hex`, `sha256::file::hex`, `sha512::file::hex` |
+| `mire::pal::encode` | the encodings: `base64`, `base64::decode`, `hex`, `hex::decode` |
 | `mire::pal::random` | the entropy: `fill`, `byte` |
 | `mire::pal::thread` | the threads: `join` |
-| `mire::pal::time` | the clock: `now_ms`, `now_ns`, `monotonic_ns`, `mark`, `unix_ms`, `unix_ns`, `process_ns` |
-| `mire::pal::cpu` | the processors: `count`, `time_ms`, `snapshot` |
+| `mire::pal::time` | the clock: `now::ms`, `now::ns`, `monotonic::ns`, `mark`, `unix::ms`, `unix::ns`, `process::ns` |
+| `mire::pal::cpu` | the processors: `count`, `time::ms`, `snapshot` |
 
 The exact signatures are in the files themselves:
 `mire/src/pal/*.mire`.
@@ -145,7 +145,7 @@ is the answer to that, because it does not name an absolute path at all.
 | Root | Source | Purpose |
 |------|--------|---------|
 | Sandbox root | the working directory, captured before the program runs | the project |
-| Tool home | `sbx::set_tool_home(path)`, opt-in | one extra writable subtree, e.g. `~/.owl` |
+| Tool home | `sbx::set::tool::home(path)`, opt-in | one extra writable subtree, e.g. `~/.owl` |
 
 They are separate on purpose. Folding the home directory into the main root
 would hand every program in every project write access to all of it. The tool
@@ -177,13 +177,13 @@ was started in and not the directory the program happens to be in when it asks.
 ```mire
 load mire::pal::sbx
 
-sbx::set_root(path)        // NULL denies every absolute path
+sbx::set::root(path)        // NULL denies every absolute path
 sbx::root()                // the current root
-sbx::set_tool_home(path)   // NULL revokes; the default is no grant
-sbx::tool_home()           // the current grant
+sbx::set::tool::home(path) // NULL revokes; the default is no grant
+sbx::tool::home()          // the current grant
 sbx::permit(path)          // would this be allowed now?
 sbx::reason()              // valid after a denial
-sbx::reason_text()
+sbx::reason::text()
 sbx::detail()              // the path that was denied
 ```
 

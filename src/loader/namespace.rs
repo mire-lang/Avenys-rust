@@ -21,7 +21,7 @@
 //!   reached through another: the assignment is keyed by the resolved file,
 //!   not by the spelling of the `load`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The prefix a module's declarations carry and the canonical spellings a
@@ -45,6 +45,8 @@ pub(crate) struct NamespaceRegistry {
     by_module: HashMap<PathBuf, String>,
     /// Canonical module name -> assigned prefix, for the warning text.
     assigned: HashMap<String, String>,
+    /// Canonical module name -> the spelling without the package root.
+    short_spelling: HashMap<String, String>,
     warnings: Vec<String>,
 }
 
@@ -122,12 +124,48 @@ impl NamespaceRegistry {
         }
         self.assigned
             .insert(canonical_full.to_string(), prefix.clone());
+        if !canonical_short.is_empty() {
+            self.short_spelling
+                .insert(canonical_full.to_string(), canonical_short.to_string());
+        }
         self.by_module.insert(module.to_path_buf(), prefix.clone());
 
         NamespaceAssignment {
             prefix,
             renamed: candidate_taken,
         }
+    }
+
+    /// The canonical spellings a reference may use, mapped to the prefix the
+    /// module actually carries.
+    ///
+    /// A module stays reachable under its canonical path even when another
+    /// module took the short name first: `kioto.crypto.encode.base64` names
+    /// the base64 module of Kioto's crypto package, and the module answers
+    /// under whatever prefix it was assigned. The map is what turns the
+    /// spelling a program wrote into the name the symbol carries.
+    ///
+    /// A canonical spelling without the package root is left out when another
+    /// module already owns it as its prefix: the short name means that module,
+    /// and the loser is still reachable through its full spelling.
+    pub(crate) fn alias_map(&self) -> HashMap<String, String> {
+        let mut aliases = HashMap::new();
+        for (full, prefix) in &self.assigned {
+            aliases.insert(full.clone(), prefix.clone());
+        }
+        let prefixes: HashSet<&String> = self.assigned.values().collect();
+        for (full, prefix) in &self.assigned {
+            let Some(short) = self.short_spelling.get(full) else {
+                continue;
+            };
+            if prefixes.contains(short) && short != prefix {
+                // Another module owns the spelling as its prefix. The short
+                // name means that module.
+                continue;
+            }
+            aliases.insert(short.clone(), prefix.clone());
+        }
+        aliases
     }
 
     fn unique_prefix(&self, base: &str) -> String {
@@ -308,5 +346,54 @@ mod tests {
 
         // A file outside the project root has no path to name it by.
         assert_eq!(local_canonical_spelling(root, Path::new("/elsewhere/fs.mire")), None);
+    }
+
+    #[test]
+    fn a_canonical_path_maps_to_the_prefix_the_module_carries() {
+        let mut registry = NamespaceRegistry::new();
+        // The platform layer's `encode` category takes the short name first.
+        assign(&mut registry, "/a/pal/encode.mire", "encode", "pal.encode", "mire.pal.encode");
+        // Kioto's crypto package reaches its base64 module under a nested
+        // canonical path, and that module keeps a short prefix of its own.
+        let base64 = assign(
+            &mut registry,
+            "/b/crypto/encode/base64.mr",
+            "base64",
+            "crypto.encode.base64",
+            "kioto.crypto.encode.base64",
+        );
+        assert_eq!(base64.prefix, "base64");
+
+        let aliases = registry.alias_map();
+        assert_eq!(aliases.get("mire.pal.encode"), Some(&"encode".to_string()));
+        assert_eq!(
+            aliases.get("pal.encode"),
+            Some(&"encode".to_string())
+        );
+        assert_eq!(
+            aliases.get("kioto.crypto.encode.base64"),
+            Some(&"base64".to_string())
+        );
+        assert_eq!(
+            aliases.get("crypto.encode.base64"),
+            Some(&"base64".to_string())
+        );
+    }
+
+    #[test]
+    fn a_short_spelling_owned_by_another_module_is_not_an_alias() {
+        let mut registry = NamespaceRegistry::new();
+        // The first module keeps `fs`.
+        assign(&mut registry, "/a/fs.mr", "fs", "fs", "kioto.fs");
+        // A second package has an `fs` module of its own and loses the name.
+        let other = assign(&mut registry, "/b/fs.mr", "fs", "fs", "other.fs");
+        assert_eq!(other.prefix, "other.fs");
+
+        let aliases = registry.alias_map();
+        // `fs` means the module that kept it, so it is not an alias for the
+        // loser; the loser's full spelling still reaches it.
+        assert_eq!(aliases.get("fs"), Some(&"fs".to_string()));
+        assert_eq!(aliases.get("other.fs"), Some(&"other.fs".to_string()));
+        assert_eq!(aliases.get("kioto.fs"), Some(&"fs".to_string()));
     }
 }

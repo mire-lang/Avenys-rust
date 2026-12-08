@@ -52,7 +52,7 @@ strings::pad::left(s, 10, "-")     // "-----hello"
 strings::pad::right(s, 10, "-")    // "hello-----"
 
 // Character access
-strings::char_at(s, 1)             // 'e' (as i64 codepoint)
+strings::char::at(s, 1)             // 'e' (as i64 codepoint)
 
 // Conversions
 strings::from::i64(42)             // "42"
@@ -92,7 +92,7 @@ s.substr(1, 3)
 s.repeat(3)
 s.pad::left(10, "-")
 s.pad::right(10, "-")
-s.char_at(1)
+s.char::at(1)
 s.len()
 s + " world"           // strings::concat(s, " world")
 ```
@@ -172,12 +172,12 @@ strings::to_bool("true")   // true
 set s = "hello"
 
 strings::len(s)        // 5 (byte length = codepoint length for ASCII)
-strings::char_at(s, 1) // 101 ('e' as i64)
+strings::char::at(s, 1) // 101 ('e' as i64)
 
-// For Unicode: len = byte count, char_at = codepoint
+// For Unicode: len = byte count, char::at = codepoint
 set u = "héllo"        // 6 bytes, 5 codepoints
 strings::len(u)        // 6
-strings::char_at(u, 1) // 233 ('é')
+strings::char::at(u, 1) // 233 ('é')
 ```
 
 ## C FFI

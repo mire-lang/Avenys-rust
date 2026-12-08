@@ -691,6 +691,15 @@ impl TypeChecker {
             DataType::Ref { inner } | DataType::RefMut { inner } => inner.as_ref(),
             other => other,
         };
+        // `v.get::i64(1)` spells the type suffix, but the receiver's own type
+        // decides it: the suffix in the call is decoration. A method with more
+        // than one segment keeps them — `v.is::empty()` names the `is.empty`
+        // member of the map namespace, and only a trailing type suffix is
+        // decoration.
+        let method = match method.rsplit_once('.') {
+            Some((head, tail)) if is_type_suffix(tail) => head,
+            _ => method,
+        };
         match receiver {
             DataType::Vector { element_type, .. } => {
                 let e = type_suffix(element_type);
@@ -729,7 +738,7 @@ impl TypeChecker {
                     "get" => format!("map.get.{v}"),
                     "set" => format!("map.set.{v}"),
                     "values" => format!("map.values.{v}"),
-                    "is_empty" => "map.is.empty".to_string(),
+                    "is.empty" => "map.is.empty".to_string(),
                     _ => return None,
                 };
                 Some(name)
@@ -740,20 +749,20 @@ impl TypeChecker {
                     "contains" => "str.contains",
                     "index" => "str.index",
                     "replace" => "str.replace",
-                    "replace_first" => "str.replace.first",
-                    "starts_with" => "str.starts.with",
-                    "ends_with" => "str.ends.with",
+                    "replace.first" => "str.replace.first",
+                    "starts.with" => "str.starts.with",
+                    "ends.with" => "str.ends.with",
                     "trim" => "str.trim",
                     "strip" => "str.strip",
-                    "to_upper" => "str.upper",
-                    "to_lower" => "str.lower",
-                    "pad_left" => "str.pad.left",
-                    "pad_right" => "str.pad.right",
+                    "upper" => "str.upper",
+                    "lower" => "str.lower",
+                    "pad.left" => "str.pad.left",
+                    "pad.right" => "str.pad.right",
                     "split" => "str.split",
                     "substr" => "str.substr",
                     "repeat" => "str.repeat",
                     "copy" => "str.copy",
-                    "is_empty" => "str.is.empty",
+                    "is.empty" => "str.is.empty",
                     "concat" => "str.concat",
                     _ => return None,
                 }
@@ -762,10 +771,10 @@ impl TypeChecker {
             DataType::Maybe { inner } => {
                 let e = type_suffix(inner);
                 let name = match method {
-                    "is_some" => return Some("maybe.is_some".to_string()),
-                    "is_none" => return Some("maybe.is_none".to_string()),
+                    "is.some" => return Some("maybe.is.some".to_string()),
+                    "is.none" => return Some("maybe.is.none".to_string()),
                     "unwrap" => format!("maybe.unwrap.{e}"),
-                    "unwrap_or" => format!("maybe.unwrap_or.{e}"),
+                    "unwrap.or" => format!("maybe.unwrap.or.{e}"),
                     _ => return None,
                 };
                 Some(name)
@@ -773,6 +782,13 @@ impl TypeChecker {
             _ => None,
         }
     }
+}
+
+/// Whether a segment of a method name is a type suffix.
+///
+/// The suffix is decoration: the receiver's own type picks the overload.
+fn is_type_suffix(segment: &str) -> bool {
+    matches!(segment, "i64" | "str" | "f64" | "ptr" | "bool" | "char")
 }
 
 fn type_suffix(t: &DataType) -> &'static str {

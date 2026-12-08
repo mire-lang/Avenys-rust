@@ -211,29 +211,42 @@ impl TypeChecker {
         // PAL panic functions are always available without requiring
         // `load mire::aux::pal`. They are used by the compiler for unreachable
         // code paths and by test infrastructure.
-        ctx.functions.insert(
-            "pal.assert_fail".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![DataType::Str],
-                return_type: DataType::None,
-            },
-        );
-        ctx.functions.insert(
-            "pal.panic_loc".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![
-                    DataType::Str,
-                    DataType::I64,
-                    DataType::I64,
-                    DataType::Str,
-                ],
-                return_type: DataType::None,
-            },
-        );
+        //
+        // The names are the canonical ones: the platform layer lives in Mire
+        // under `mire::aux::pal`, and a macro that reaches for the panic hook
+        // names it by that path. The short spelling is the one the module
+        // answers under when it keeps the `pal` namespace, so both are
+        // registered.
+        for name in [
+            "pal.assert.fail",
+            "mire.aux.pal.assert.fail",
+        ] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![DataType::Str],
+                    return_type: DataType::None,
+                },
+            );
+        }
+        for name in ["pal.panic.loc", "mire.aux.pal.panic.loc"] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![
+                        DataType::Str,
+                        DataType::I64,
+                        DataType::I64,
+                        DataType::Str,
+                    ],
+                    return_type: DataType::None,
+                },
+            );
+        }
         ctx
     }
 

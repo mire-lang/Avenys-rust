@@ -11,8 +11,8 @@ pub fn managed_string_growth_crosses_capacity_classes: () :bool {
         set expected_length += 1
         if strings::len(value) != expected_length { return false }
     }
-    if strings::char_at(value 0) != 120 { return false }
-    if strings::char_at(value 4095) != 120 { return false }
-    if strings::char_at(value 8191) != 120 { return false }
+    if strings::char::at(value 0) != 120 { return false }
+    if strings::char::at(value 4095) != 120 { return false }
+    if strings::char::at(value 8191) != 120 { return false }
     return true
 }

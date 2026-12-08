@@ -404,9 +404,15 @@ pub struct MireDependencies {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MireDependency {
-    Simple { version: String },
+    // The variants are tried in this order on purpose. `Simple` only names
+    // the version, and an untagged enum takes the first variant that fits:
+    // with `Simple` first, a dependency that names a path was read as a
+    // version-only one and the path was dropped, so the dependency resolved
+    // to the installed copy in `~/.owl/libs` instead of the checkout the
+    // manifest points at.
     WithPath { version: String, path: String },
     PathOnly { path: String },
+    Simple { version: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

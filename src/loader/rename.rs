@@ -41,6 +41,7 @@ pub(crate) fn prefix_loaded_statements_scoped(
                 prefix: &prefix,
                 module_symbols: &module_symbols,
                 aliases,
+                deeper_aliases: false,
             };
             statement.statement = renamer.rename_statement(statement.statement, true);
             statement
@@ -149,6 +150,15 @@ pub(crate) struct ModuleRenamer<'a> {
     pub(super) module_symbols: &'a HashSet<String>,
     /// Source spelling → internal prefix, for the modules the file loaded.
     pub(super) aliases: &'a HashMap<String, String>,
+    /// Whether an alias only applies to a name that goes *inside* the module
+    /// the alias names.
+    ///
+    /// The canonical path of a module and the name of a function can be the
+    /// same string: `math.sum` is the sum of the math module and also the
+    /// canonical path of the `math::sum` module. A reference that stops at the
+    /// module's own path names the function, and the alias must leave it
+    /// alone; a reference that goes deeper names something the module holds.
+    pub(super) deeper_aliases: bool,
 }
 
 impl<'a> ModuleRenamer<'a> {
@@ -632,6 +642,10 @@ impl<'a> ModuleRenamer<'a> {
     /// by the `mire.pal.fs` entry and not by a shorter `fs` entry that another
     /// module owns. A local binding of the same name shadows the module: a
     /// variable called `fs` is a value, not a namespace.
+    ///
+    /// With `deeper_aliases` set, only a spelling the name goes *inside* is
+    /// used: `math.sum` names the math module's own sum, not the `math::sum`
+    /// module, and `math.sum.fsum` names a function of that module.
     pub(super) fn apply_alias(&self, name: String, scope_stack: &[HashSet<String>]) -> String {
         if self.aliases.is_empty() {
             return name;
@@ -641,21 +655,31 @@ impl<'a> ModuleRenamer<'a> {
             return name;
         }
 
-        let mut best: Option<(&String, &String)> = None;
-        for (spelling, prefix) in self.aliases {
-            if spelling.is_empty() {
-                continue;
-            }
-            let matches = name == *spelling
-                || (name.starts_with(spelling.as_str())
-                    && name.as_bytes().get(spelling.len()) == Some(&b'.'));
-            if matches && best.map_or(true, |(best_spelling, _)| spelling.len() > best_spelling.len())
-            {
-                best = Some((spelling, prefix));
-            }
-        }
+        let mut matches: Vec<(&String, &String)> = self
+            .aliases
+            .iter()
+            .filter(|(spelling, _)| {
+                if spelling.is_empty() {
+                    return false;
+                }
+                name == **spelling
+                    || (name.starts_with(spelling.as_str())
+                        && name.as_bytes().get(spelling.len()) == Some(&b'.'))
+            })
+            .collect();
+        matches.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
 
-        let Some((spelling, prefix)) = best else {
+        let chosen = if self.deeper_aliases {
+            let name_segments = name.split('.').count();
+            matches
+                .iter()
+                .copied()
+                .find(|(spelling, _)| spelling.split('.').count() < name_segments)
+        } else {
+            matches.first().copied()
+        };
+
+        let Some((spelling, prefix)) = chosen else {
             return name;
         };
         if prefix.is_empty() {
@@ -897,6 +921,54 @@ fn statement_bindings(statement: &Statement) -> Vec<String> {
         _ => {}
     }
     bindings
+}
+
+/// Rewrite the canonical paths a program wrote to the prefixes the modules
+/// were assigned.
+///
+/// A program names a module by the path it knows: `crypto::encode::base64`
+/// is the canonical path of Kioto's base64 module. The module may carry a
+/// shorter prefix when another module claimed the short name first, and the
+/// spelling in the program has to follow it.
+///
+/// The rewrite matters because name lookup strips leading namespaces to find
+/// a symbol, and two modules can answer to the same stripped name. With the
+/// platform layer's `encode` category and Kioto's `crypto::encode` in one
+/// program, `encode.base64.decode` is the platform layer's decoder while
+/// `crypto.encode.base64.decode` is Kioto's. Rewriting the canonical path to
+/// the assigned prefix settles it, because the program said which module it
+/// meant.
+///
+/// Only the program's own file is rewritten. The statements of a loaded module
+/// already carry the prefix the loader gave them, and a name the loader wrote
+/// is the name of a symbol: `math.sum` is the sum of the math module, not the
+/// canonical path of the `math::sum` module, and rewriting it would send the
+/// call to the wrong body.
+pub(crate) fn apply_namespace_aliases(
+    statements: Vec<ExpandedStatement>,
+    aliases: &HashMap<String, String>,
+    program_file: &Path,
+) -> Vec<ExpandedStatement> {
+    if aliases.is_empty() {
+        return statements;
+    }
+    let no_symbols: HashSet<String> = HashSet::new();
+    statements
+        .into_iter()
+        .map(|mut statement| {
+            if statement.origin != program_file {
+                return statement;
+            }
+            let renamer = ModuleRenamer {
+                prefix: "",
+                module_symbols: &no_symbols,
+                aliases,
+                deeper_aliases: true,
+            };
+            statement.statement = renamer.rename_statement(statement.statement, true);
+            statement
+        })
+        .collect()
 }
 
 #[cfg(test)]

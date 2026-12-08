@@ -566,11 +566,7 @@ impl TypeChecker {
                 if let Some((receiver_name, method)) = name.split_once('.')
                     && let Some((receiver_ty, _)) = self.lookup_var(receiver_name)
                 {
-                    let base_method = method
-                        .split_once('.')
-                        .map(|(base, _)| base)
-                        .unwrap_or(method);
-                    if let Some(target) = Self::builtin_method_target(&receiver_ty, base_method) {
+                    if let Some(target) = Self::builtin_method_target(&receiver_ty, method) {
                         let receiver = Expression::Identifier(Identifier {
                             name: receiver_name.to_string(),
                             data_type: receiver_ty.clone(),

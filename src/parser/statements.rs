@@ -133,13 +133,27 @@ impl Parser {
             TokenType::Load => {
                 if self.peek_n(1).ttype == TokenType::Bang {
                     self.parse_load_bang_statement()
+                } else if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
                 } else {
                     self.parse_load_statement()
                 }
             }
             TokenType::Module => self.parse_module_statement(),
-            TokenType::Set => self.parse_set_statement(),
-            TokenType::Cons => self.parse_cons_statement(),
+            TokenType::Set => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_set_statement()
+                }
+            }
+            TokenType::Cons => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_cons_statement()
+                }
+            }
             TokenType::Use => {
                 // use always produces an expression statement (side-effect call).
                 // use dasu("hello"), use foo(), use pipeline => ...
@@ -166,7 +180,13 @@ impl Parser {
             TokenType::Impl => self.parse_impl_statement(),
             TokenType::Enum => self.parse_enum_statement(Visibility::Private),
             TokenType::Extern => self.parse_extern_statement(),
-            TokenType::Unsafe => self.parse_unsafe_statement(),
+            TokenType::Unsafe => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_unsafe_statement()
+                }
+            }
             TokenType::Asm => self.parse_asm_statement(),
             TokenType::If => self.parse_if_statement(),
             TokenType::While => self.parse_while_statement(),
@@ -201,6 +221,15 @@ impl Parser {
             self.peek_n(1).ttype,
             TokenType::Ident | TokenType::Dot | TokenType::StrLit
         )
+    }
+
+    /// Whether the keyword at the head of the statement heads a path.
+    ///
+    /// `set` is the assignment keyword and `load` the loader, but the standard
+    /// library also has a `set` namespace, so `set::error(...)` is a call. The
+    /// `::` tells the two apart: an assignment target is a name, never a path.
+    fn keyword_heads_path(&self) -> bool {
+        self.peek_n(1).ttype == TokenType::Colon && self.peek_n(2).ttype == TokenType::Colon
     }
 
     fn parse_set_statement(&mut self) -> Result<Statement> {

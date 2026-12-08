@@ -2,6 +2,15 @@
 
 ## 4.4.49 - 2026-12-04
 
+### Added
+- **Hierarchical names in the parser.** A path segment may be any word, and
+  the segments are joined with `::`, so a function is named by the namespace
+  it belongs to: `pal::panic::loc`, `vec::push::i64`, `fs::read::file`. The
+  parser accepts a keyword as a segment — `of`, `at`, `as`, `find`, `in`,
+  `is`, `to`, `set`, `unsafe` and `load` are words a name may use — because a
+  namespace is named after what it does and the words of the language are the
+  words of the domain.
+
 ### Removed
 - **The C platform layer.** `src/pal/` is gone: the header, the Linux and
   WASI backends, the dispatch layer and the generated extern inventory. The
@@ -22,6 +31,10 @@
   namespace, each with a one-line help, and each exposes `version()` on its
   own. The report used to be a banner of the runtime tier, the registry and
   the dependencies.
+- **A call to a hierarchical name is normalized.** The declarations keep the
+  `::` of the name, and a call spells it the same way; the compiler turns it
+  into the dotted form the symbol carries, so `pal::panic::loc(...)` and
+  `pal.panic.loc(...)` name the same function.
 - **The compiler no longer links LLVM.** `inkwell` was declared in
   `Cargo.toml` but never used in the source; depending on it pulled in
   `llvm-sys` and pinned the build to one LLVM major version. The compiler only
