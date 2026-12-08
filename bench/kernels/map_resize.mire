@@ -10,7 +10,7 @@ pub fn main: () :i32 {
     set i = 0 :i64 mut
     // Insert 20000 keys, triggering multiple resizes
     while i < 20000 {
-        set k = str::concat_literal_i64("resize_key" i)
+        set k = str::concat::literal::i64("resize_key" i)
         set m = map::set::i64(m k i)
         set seed = (seed + i) % 1000003
         set i += 1
@@ -18,7 +18,7 @@ pub fn main: () :i32 {
     // Verify by reading all keys
     set i = 0 :i64 mut
     while i < 20000 {
-        set k = str::concat_literal_i64("resize_key" i)
+        set k = str::concat::literal::i64("resize_key" i)
         set v = map::get::i64(m k)
         set seed = (seed + v) % 1000003
         set i += 1
