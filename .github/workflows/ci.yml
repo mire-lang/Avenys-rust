@@ -75,6 +75,19 @@ jobs:
           cp -a "$GITHUB_WORKSPACE/mire-src" "$HOME/.owl/libs/mire"
           cp -a kioto-src "$HOME/.owl/libs/kioto"
 
+      # The manifest names its dependencies by a path relative to the project
+      # (`../mire`, `../kioto`), the way the packages sit next to each other
+      # in a working tree. The checkouts are called `mire-src` and `kioto-src`
+      # so they do not collide with the project, so the layout the manifest
+      # describes is laid out here as well. A dependency that names a path is
+      # resolved through that path, and a manifest that names a path the
+      # runner does not have resolves to nothing at all.
+      - name: Lay the dependencies out where the manifest names them
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/../mire" "$GITHUB_WORKSPACE/../kioto"
+          cp -a "$GITHUB_WORKSPACE/mire-src" "$GITHUB_WORKSPACE/../mire"
+          cp -a "$GITHUB_WORKSPACE/kioto-src" "$GITHUB_WORKSPACE/../kioto"
+
       # The native fixtures are built here rather than taken from the tree: a
       # shared object records the sonames of the libraries it was linked
       # against, and the ones checked in were linked against the libraries of
