@@ -197,7 +197,14 @@ fn extract_method_map(program: &Program) -> HashMap<String, HashMap<String, Stri
             let entry = map.entry(norm).or_default();
             for method in methods {
                 if let Statement::Function { name, .. } = method {
-                    entry.insert(name.clone(), format!("{}.{}", type_name, name));
+                    // The declaration may use the hierarchical separator
+                    // (`pub fn is::some`); a call site arrives dotted
+                    // (`value.is.some`), and the MIR symbol is dotted too.
+                    let method_name = canonical_fn_name(name);
+                    entry.insert(
+                        method_name.clone(),
+                        format!("{}.{}", canonical_fn_name(type_name), method_name),
+                    );
                 }
             }
         }

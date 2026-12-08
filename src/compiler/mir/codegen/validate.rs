@@ -8,7 +8,7 @@ const SPECIAL_BARE_CALLS: &[&str] = &[
     "dasu",
     "print",
     "ireru",
-    "env_args",
+    "env.args",
     "call",
     "__if_expr",
     "__do_while",
