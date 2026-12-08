@@ -330,6 +330,11 @@ impl TypeChecker {
     }
 
     /// Check if a macro name is allowed in strict mode.
+    ///
+    /// The allowlist names a macro the way the manifest spells it, and a
+    /// hierarchical name is spelled with `::` there (`assert::eq`), while the
+    /// call site arrives in the dotted form the tables carry (`assert.eq`).
+    /// Both sides are canonicalized before they are compared.
     fn is_macro_allowed(&self, name: &str) -> bool {
         let config = match &self.security_config {
             Some(c) => c,
@@ -341,7 +346,7 @@ impl TypeChecker {
         if config.macros.is_empty() {
             return false;
         }
-        config.macros.iter().any(|allowed| allowed == name)
+        macro_is_allowed(&config.macros, name)
     }
 
     /// Check if `unsafe` is allowed in strict mode.
@@ -715,4 +720,36 @@ impl TypeChecker {
 
 fn type_error(line: usize, column: usize, message: String) -> MireError {
     crate::error::type_error(line, column, message)
+}
+
+/// Whether an allowlist of macro names covers a macro.
+///
+/// The allowlist is written the way a manifest spells a macro, and a
+/// hierarchical name is spelled with `::` there (`assert::eq`), while the
+/// call site arrives in the dotted form the tables carry (`assert.eq`). Both
+/// sides are canonicalized before they are compared.
+fn macro_is_allowed(allowlist: &[String], name: &str) -> bool {
+    let wanted = canonical_fn_name(name);
+    allowlist
+        .iter()
+        .any(|allowed| canonical_fn_name(allowed) == wanted)
+}
+
+#[cfg(test)]
+mod macro_allowlist_tests {
+    use super::macro_is_allowed;
+
+    #[test]
+    fn a_hierarchical_macro_is_allowed_by_its_manifest_spelling() {
+        let allowlist = vec!["assert".to_string(), "assert::eq".to_string()];
+        assert!(macro_is_allowed(&allowlist, "assert.eq"));
+        assert!(macro_is_allowed(&allowlist, "assert"));
+    }
+
+    #[test]
+    fn a_macro_outside_the_allowlist_is_not_allowed() {
+        let allowlist = vec!["assert::eq".to_string()];
+        assert!(!macro_is_allowed(&allowlist, "assert.ne"));
+        assert!(!macro_is_allowed(&allowlist, "dbg"));
+    }
 }
