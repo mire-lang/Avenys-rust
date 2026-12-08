@@ -125,35 +125,37 @@ async::channel::close(ch)
 ```mire
 load kioto::fs
 
-// Read entire file
+// Read the whole file
 set content = fs::read("file.txt")
 
-// Write file
+// Write the file
 fs::write("file.txt", "content")
 
-// Append
-fs::append("file.txt", "more")
-
-// Binary
-set bytes = fs::read_bytes("file.bin")
-fs::write_bytes("file.bin", bytes)
+// Create a file, or open it for appending
+set handle = fs::open::create("file.txt")
+set other = fs::open::append("file.txt")
 ```
+
+- The content of a file is a string, and the reads are binary safe
+- There is no separate "bytes" call: a file is read with `fs::read` and
+  written with `fs::write`
+- `fs::open::*` gives a handle that is read or written in pieces
 
 ## Stdio Channels
 
 ```mire
 load kioto::proc
 
-set proc = proc::create("cat" [])
-set stdin = proc::stdin(proc)
-set stdout = proc::stdout(proc)
-set stderr = proc::stderr(proc)
+// Start a process
+set child = proc::run::create("cat" [] 0 (-1) (-1) (-1))
 
-// Write to stdin
-proc::write(stdin, "input")
+// The streams of the process
+set stdin = proc::stream::input(child)
+set stdout = proc::stream::output(child)
+set stderr = proc::stream::error(child)
 
-// Read from stdout
-set output = proc::read(stdout)
+// Wait for it and read the exit code
+set code = proc::wait(child)
 ```
 
 ## Printing Patterns
@@ -169,9 +171,9 @@ dasu("Result: {result}")
 dasu("Line 1\nLine 2")
 
 // Formatted numbers
-dasu("Value: " + strings::from_i64(x))
-dasu("Value: " + strings::from_f64(y))
-dasu("Flag: " + strings::from_bool(flag))
+dasu("Value: " + strings::from::i64(x))
+dasu("Value: " + strings::from::f64(y))
+dasu("Flag: " + strings::from::bool(flag))
 ```
 
 ## Key Points

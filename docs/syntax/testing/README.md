@@ -135,3 +135,8 @@ pub fn test_heavy: () :bool { ... }
 4. **Ignore flaky tests** - `@[ignore]` with issue reference
 5. **Test edge cases** - zero, empty, max values
 6. **Test error paths** - invalid input, missing files
+
+A test function is named with a phrase, and a phrase is written with
+underscores: the name says what the test checks, and it is not a name a
+program calls. The functions of the API carry `::` between their parts
+instead, because they say which namespace they belong to.

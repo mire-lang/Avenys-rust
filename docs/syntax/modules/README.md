@@ -9,7 +9,7 @@ load kioto::fs
 load mylib::math
 
 // Direct calls (no use! needed)
-set s = str::from_i64(42)
+set s = str::from::i64(42)
 set content = fs::read("file.txt")
 ```
 

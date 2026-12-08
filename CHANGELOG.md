@@ -10,6 +10,17 @@
   `is`, `to`, `set`, `unsafe` and `load` are words a name may use — because a
   namespace is named after what it does and the words of the language are the
   words of the domain.
+- **A macro carries the namespace it belongs to.** A macro is a function with a
+  `!` at the call, and it follows the rule of the rest of the surface:
+  `assert::eq!(actual expected "message")`, `assert::ne!(actual unexpected
+  "message")` and `trace::i64!(value)`. The parser reads the path of the macro
+  before the `!`, so a macro is invoked with the same spelling as a function.
+- **A method of an `impl` block carries `::`.** The name of a method says which
+  namespace it belongs to, the same way a free function does: a method declared
+  `pub fn is::some` is called `value.is::some()`. The signature table kept the
+  raw name while the call arrived with the dotted one, so the method was
+  declared and never found. Both sides are canonicalized now, and the method
+  map the lowering reads is built from the same key.
 
 ### Removed
 - **The C platform layer.** `src/pal/` is gone: the header, the Linux and
@@ -35,6 +46,19 @@
   `::` of the name, and a call spells it the same way; the compiler turns it
   into the dotted form the symbol carries, so `pal::panic::loc(...)` and
   `pal.panic.loc(...)` name the same function.
+- **The builtins that carried an underscore are gone.** The registry of the
+  compiler is a promise: a name in it is accepted by the type checker, so it
+  is part of the surface a program may call. The names with an underscore
+  broke the rule that says a name says which namespace it belongs to, and
+  none of them had a lowering: they were the leftovers of an older design,
+  and the standard library carries the working spellings now. The compiler
+  dropped them — `fs_write`, `fs_read`, `env_set`, `time_sleep_ms`,
+  `proc_exec` and the rest — rather than keeping a promise it cannot keep.
+  A program that called one now gets the ordinary "unknown function"
+  diagnostic instead of a failure at the back end.
+- **`env_args` is `env::args`.** The builtin that hands the arguments of the
+  program to a program follows the rule of the rest of the surface, and the
+  name says which namespace it belongs to.
 - **The compiler no longer links LLVM.** `inkwell` was declared in
   `Cargo.toml` but never used in the source; depending on it pulled in
   `llvm-sys` and pinned the build to one LLVM major version. The compiler only
