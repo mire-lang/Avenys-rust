@@ -663,13 +663,13 @@ fn integer_literal_range_validation_does_not_scan_unrelated_scope_bindings() {
 
 #[test]
 fn unimplemented_builtin_fallback_has_a_direct_type_error() {
-    let source = "pub fn main: () { fs_write() }\n";
+    let source = "pub fn main: () { strings.concat() }\n";
     let mut program = parse(source).expect("source should parse");
 
     let error = check_program_types(&mut program, source)
         .expect_err("unimplemented builtin must not pass type checking");
     assert!(
-        error.to_string().contains("fs_write")
+        error.to_string().contains("strings.concat")
             && error.to_string().contains("no compiler lowering"),
         "expected a direct unsupported-builtin diagnostic, got: {error}"
     );
@@ -678,7 +678,7 @@ fn unimplemented_builtin_fallback_has_a_direct_type_error() {
 #[test]
 fn loaded_function_can_override_an_unimplemented_builtin_name() {
     let source =
-        "pub fn fs_write: () :i64 { return 1 }\npub fn main: () { set result = fs_write() }\n";
+        "pub fn strings::concat: () :i64 { return 1 }\npub fn main: () { set result = strings::concat() }\n";
     let mut program = parse(source).expect("source should parse");
 
     check_program_types(&mut program, source)

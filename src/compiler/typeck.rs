@@ -369,7 +369,10 @@ impl TypeChecker {
                 Statement::Function {
                     name, attributes, ..
                 } if attributes.iter().any(|a| a.name == "macro!") => {
-                    self.macro_names.insert(name.clone());
+                    // The declaration may use the hierarchical separator
+                    // (`pub fn assert::eq`), while a call site arrives dotted
+                    // (`assert::eq!(...)`).
+                    self.macro_names.insert(crate::canonical_fn_name(name));
                 }
                 _ => {}
             }

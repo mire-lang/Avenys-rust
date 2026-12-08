@@ -609,8 +609,8 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 ));
                 extra.push("call i32 @fflush(ptr null)".to_string());
                 String::new()
-            } else if name_opt == Some("env_args") {
-                // env_args() builtin — delegate to runtime
+            } else if name_opt == Some("env.args") {
+                // env::args() builtin — delegate to runtime
                 let result = tmp_result(ctx, "ptr", inst.result);
                 let argc = tmp_extra(ctx, "i32");
                 let argv = tmp_extra(ctx, "ptr");

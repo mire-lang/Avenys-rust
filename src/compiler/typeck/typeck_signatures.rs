@@ -151,10 +151,15 @@ impl TypeChecker {
                                     DataType::StructNamed(type_name.to_string())
                                 };
                             }
+                            // The method may be spelled with the hierarchical
+                            // separator (`pub fn is::some`), while a call site
+                            // always arrives dotted (`value.is.some`). Both the
+                            // table and the lookup use the dotted form.
+                            let method_name = canonical_fn_name(name);
                             let key = if let Some(trait_name) = trait_name {
-                                format!("{}::{}::{}", trait_name, type_name, name)
+                                format!("{}::{}::{}", trait_name, type_name, method_name)
                             } else {
-                                format!("{}.{}", type_name, name)
+                                format!("{}.{}", type_name, method_name)
                             };
                             self.functions.insert(
                                 key,
@@ -275,10 +280,11 @@ impl TypeChecker {
                             && *return_type == DataType::Function
                             && let Some(sig) = self.infer_returned_function_signature(body)
                         {
+                            let method_name = canonical_fn_name(name);
                             let key = if let Some(trait_name) = trait_name {
-                                format!("{}::{}::{}", trait_name, type_name, name)
+                                format!("{}::{}::{}", trait_name, type_name, method_name)
                             } else {
-                                format!("{}.{}", type_name, name)
+                                format!("{}.{}", type_name, method_name)
                             };
                             self.function_return_signatures.insert(key, sig);
                         }
