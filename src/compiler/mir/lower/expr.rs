@@ -794,16 +794,16 @@ impl MirLower {
                 // Handle Maybe[T] builtin methods as inline struct operations
                 if matches!(
                     resolved_name.as_str(),
-                    "maybe.is_some"
-                        | "maybe.is_none"
+                    "maybe.is.some"
+                        | "maybe.is.none"
                         | "maybe.unwrap.i64"
                         | "maybe.unwrap.str"
                         | "maybe.unwrap.f64"
                         | "maybe.unwrap.ptr"
-                        | "maybe.unwrap_or.i64"
-                        | "maybe.unwrap_or.str"
-                        | "maybe.unwrap_or.f64"
-                        | "maybe.unwrap_or.ptr"
+                        | "maybe.unwrap.or.i64"
+                        | "maybe.unwrap.or.str"
+                        | "maybe.unwrap.or.f64"
+                        | "maybe.unwrap.or.ptr"
                 ) {
                     return self.lower_maybe_builtin(&resolved_name, mir_args, data_type, loc);
                 }
@@ -2067,7 +2067,7 @@ impl MirLower {
         };
 
         match name {
-            "maybe.is_some" => {
+            "maybe.is.some" => {
                 // Extract tag (index 0) and compare with 1
                 let tag = self.new_temp();
                 self.func.blocks[self.current_block].push(
@@ -2087,7 +2087,7 @@ impl MirLower {
                 );
                 MirValue::temp(is_some)
             }
-            "maybe.is_none" => {
+            "maybe.is.none" => {
                 // Extract tag (index 0) and compare with 0
                 let tag = self.new_temp();
                 self.func.blocks[self.current_block].push(
@@ -2117,10 +2117,10 @@ impl MirLower {
                 );
                 MirValue::temp(value)
             }
-            "maybe.unwrap_or.i64"
-            | "maybe.unwrap_or.str"
-            | "maybe.unwrap_or.f64"
-            | "maybe.unwrap_or.ptr" => {
+            "maybe.unwrap.or.i64"
+            | "maybe.unwrap.or.str"
+            | "maybe.unwrap.or.f64"
+            | "maybe.unwrap.or.ptr" => {
                 // args[0] = maybe, args[1] = default
                 // Extract tag, if 1 return value, else return default
                 let default = &args[1];

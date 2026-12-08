@@ -28,9 +28,9 @@ pub(crate) fn builtin_to_pal(name: &str) -> Option<&'static str> {
         "floor" => Some("rt_math_floor"),
         "ceil" => Some("rt_math_ceil"),
         // Stateless services (no handles, no structs)
-        "time.now.ms" | "time_unix_ms" => Some("rt_time_now_ms"),
+        "time.now.ms" | "time.unix.ms" => Some("rt_time_now_ms"),
         "time.now.ns" => Some("rt_time_now_ns"),
-        "cpu.count" | "cpu_count" => Some("rt_cpu_count"),
+        "cpu.count" => Some("rt_cpu_count"),
         "mem.total" => Some("rt_mem_total"),
         "mem.available" => Some("rt_mem_available"),
         "mem.process" => Some("rt_mem_process"),
@@ -39,8 +39,13 @@ pub(crate) fn builtin_to_pal(name: &str) -> Option<&'static str> {
         "pal.alloc" => Some("rt_alloc"),
         "pal.free" => Some("rt_free"),
         // Safety / panic
-        "pal.assert_fail" => Some("rt_panic"),
-        "pal.panic_loc" => Some("rt_panic_loc"),
+        //
+        // The platform layer lives in Mire, under `mire::aux::pal`, and a
+        // macro that reaches for the panic hook names it by that path. The
+        // short spelling is the one the module answers under when it keeps
+        // the `pal` namespace, so both lower to the same runtime hook.
+        "pal.assert.fail" | "mire.aux.pal.assert.fail" => Some("rt_panic"),
+        "pal.panic.loc" | "mire.aux.pal.panic.loc" => Some("rt_panic_loc"),
         _ => None,
     }
 }

@@ -230,29 +230,51 @@ impl Parser {
         self.check(TokenType::Colon) && self.peek_n(1).ttype == TokenType::Colon
     }
 
-    pub(super) fn is_member_name_token(ttype: TokenType) -> bool {
-        matches!(
-            ttype,
-            TokenType::Ident
-                | TokenType::Set
-                | TokenType::Cons
-                | TokenType::NewKw
-                | TokenType::DropKw
-                | TokenType::MoveKw
-                | TokenType::OwnKw
-                | TokenType::Is
-                | TokenType::To
-                | TokenType::Find
-                // `in` is a keyword because the membership operator needs one.
-                // The standard library's stdin module is called `in`, so a path
-                // segment may be that keyword: `mire::std::in::line()` is the
-                // canonical path of the stream, and the canonical path of a
-                // module is the spelling that always names it. The operator
-                // and the `for ... in` clause consume the token themselves,
-                // and a segment only follows `::`, so neither can be mistaken
-                // for a name here.
-                | TokenType::In
-        )
+    /// Whether a token may be a segment of a name.
+    ///
+    /// The rule is the one `expect_member_name` applies: a token whose surface
+    /// is a word. The two have to agree. The lookahead decides whether a `::`
+    /// introduces another segment, and the parser then reads it — when the
+    /// lookahead is narrower than the parser, a name like
+    /// `arr::index::of::i64` stops at `index` and the rest of the
+    /// declaration is read as a type annotation.
+    ///
+    /// A keyword is a word: `of`, `at`, `as` and `find` are keywords, but a
+    /// name segment is never narrower than an identifier. The standard library
+    /// names a function `arr::index::of::i64`, and a package is free to name
+    /// a module `in` — the operator and the `for ... in` clause consume those
+    /// tokens themselves, and a segment only follows `::`.
+    pub(super) fn is_member_name_token(&self, token: &Token) -> bool {
+        match token.ttype {
+            TokenType::Ident => true,
+            // A literal is not a name, even when it starts with a letter.
+            TokenType::StrLit
+            | TokenType::IntLit
+            | TokenType::FloatLit
+            | TokenType::CharLit
+            | TokenType::BoolLit => false,
+            _ => is_word_surface(&self.token_surface(token.clone())),
+        }
+    }
+    /// The name of a declaration.
+    ///
+    /// An identifier, or a keyword the language spells as a word. The
+    /// standard library names a function `find::from` and another one
+    /// `unsafe::depth`, and a declaration name is never narrower than an
+    /// identifier.
+    pub(super) fn expect_decl_name(&mut self) -> Result<String> {
+        if self.check(TokenType::Ident) {
+            return Ok(self.advance().value.unwrap_or_default());
+        }
+        let token = self.peek();
+        if !is_literal_token(token.ttype) {
+            let surface = self.token_surface(token);
+            if is_word_surface(&surface) {
+                self.advance();
+                return Ok(surface);
+            }
+        }
+        Err(self.error("Expected identifier"))
     }
 
     pub(super) fn member_access_name(expr: &Expression) -> Option<String> {
@@ -333,10 +355,19 @@ impl Parser {
             TokenType::Gte => ">=".to_string(),
             TokenType::Lte => "<=".to_string(),
             TokenType::As => "as".to_string(),
+            // The `@` sigil shares its token type with the `at` keyword, so
+            // the surface is the token's own value: `@` is not a word, and
+            // `at` is.
             TokenType::At => token.value.unwrap_or_else(|| "at".to_string()),
             TokenType::In => "in".to_string(),
             TokenType::Of => "of".to_string(),
             TokenType::To => "to".to_string(),
+            TokenType::Is => "is".to_string(),
+            TokenType::Find => "find".to_string(),
+            TokenType::Set => "set".to_string(),
+            TokenType::Cons => "cons".to_string(),
+            TokenType::Mut => "mut".to_string(),
+            TokenType::Const => "const".to_string(),
             TokenType::NewKw => "new".to_string(),
             TokenType::DropKw => "drop".to_string(),
             TokenType::MoveKw => "move".to_string(),
@@ -453,6 +484,22 @@ pub(super) fn is_word_surface(surface: &str) -> bool {
         .chars()
         .next()
         .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+/// Whether a token is a literal value.
+///
+/// A literal is not a name, even when it starts with a letter: a quoted
+/// string is a value, and a name segment has to be something a program can
+/// call.
+pub(super) fn is_literal_token(ttype: TokenType) -> bool {
+    matches!(
+        ttype,
+        TokenType::StrLit
+            | TokenType::IntLit
+            | TokenType::FloatLit
+            | TokenType::CharLit
+            | TokenType::BoolLit
+    )
 }
 
 pub fn apply_vector_type_to_list(

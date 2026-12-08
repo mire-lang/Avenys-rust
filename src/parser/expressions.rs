@@ -243,7 +243,7 @@ impl Parser {
                 continue;
             }
 
-            if self.check_double_colon() && Self::is_member_name_token(self.peek_n(2).ttype) {
+            if self.check_double_colon() && self.is_member_name_token(&self.peek_n(2)) {
                 self.advance();
                 self.advance();
                 let member = self.expect_member_name()?;

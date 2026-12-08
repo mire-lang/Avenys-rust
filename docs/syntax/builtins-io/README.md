@@ -49,7 +49,7 @@ dasu(result)  // "hello\n"
 - `proc::run::output(cmd, args) :str`
 - argv-safe, NO shell
 - Returns stdout as string
-- Stderr not captured (use `output_cwd` for merge)
+- Stderr not captured (use `output::cwd` for merge)
 
 ## proc::run::spawn (Async Process)
 
@@ -73,34 +73,34 @@ set result = proc::run::shell("echo hello | grep hello")
 - Uses `/bin/sh -c`
 - Use sparingly (security)
 
-## proc::run::output_cwd (With Working Dir)
+## proc::run::output::cwd (With Working Dir)
 
 ```mire
-set result = proc::run::output_cwd("git" ["status"] "/path/to/repo" true)
+set result = proc::run::output::cwd("git" ["status"] "/path/to/repo" true)
 ```
 
-- `proc::run::output_cwd(cmd, args, cwd, merge_err) :str`
+- `proc::run::output::cwd(cmd, args, cwd, merge_err) :str`
 - `cwd` - working directory (optional)
 - `merge_err` - merge stderr into stdout
 
-## proc::run::last_exit (Exit Code)
+## proc::run::last::exit (Exit Code)
 
 ```mire
 proc::run::output("false" [])
-set code = proc::run::last_exit()  // 1
+set code = proc::run::last::exit()  // 1
 ```
 
-- `proc::run::last_exit() :i64`
+- `proc::run::last::exit() :i64`
 - Returns exit code of last `proc::run::*` call
 - Only valid immediately after
 
-## proc::run::read_line (TTY Input)
+## proc::run::read::line (TTY Input)
 
 ```mire
-set answer = proc::run::read_line()  // "y" or "n"
+set answer = proc::run::read::line()  // "y" or "n"
 ```
 
-- `proc::run::read_line() :str`
+- `proc::run::read::line() :str`
 - Reads from `/dev/tty` directly
 - Returns `"y"` in non-interactive contexts
 

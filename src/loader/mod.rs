@@ -35,7 +35,7 @@ use crate::parser::ast::{
 };
 use files::{collect_program_dependency_candidates, load_or_parse_file};
 use namespace::{NamespaceRegistry, canonical_spellings};
-use rename::prefix_loaded_statements_scoped;
+use rename::{apply_namespace_aliases, prefix_loaded_statements_scoped};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -758,6 +758,8 @@ pub fn load_program_with_metadata_with_settings(
         let mut resolver = ImportResolver::new(fallback.clone(), &mut cache, import_mode);
         let statements =
             dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+        let aliases = resolver.namespaces.alias_map();
+        let statements = apply_namespace_aliases(statements, &aliases, &canonical);
         let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
         let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
         let files = std::mem::take(&mut resolver.files);
@@ -781,6 +783,8 @@ pub fn load_program_with_metadata_with_settings(
     let mut cache = IncrementalCache::load_with_settings(&canonical, settings)?;
     let mut resolver = ImportResolver::new(project_root, &mut cache, import_mode);
     let statements = dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+    let aliases = resolver.namespaces.alias_map();
+    let statements = apply_namespace_aliases(statements, &aliases, &canonical);
     let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
     let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
     let files = std::mem::take(&mut resolver.files);
@@ -827,6 +831,8 @@ pub fn load_program_with_cache(
         let mut resolver = ImportResolver::new(fallback.clone(), cache, import_mode);
         let statements =
             dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+        let aliases = resolver.namespaces.alias_map();
+        let statements = apply_namespace_aliases(statements, &aliases, &canonical);
         let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
         let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
         let namespace_warnings = resolver.namespaces.warnings().to_vec();
@@ -845,6 +851,8 @@ pub fn load_program_with_cache(
 
     let mut resolver = ImportResolver::new(project_root, cache, import_mode);
     let statements = dedupe_identical_expanded(resolver.load_file(&canonical, Span::unknown())?);
+    let aliases = resolver.namespaces.alias_map();
+    let statements = apply_namespace_aliases(statements, &aliases, &canonical);
     let statement_origins = statements.iter().map(|stmt| stmt.origin.clone()).collect();
     let program_statements = statements.into_iter().map(|stmt| stmt.statement).collect();
     let namespace_warnings = resolver.namespaces.warnings().to_vec();
