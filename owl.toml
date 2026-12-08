@@ -26,10 +26,10 @@ libs = ["sqlite3"]
 [macros]
 ensure_answer = "tests/Macros/Custom/mod.mire"
 assert = "../mire/src/aux/macros/assert.mire"
-assert_eq = "../mire/src/aux/macros/checks.mire"
-assert_ne = "../mire/src/aux/macros/checks.mire"
+"assert::eq" = "../mire/src/aux/macros/checks.mire"
+"assert::ne" = "../mire/src/aux/macros/checks.mire"
 dbg = "../mire/src/aux/macros/dbg.mire"
-trace_i64 = "../mire/src/aux/macros/checks.mire"
+"trace::i64" = "../mire/src/aux/macros/checks.mire"
 panic = "../mire/src/aux/macros/panic.mire"
 unreachable = "../mire/src/aux/macros/panic.mire"
 ["owl@lock"]
