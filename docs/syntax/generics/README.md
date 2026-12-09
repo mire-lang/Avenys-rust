@@ -54,13 +54,29 @@ pub enum Opt[T] {
 }
 
 // Usage
-set opt = Opt.Some(42)
+set opt = Opt.Some(42)      // inferred: Opt[i64]
+set named = Opt[str].Some("mire")  // explicit: Opt[str]
 ```
 
 - `[T]` in the declaration of the enum
 - The variants may use the type parameters
 - The variant of a generic enum is built with the dotted form, `Opt.Some(42)`,
   and the type arguments are inferred from the payload
+- The type arguments may also be written: `Opt[i64].Some(42)`
+- A `match` arm names the variant the same way. With the type arguments left
+  out, the arm inherits the instantiation from the matched value:
+  `Opt.Some(value) => { ... }`. Writing them out, `Opt[i64].Some(value)`, is
+  accepted as well
+- Each concrete instantiation has its own payload layout and its own
+  constructor, so `Opt[i64]` and `Opt[str]` differ in the width of the value
+  they carry: an integer and a string pointer in this example
+
+A payload-less variant still needs an instantiation to be constructed. Write it
+explicitly when nothing in the expression determines the type argument:
+
+```mire
+set empty = Opt[i64].None
+```
 
 ## Impl Blocks for Generics
 
@@ -128,7 +144,5 @@ set val = box.get()  // Returns i64
 ## Limitations
 
 1. **No `where` clause** - the bounds go after the type parameter
-2. **A generic enum does not resolve in a pattern** - the arm of a `match` does
-   not find the variant of `enum Opt[T]`
-3. **A generic enum does not take explicit type arguments** - `Opt[i64].Some(42)`
-   does not reach the code generator, while `Opt.Some(42)` does
+2. **A payload-less generic variant needs an explicit type argument** - write
+   `Opt[i64].None`; there is no payload to infer the instantiation from

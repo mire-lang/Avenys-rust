@@ -114,33 +114,36 @@ while true {
 
 ## Match Expressions
 
-The body of an arm is a block, and the arms are written one after the other:
+An arm is written `pattern => value`:
 
 ```mire
-set result = match value {
-    1 { "one" }
-    2 { "two" }
-    _ { "other" }
+set result = match (value) {
+    1 => "one",
+    2 => "two",
+    _ => "other"
 } :str
 ```
 
 - Pattern matching on values
-- A block holds the result of the arm
 - A literal pattern compares by value, and `_` catches everything else
 - The type of the whole expression is the type of every arm
+- Parentheses around the value and around each case are optional but
+  recommended
+- The block form is also accepted:
+  `match value { 1 { "one" } _ { "other" } }`
 
 ## Match Statements
 
 ```mire
-match value {
-    1 { dasu("one") }
-    2 { dasu("two") }
-    _ { dasu("other") }
+match (value) {
+    1 => dasu("one"),
+    2 => dasu("two"),
+    _ => dasu("other")
 }
 ```
 
 - Statement form (no return value)
-- Braces for each case body
+- Each arm body is a single statement, or a brace block for several statements
 - Used for side effects
 
 ## Break / Continue in Match

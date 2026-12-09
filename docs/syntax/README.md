@@ -80,10 +80,13 @@ struct Point { x :i64, y :i64 }
 impl Point { fn dist: (self) :f64 { return sqrt((self.x * self.x + self.y * self.y) :f64) } }
 
 // Enums
-enum Option[T] { Some(value :T), None }
+enum Option[T] {
+    Some(value :T)
+    Nil
+}
 
 // Pattern matching
-match opt { Some(v) => v, None => 0 }
+match opt { Option.Some(v) => v, Option.Nil => 0 }
 
 // Vec
 set v = [] :vec[i64] mut

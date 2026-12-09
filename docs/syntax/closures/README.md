@@ -21,6 +21,7 @@ set get_five = () => 5
 
 - `=>` arrow syntax
 - The parameters are written with their types, between parentheses
+- The return type of a closure is named by the type it produces: `fn(i64) :i64`
 - A block body holds several statements, and the value comes from `return`
 - A closure is called with the ordinary call syntax: `inc(41)`
 
@@ -67,12 +68,38 @@ for n in nums {
 - The standard library does not take a closure as an argument, so the
   higher-order forms (`map`, `filter`, `fold`) are written as loops
 
+## Closure Types
+
+A closure type names the parameters and the return type with the `fn` keyword:
+
+```mire
+fn apply: (operation :fn(i64) :i64, value :i64) :i64 {
+    return operation(value)
+}
+
+fn combine: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
+}
+```
+
+- The syntax is `fn(param_types) :return_type`
+- Parameters are written with their types, separated by commas or by whitespace
+- A parameter of closure type receives a function pointer together with its
+  captured environment, so it may capture and call
+- A closure passed as an argument is materialized before the call: the callee
+  receives the function pointer and the environment as a pair, the way its
+  parameter expects
+
+```mire
+set inc = (x :i64) => x + 1
+return apply(inc, 41) == 42
+```
+
+- A closure is called with the ordinary call syntax: `inc(41)`
+- A closure is called through the parameter name inside a function that took it
+
 ## Limitations
 
-1. **A closure cannot be passed to a function** - the type syntax has no
-   `fn(param_types) :return_type`, and a parameter of type `function` cannot
-   be called
-2. **No mutable captures** - the captured variables are moved, not borrowed
-3. **No recursive closures** - a closure cannot call itself
-4. **Capture by value only** - there is no `&` or `&mut` in a capture
-5. **No async closures** - use `async::task::spawn` for async work
+1. **No mutable captures** - the captured variables are moved, not borrowed
+2. **No recursive closures** - a closure cannot call itself
+3. **No async closures** - use `async::task::spawn` for async work

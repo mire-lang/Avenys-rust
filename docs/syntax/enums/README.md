@@ -51,26 +51,30 @@ set sized :Event = Event.Resize(800 600)
 
 ## Pattern Matching
 
-The body of an arm is a block, and the arms are written one after the other:
+An arm is written `pattern => body`:
 
 ```mire
-match reading {
-    Reading.Empty { dasu("nothing") }
-    Reading.Level(n) { dasu(str::from::i64(n)) }
+match (reading) {
+    Reading.Empty => dasu("nothing"),
+    Reading.Level(n) => dasu(str::from::i64(n))
 }
 
-match event {
-    Event.KeyPress(k) { dasu(str::from::i64(k)) }
-    Event.MouseMove(x, y) { dasu("{x},{y}") }
-    Event.Resize(w, h) { dasu("{w}x{h}") }
-    Event.Quit { return }
+match (event) {
+    Event.KeyPress(k) => dasu(str::from::i64(k)),
+    Event.MouseMove(x, y) => dasu("{x},{y}"),
+    Event.Resize(w, h) => dasu("{w}x{h}"),
+    Event.Quit => return
 }
 ```
 
 - `match` works as a statement and as an expression
 - The payload of a variant is bound by the pattern: `Reading.Level(n)`
 - Several payloads are bound in order: `Event.MouseMove(x, y)`
-- A wildcard arm `_` catches everything that no other arm caught
+- A wildcard arm `_` catches everything that no other arm caught; `@` is an
+  experimental alias for `_`
+- Parentheses around the value and around each case are optional but
+  recommended
+- The block form (`Reading.Empty { ... }`) is also accepted indefinitely
 
 ## Methods on Enums
 

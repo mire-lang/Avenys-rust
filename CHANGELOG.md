@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **The type arguments of a generic enum may be written.** The declaration
+  keeps `enum Opt[T]`, and a construction reads `Opt.Some(42)` for the inferred
+  `Opt[i64]` or `Opt[str].Some("mire")` for the written one. The payload
+  infers the type parameter, exactly like a generic function's arguments
+  infer its parameters.
+- **A `match` arm may inherit the instantiation of the matched value.** With
+  the type arguments left out, the arm of a generic enum resolves against the
+  type the scrutinee carries: `Opt.Some(value) => ...` against an `Opt[i64]`
+  scrutinee.
+- **A generic aggregate may hold more than one type argument.** The fields of
+  `struct Pair[A B]` are substituted independently, so each parameter becomes
+  the concrete type of its own field.
+- **Closures are first-class values.** The type syntax `fn(param_types) :
+  return_type` names a closure type, a parameter of that type receives a
+  function pointer together with its captured environment, and a closure can be
+  passed to a function and called through the parameter name there.
+- **The generic payload of a value keeps the type it was built with.** A
+  generic enum or struct instantiated with different type arguments keeps
+  different field layouts, and each instantiation gets its own constructor.
+
+### Changed
+- **The erased signature of a generic type is an opaque pointer.** A type
+  parameter that reaches codegen without a concrete instantiation no longer
+  pretends to be an integer; the payload of a generic aggregate is substituted
+  with the instantiation's arguments before the layout is built.
+
 ## 4.4.49 - 2026-12-04
 
 ### Added
