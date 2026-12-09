@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::lexer::TokenType;
 use crate::parser::Parser;
 use crate::parser::ast::{DataType, Expression, Identifier, Literal, Statement};
-use crate::parser::helpers::identifier_expr_with_pos;
+use crate::parser::helpers::{data_type_name, identifier_expr_with_pos};
 
 pub(super) fn contains_self_placeholder(expr: &Expression) -> bool {
     match expr {
@@ -408,6 +408,7 @@ impl Parser {
     pub(super) fn parse_match_statement(&mut self) -> Result<Statement> {
         self.expect(TokenType::Match)?;
         let value = self.parse_match_value()?;
+        self.skip_newlines();
         self.expect(TokenType::Lbrace)?;
 
         let mut cases = Vec::new();
@@ -429,7 +430,7 @@ impl Parser {
             let mut pattern = self.parse_match_pattern()?;
             if self.check(TokenType::Ident) && self.peek().value.as_deref() == Some("when") {
                 self.advance();
-                let guard = self.parse_expression_until_block_open()?;
+                let guard = self.parse_match_guard()?;
                 pattern = Expression::Call {
                     name: "__match_guard".to_string(),
                     args: vec![pattern, guard],
@@ -440,13 +441,38 @@ impl Parser {
                 };
             }
             self.skip_newlines();
-            self.expect(TokenType::Lbrace)?;
-            self.skip_newlines();
+
+            // An arm is either a block (`case { ... }`, the original form) or
+            // an arrow arm (`case => statement`, the form shared with other
+            // languages). Both forms stay valid indefinitely.
+            let arrow = self.check(TokenType::Pipeline);
+            if arrow {
+                self.advance();
+                self.skip_newlines();
+            }
+
             self.push_scope();
             self.declare_match_pattern_bindings(&pattern);
-            let body = self.parse_statements_until_block_close()?;
-            self.pop_scope();
-            self.expect(TokenType::Rbrace)?;
+            let body = if self.check(TokenType::Lbrace) {
+                self.advance();
+                self.skip_newlines();
+                let body = self.parse_statements_until_block_close();
+                self.pop_scope();
+                let body = body?;
+                self.expect(TokenType::Rbrace)?;
+                body
+            } else if arrow {
+                let statement = self.parse_statement();
+                self.pop_scope();
+                vec![statement?]
+            } else {
+                self.pop_scope();
+                return Err(self.error("Expected '{' or '=>' after match pattern"));
+            };
+            self.skip_newlines();
+            if self.check(TokenType::Comma) {
+                self.advance();
+            }
 
             let is_default = matches!(
                 &pattern,
@@ -506,7 +532,7 @@ impl Parser {
             let mut pattern_expr = self.parse_match_pattern()?;
             if self.check(TokenType::Ident) && self.peek().value.as_deref() == Some("when") {
                 self.advance();
-                let guard = self.parse_expression_until_block_open()?;
+                let guard = self.parse_match_guard()?;
                 pattern_expr = Expression::Call {
                     name: "__match_guard".to_string(),
                     args: vec![pattern_expr, guard],
@@ -517,13 +543,38 @@ impl Parser {
                 };
             }
             self.skip_newlines();
-            self.expect(TokenType::Lbrace)?;
-            self.skip_newlines();
+
+            // Block arms (`case { expr }`) and arrow arms (`case => expr`)
+            // coexist; the arrow form is the convention shared with other
+            // languages, while the block form keeps working indefinitely.
+            let arrow = self.check(TokenType::Pipeline);
+            if arrow {
+                self.advance();
+                self.skip_newlines();
+            }
+
             self.push_scope();
             self.declare_match_pattern_bindings(&pattern_expr);
-            let body_expr = self.parse_expression_until_block_close()?;
-            self.pop_scope();
-            self.expect(TokenType::Rbrace)?;
+            let body_expr = if self.check(TokenType::Lbrace) {
+                self.advance();
+                self.skip_newlines();
+                let body = self.parse_expression_until_block_close();
+                self.pop_scope();
+                let body = body?;
+                self.expect(TokenType::Rbrace)?;
+                body
+            } else if arrow {
+                let body = self.parse_expression();
+                self.pop_scope();
+                body?
+            } else {
+                self.pop_scope();
+                return Err(self.error("Expected '{' or '=>' after match pattern"));
+            };
+            self.skip_newlines();
+            if self.check(TokenType::Comma) {
+                self.advance();
+            }
 
             let is_default = matches!(
                 &pattern_expr,
@@ -585,10 +636,58 @@ impl Parser {
     fn parse_match_pattern_atom(&mut self) -> Result<Expression> {
         let token = self.peek();
         match token.ttype {
+            // `@` is an experimental spelling of the wildcard, accepted
+            // alongside `_`. It lowers to the same identifier so every later
+            // stage (default detection, type checking, lowering) treats it
+            // exactly like `_`.
+            TokenType::At => {
+                self.advance();
+                Ok(identifier_expr_with_pos("_", token.line, token.column))
+            }
+            // A parenthesised pattern. Parentheses around cases are optional
+            // but recommended for readability and for keeping the parser
+            // unambiguous.
+            TokenType::Lparen => {
+                self.advance();
+                self.skip_newlines();
+                let pattern = self.parse_match_pattern()?;
+                self.skip_newlines();
+                self.expect(TokenType::Rparen)?;
+                Ok(pattern)
+            }
             TokenType::Ident => {
-                let name = self.advance().value.unwrap_or_default();
-                if self.check(TokenType::Dot) && self.peek_n(1).ttype == TokenType::Ident {
-                    self.advance();
+                let base_name = self.advance().value.unwrap_or_default();
+                // A generic enum names its instantiation in the pattern:
+                // `Opt[i64].Some(n)`. The arguments are folded into the enum
+                // name, the same way the construction form records them.
+                let name = if self.check(TokenType::Lbracket)
+                    && self.bracket_followed_by_variant_sep()
+                {
+                    let type_args = self.parse_type_args()?;
+                    format!(
+                        "{}[{}]",
+                        base_name,
+                        type_args
+                            .iter()
+                            .map(data_type_name)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                } else {
+                    base_name
+                };
+                // A variant path joins the enum and the variant with `.` or
+                // with the double colon `::`. The double colon is the spelling
+                // encouraged in patterns; the dot stays valid for method calls.
+                if (self.check(TokenType::Dot) && self.peek_n(1).ttype == TokenType::Ident)
+                    || self.check_double_colon()
+                {
+                    if self.check(TokenType::Dot) {
+                        self.advance();
+                    } else {
+                        self.advance();
+                        self.advance();
+                    }
                     let variant_name = self.advance().value.unwrap_or_default();
                     if self.check(TokenType::Lparen) {
                         self.advance();
@@ -759,6 +858,8 @@ impl Parser {
                     index += 1;
                     continue;
                 }
+                TokenType::Lparen if depth_paren == 0 && depth_bracket == 0 => return true,
+                TokenType::At if depth_paren == 0 && depth_bracket == 0 => return true,
                 TokenType::Lparen => depth_paren += 1,
                 TokenType::Rparen => depth_paren = depth_paren.saturating_sub(1),
                 TokenType::Lbracket => depth_bracket += 1,
