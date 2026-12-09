@@ -334,24 +334,25 @@ impl TypeChecker {
         let value_type = self.check_expression(value)?;
         self.validate_match_coverage(&value_type, cases, !default.is_empty())?;
         for (case_expr, case_body) in cases.iter_mut() {
-            if !Self::is_match_identifier_pattern(case_expr) {
-                let case_type = self.check_match_pattern(case_expr)?;
-                if value_type != DataType::Unknown
-                    && case_type != DataType::Unknown
-                    && !self.is_assignable(&value_type, &case_type)
-                {
-                    return Err(type_error_at_span(
-                        self.current_span,
-                        format!(
-                            "Match case type mismatch: value is {:?}, case is {:?}",
-                            value_type, case_type
-                        ),
-                    ));
-                }
-            }
-
             self.push_scope();
-            self.insert_match_pattern_bindings(case_expr);
+            // The names of the pattern are bound before the pattern and its
+            // guard are checked: a guard may read the names the pattern
+            // introduces.
+            self.insert_match_pattern_bindings(case_expr, &value_type);
+            let case_type = self.check_match_pattern(case_expr, &value_type)?;
+            if value_type != DataType::Unknown
+                && case_type != DataType::Unknown
+                && !self.is_assignable(&value_type, &case_type)
+            {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Match case type mismatch: value is {:?}, case is {:?}",
+                        value_type, case_type
+                    ),
+                ));
+            }
+            self.check_match_guards(case_expr)?;
             self.check_statements(case_body)?;
             self.pop_scope();
         }

@@ -97,6 +97,17 @@ impl MirLower {
             .map(|a| {
                 let arg_type = extract_data_type(a);
                 let lowered = self.lower_expression(a);
+                // A function parameter of closure type is passed as a
+                // `{ fn_ptr, env_ptr }` value, so a closure written inline as
+                // an argument is materialized instead of passing its bare
+                // function pointer.
+                if matches!(arg_type, DataType::Closure { .. }) {
+                    return self.materialize_closure_value(
+                        lowered,
+                        &arg_type,
+                        expression_location(a).to_tuple(),
+                    );
+                }
                 if needs_wrap && is_map_or_dict_type(&arg_type) {
                     let str_result = self.new_temp();
                     let last = self.current_block;
@@ -122,6 +133,47 @@ impl MirLower {
                 }
             })
             .collect()
+    }
+
+    /// A closure value is a `{ fn_ptr, env_ptr }` pair. When a closure is
+    /// written inline as an argument, lowering has produced the pair directly;
+    /// it is stored and loaded so the call passes it by value, the way the
+    /// callee's parameter slot expects.
+    pub(crate) fn materialize_closure_value(
+        &mut self,
+        v: MirValue,
+        ty: &DataType,
+        loc: (usize, usize),
+    ) -> MirValue {
+        if !matches!(v, MirValue::FunctionRef { .. }) {
+            return v;
+        }
+        let slot = self.new_temp();
+        let last = self.current_block;
+        self.func.blocks[last].push(
+            Some(slot),
+            MirOp::Alloca(MirType {
+                data_type: ty.clone(),
+            }),
+            loc,
+        );
+        self.func.blocks[last].push(
+            None,
+            MirOp::Store(MirValue::temp(slot), v),
+            loc,
+        );
+        let loaded = self.new_temp();
+        self.func.blocks[last].push(
+            Some(loaded),
+            MirOp::Load(
+                MirValue::temp(slot),
+                MirType {
+                    data_type: ty.clone(),
+                },
+            ),
+            loc,
+        );
+        MirValue::temp(loaded)
     }
 
     /// Array expressions lower to a POINTER to the array in memory, but function
@@ -749,7 +801,7 @@ impl MirLower {
                         .split_once('.')
                         .map(|(prefix, _method)| self.var_types.contains_key(prefix))
                         .unwrap_or(false);
-                let (resolved_name, mir_args) = if is_instance_method {
+                let (mut resolved_name, mir_args) = if is_instance_method {
                     let (prefix, method) = name.split_once('.').unwrap();
                     let var_ty = self.var_types.get(prefix).unwrap().clone();
                     let struct_name = match &var_ty {
@@ -790,6 +842,24 @@ impl MirLower {
                     let resolved = self.resolve_call_name(name);
                     (resolved, mir_args)
                 };
+
+                // A construction of a generic struct (`Box[i64](42)`) calls the
+                // constructor of that instantiation, not the erased declaration.
+                // The typechecker already put the instantiated name in
+                // `data_type`; the call name is still the declaration's.
+                if !is_instance_method
+                    && let DataType::StructNamed(struct_name) = data_type
+                    && struct_name.contains('[')
+                {
+                    let (struct_base, _) = crate::types::generics::split_nominal(struct_name);
+                    let (call_base, _) = crate::types::generics::split_nominal(name);
+                    let canonical =
+                        crate::types::generics::canonical_instantiation_name(struct_name);
+                    if struct_base == call_base && self.struct_types.contains_key(&canonical) {
+                        resolved_name =
+                            crate::types::generics::sanitize_aggregate_symbol(&canonical);
+                    }
+                }
 
                 // Handle Maybe[T] builtin methods as inline struct operations
                 if matches!(
@@ -875,6 +945,7 @@ impl MirLower {
                 data_type,
                 ..
             } => {
+                let value_type = extract_data_type(value);
                 let match_val = self.lower_expression(value);
                 let result_ptr = self.new_temp();
                 let result_type = MirType {
@@ -901,12 +972,25 @@ impl MirLower {
                 for i in 0..n {
                     case_blocks.push(self.new_block(&format!("match_case_{}", i)));
                 }
+                // A guarded arm needs a block of its own for the body: the
+                // guard runs in the block of the arm and decides whether the
+                // body is entered at all.
+                let mut body_blocks: Vec<Option<usize>> = Vec::with_capacity(n);
+                for (i, (pattern, _)) in cases.iter().enumerate() {
+                    if super::pattern::match_arm_guard(pattern).is_some() {
+                        body_blocks.push(Some(self.new_block(&format!("match_body_{}", i))));
+                    } else {
+                        body_blocks.push(None);
+                    }
+                }
                 let default_idx = self.new_block("match_default");
                 let end_idx = self.new_block("match_end");
 
                 self.func.blocks[initial_block].terminator =
                     MirTerminator::Br(if n > 0 { chk_blocks[0] } else { default_idx });
 
+                // The first pass tests the patterns. Every arm is tested in
+                // its own block, and the test decides whether the arm runs.
                 for (i, (pattern, _body)) in cases.iter().enumerate() {
                     let chk = chk_blocks[i];
                     let cs = case_blocks[i];
@@ -916,99 +1000,39 @@ impl MirLower {
                         default_idx
                     };
 
-                    match pattern {
-                        Expression::Literal { lit, .. } => {
-                            let lit_val = self.lower_literal(lit);
-                            let cmp = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(cmp),
-                                MirOp::ICmp(MirCmp::Eq, match_val.clone(), lit_val),
-                                loc,
-                            );
-                            self.func.blocks[chk].terminator =
-                                MirTerminator::BrCond(MirValue::temp(cmp), cs, next);
-                        }
-                        Expression::EnumVariant {
-                            enum_name,
-                            variant_name,
-                            ..
-                        }
-                        | Expression::EnumVariantPath {
-                            enum_name,
-                            variant_name,
-                            ..
-                        } => {
-                            let discriminant = self
-                                .enum_types
-                                .get(enum_name)
-                                .and_then(|variants| {
-                                    variants
-                                        .iter()
-                                        .find(|(n, _)| n == variant_name)
-                                        .map(|(_, idx)| *idx as i64)
-                                })
-                                .unwrap_or(0);
-                            let variant_full = format!("{}.{}", enum_name, variant_name);
-                            let disc_gep = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(disc_gep),
-                                MirOp::Gep(
-                                    match_val.clone(),
-                                    vec![
-                                        MirValue::Const(MirConst::Int(0)),
-                                        MirValue::Const(MirConst::Int(0)),
-                                    ],
-                                    variant_full.clone(),
-                                ),
-                                loc,
-                            );
-                            let disc = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(disc),
-                                MirOp::Load(
-                                    MirValue::temp(disc_gep),
-                                    MirType {
-                                        data_type: DataType::I64,
-                                    },
-                                ),
-                                loc,
-                            );
-                            let cmp = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(cmp),
-                                MirOp::ICmp(
-                                    MirCmp::Eq,
-                                    MirValue::temp(disc),
-                                    MirValue::Const(MirConst::Int(discriminant)),
-                                ),
-                                loc,
-                            );
-                            self.func.blocks[chk].terminator =
-                                MirTerminator::BrCond(MirValue::temp(cmp), cs, next);
-                        }
-                        _ => {
-                            self.func.blocks[chk].terminator = MirTerminator::Br(cs);
-                        }
-                    }
+                    self.current_block = chk;
+                    let condition =
+                        self.lower_match_pattern(pattern, &match_val, &value_type, loc);
+                    self.func.blocks[chk].terminator =
+                        MirTerminator::BrCond(condition, cs, next);
                 }
 
+                // The second pass runs the arms. The names of the pattern are
+                // bound here, and a guard is evaluated here as well: it may
+                // read the names the pattern binds.
                 for (i, (pattern, body)) in cases.iter().enumerate() {
                     let cs = case_blocks[i];
+                    let next = if i + 1 < n {
+                        chk_blocks[i + 1]
+                    } else {
+                        default_idx
+                    };
                     self.current_block = cs;
-                    if let Expression::EnumVariant {
-                        enum_name,
-                        variant_name,
-                        payloads,
-                        ..
-                    } = pattern
-                    {
-                        self.bind_match_payloads(
-                            &match_val,
-                            enum_name,
-                            variant_name,
-                            payloads,
-                            loc,
-                        );
+                    let mut bound = std::collections::HashSet::new();
+                    self.bind_match_pattern_vars(
+                        pattern,
+                        &match_val,
+                        &value_type,
+                        loc,
+                        &mut bound,
+                    );
+                    if let Some(guard) = super::pattern::match_arm_guard(pattern) {
+                        let guard_value = self.lower_expression(guard);
+                        let body_block = body_blocks[i]
+                            .expect("a guarded arm always has a body block");
+                        self.func.blocks[cs].terminator =
+                            MirTerminator::BrCond(guard_value, body_block, next);
+                        self.current_block = body_block;
                     }
                     let body_val = self.lower_expression(body);
                     self.func.blocks[self.current_block].push(
@@ -1047,11 +1071,20 @@ impl MirLower {
             } => {
                 let struct_name = self.get_struct_name(target);
                 if let Some(struct_name) = struct_name {
-                    let norm_name = struct_name
-                        .split_once('[')
-                        .map(|(base, _)| base.to_string())
-                        .unwrap_or_else(|| struct_name.clone());
-                    if let Some(fields) = self.struct_types.get(&norm_name)
+                    // Prefer the instantiated layout (`Box[str]`) over the
+                    // declaration (`Box`): only the former knows what `T`
+                    // became.
+                    let canonical_name =
+                        crate::types::generics::canonical_instantiation_name(&struct_name);
+                    let layout_name = if self.struct_types.contains_key(&canonical_name) {
+                        canonical_name
+                    } else {
+                        struct_name
+                            .split_once('[')
+                            .map(|(base, _)| base.to_string())
+                            .unwrap_or(struct_name)
+                    };
+                    if let Some(fields) = self.struct_types.get(&layout_name)
                         && let Some(field_index) =
                             fields.iter().position(|(name, _)| name == member)
                     {
@@ -1067,7 +1100,7 @@ impl MirLower {
                                     MirValue::Const(MirConst::Int(0)),
                                     MirValue::Const(MirConst::Int(field_index as i64)),
                                 ],
-                                norm_name.clone(),
+                                layout_name.clone(),
                             ),
                             loc,
                         );
@@ -1106,13 +1139,18 @@ impl MirLower {
                 data_type,
             } => match data_type {
                 DataType::StructNamed(name) => {
-                    let norm = name
-                        .split_once('[')
-                        .map(|(base, _)| base.to_string())
-                        .unwrap_or_else(|| name.clone());
+                    let canonical_name =
+                        crate::types::generics::canonical_instantiation_name(name);
+                    let layout_name = if self.struct_types.contains_key(&canonical_name) {
+                        canonical_name.clone()
+                    } else {
+                        name.split_once('[')
+                            .map(|(base, _)| base.to_string())
+                            .unwrap_or_else(|| name.clone())
+                    };
                     let field_types: Vec<DataType> = self
                         .struct_types
-                        .get(&norm)
+                        .get(&layout_name)
                         .map(|fields| fields.iter().map(|(_, t)| t.clone()).collect())
                         .unwrap_or_default();
                     let mir_args: Vec<MirValue> = elements
@@ -1134,7 +1172,9 @@ impl MirLower {
                         Some(result),
                         MirOp::Call(
                             MirValue::FunctionRef {
-                                name: name.clone(),
+                                name: crate::types::generics::sanitize_aggregate_symbol(
+                                    &crate::types::generics::canonical_instantiation_name(name),
+                                ),
                                 env: Box::new(MirValue::Const(MirConst::None)),
                             },
                             mir_args,
@@ -1500,14 +1540,20 @@ impl MirLower {
                 data_type,
                 ..
             } => {
-                let variant_full = format!("{}.{}", enum_name, variant_name);
+                let variant_full = format!(
+                    "{}.{}",
+                    crate::types::generics::canonical_instantiation_name(enum_name),
+                    variant_name
+                );
+                let variant_symbol =
+                    crate::types::generics::sanitize_aggregate_symbol(&variant_full);
                 let result = self.new_temp();
                 let last = self.current_block;
                 self.func.blocks[last].push(
                     Some(result),
                     MirOp::Call(
                         MirValue::FunctionRef {
-                            name: variant_full.clone(),
+                            name: variant_symbol,
                             env: Box::new(MirValue::Const(MirConst::None)),
                         },
                         Vec::new(),
@@ -1526,7 +1572,11 @@ impl MirLower {
                 data_type,
                 ..
             } => {
-                let variant_full = format!("{}.{}", enum_name, variant_name);
+                let variant_full = format!(
+                    "{}.{}",
+                    crate::types::generics::canonical_instantiation_name(enum_name),
+                    variant_name
+                );
                 let payload_types: Vec<DataType> = self
                     .enum_payloads
                     .get(&variant_full)
@@ -1545,13 +1595,15 @@ impl MirLower {
                         )
                     })
                     .collect();
+                let variant_symbol =
+                    crate::types::generics::sanitize_aggregate_symbol(&variant_full);
                 let result = self.new_temp();
                 let last = self.current_block;
                 self.func.blocks[last].push(
                     Some(result),
                     MirOp::Call(
                         MirValue::FunctionRef {
-                            name: variant_full.clone(),
+                            name: variant_symbol,
                             env: Box::new(MirValue::Const(MirConst::None)),
                         },
                         mir_args,
@@ -1881,7 +1933,7 @@ impl MirLower {
                     let tag = self.new_temp();
                     self.func.blocks[self.current_block].push(
                         Some(tag),
-                        MirOp::ExtractValue(MirValue::temp(pre_check), operand.clone(), vec![0]),
+                        MirOp::ExtractValue(operand.clone(), operand.clone(), vec![0]),
                         loc,
                     );
                     let is_none = self.new_temp();
@@ -1904,7 +1956,7 @@ impl MirLower {
                     let value = self.new_temp();
                     self.func.blocks[self.current_block].push(
                         Some(value),
-                        MirOp::ExtractValue(MirValue::temp(pre_check), operand.clone(), vec![1]),
+                        MirOp::ExtractValue(operand.clone(), operand.clone(), vec![1]),
                         loc,
                     );
                     MirValue::temp(value)
@@ -1913,9 +1965,33 @@ impl MirLower {
             Expression::Pipeline {
                 input,
                 stage,
+                safe,
                 data_type,
                 ..
             } => {
+                // The safe pipeline (`value =>? stage`) runs the stage and
+                // propagates the failure instead of unwrapping, exactly like the
+                // `?` operator over a `maybe` or a `result`.
+                if *safe {
+                    // The stage hands back the container that carries the
+                    // failure; the pipeline unwraps it afterwards.
+                    let container = extract_data_type(stage);
+                    let payload = match &container {
+                        DataType::Maybe { inner } => *inner.clone(),
+                        DataType::Result { ok, .. } => *ok.clone(),
+                        _ => DataType::Unknown,
+                    };
+                    let safe_pipeline = Expression::Pipeline {
+                        input: input.clone(),
+                        stage: stage.clone(),
+                        safe: false,
+                        data_type: container,
+                    };
+                    return self.lower_expression(&Expression::Try {
+                        expr: Box::new(safe_pipeline),
+                        data_type: payload,
+                    });
+                }
                 let input_val = self.lower_expression(input);
                 // Function/identifier stage: call with input as first argument
                 let stage_val = self.lower_expression(stage);
@@ -1991,10 +2067,27 @@ impl MirLower {
         payloads: &[Expression],
         loc: (usize, usize),
     ) {
-        let variant_full = format!("{}.{}", enum_name, variant_name);
+        let full_name = format!(
+            "{}.{}",
+            crate::types::generics::canonical_instantiation_name(enum_name),
+            variant_name
+        );
+        // The layout of a variant is keyed by the declaration. A generic enum
+        // carries its type arguments inside its name, so the arguments have to
+        // be dropped to find the declaration again.
+        let base_name = format!(
+            "{}.{}",
+            super::pattern::nominal_base_name(enum_name),
+            variant_name
+        );
+        let layout_key = if self.enum_payloads.contains_key(&full_name) {
+            full_name.clone()
+        } else {
+            base_name.clone()
+        };
         let payload_types: Vec<DataType> = self
             .enum_payloads
-            .get(&variant_full)
+            .get(&layout_key)
             .map(|fields| fields.iter().map(|(_, t)| t.clone()).collect())
             .unwrap_or_default();
         for (i, payload) in payloads.iter().enumerate() {
@@ -2021,7 +2114,7 @@ impl MirLower {
                         MirValue::Const(MirConst::Int(0)),
                         MirValue::Const(MirConst::Int(1 + i as i64)),
                     ],
-                    variant_full.clone(),
+                    layout_key.clone(),
                 ),
                 loc,
             );

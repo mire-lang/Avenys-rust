@@ -57,6 +57,13 @@ impl TypeChecker {
             DataType::Maybe { inner } => DataType::Maybe {
                 inner: Box::new(self.substitute_generics(inner, bindings)),
             },
+            DataType::Closure { params, return_type } => DataType::Closure {
+                params: params
+                    .iter()
+                    .map(|param| self.substitute_generics(param, bindings))
+                    .collect(),
+                return_type: Box::new(self.substitute_generics(return_type, bindings)),
+            },
             other => other.clone(),
         }
     }

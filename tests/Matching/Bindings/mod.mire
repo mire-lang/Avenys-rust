@@ -1,0 +1,50 @@
+// Binding patterns: a bare name accepts the matched value and introduces it
+// in the body of the arm.
+
+@[test]
+pub fn binding_introduces_the_matched_value: () :bool {
+    set value = 42
+    match value {
+        bound => { return bound == 42 }
+    }
+    return false
+}
+
+@[test]
+pub fn binding_is_visible_in_every_arm: () :bool {
+    set value = 7
+    match value {
+        bound => {
+            set doubled = bound * 2
+            return doubled == 14
+        }
+    }
+    return false
+}
+
+@[test]
+pub fn binding_of_a_string: () :bool {
+    set value = "mire"
+    match value {
+        bound => { return bound == "mire" }
+    }
+    return false
+}
+
+@[test]
+pub fn binding_in_an_arrow_arm: () :bool {
+    set value = 3
+    match value {
+        bound => { return bound + 1 == 4 }
+    }
+    return false
+}
+
+@[test]
+pub fn binding_in_a_match_expression: () :bool {
+    set value = 5
+    set result = match value {
+        bound => { bound * 3 }
+    }
+    return result == 15
+}

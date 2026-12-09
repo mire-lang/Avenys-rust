@@ -33,6 +33,13 @@ impl<'a> BorrowChecker<'a> {
 
     pub(super) fn insert_match_pattern_bindings(&mut self, pattern: &Expression) {
         match pattern {
+            // A bare name is a binding pattern: it introduces the name in the
+            // arm's scope. `_` is the wildcard and binds nothing.
+            Expression::Identifier(identifier) => {
+                if identifier.name != "_" {
+                    self.insert_binding(identifier.name.clone(), BindingState::default());
+                }
+            }
             Expression::EnumVariant { payloads, .. } => {
                 for payload in payloads {
                     if let Expression::Identifier(ident) = payload {
@@ -46,8 +53,8 @@ impl<'a> BorrowChecker<'a> {
                 }
             }
             Expression::Call { name, args, .. } if name == "__match_or" => {
-                if let Some(inner) = args.first() {
-                    self.insert_match_pattern_bindings(inner);
+                for arg in args.iter() {
+                    self.insert_match_pattern_bindings(arg);
                 }
             }
             _ => {}

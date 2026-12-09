@@ -7,6 +7,7 @@ use crate::compiler::typeck::typeck_returns::{
 };
 use crate::compiler::typeck::typeck_type_parsing::data_type_name_for_diag;
 use crate::compiler::typeck::{TypeChecker, type_error};
+use std::collections::HashMap;
 impl TypeChecker {
     pub(super) fn check_expression(&mut self, expression: &mut Expression) -> Result<DataType> {
         let span = super::location::expression_location(expression);
@@ -647,6 +648,33 @@ impl TypeChecker {
                                 .collect();
                         }
                     }
+                    // An omitted type argument list is inferred from the
+                    // constructor's field values, the way a generic function's
+                    // arguments infer its parameters.
+                    if nominal_type_args.is_empty()
+                        && !class_sig.type_params.is_empty()
+                        && class_sig.fields.len() == arg_types.len()
+                    {
+                        let mut inferred = HashMap::new();
+                        for (field, arg) in class_sig.fields.iter().zip(arg_types.iter()) {
+                            self.infer_generic_from_pair(
+                                &field.data_type,
+                                arg,
+                                &mut inferred,
+                            )?;
+                        }
+                        if class_sig
+                            .type_params
+                            .iter()
+                            .all(|param| inferred.contains_key(param))
+                        {
+                            nominal_type_args = class_sig
+                                .type_params
+                                .iter()
+                                .map(|param| inferred[param].clone())
+                                .collect();
+                        }
+                    }
                     let bindings = self.bindings_for_nominal_type_args(
                         &class_sig.type_params,
                         &nominal_type_args,
@@ -662,14 +690,9 @@ impl TypeChecker {
                     let typed_name = if nominal_type_args.is_empty() {
                         base_name.to_string()
                     } else {
-                        format!(
-                            "{}[{}]",
+                        crate::types::generics::instantiation_name(
                             base_name,
-                            nominal_type_args
-                                .iter()
-                                .map(data_type_name_for_diag)
-                                .collect::<Vec<_>>()
-                                .join(" ")
+                            &nominal_type_args,
                         )
                     };
                     *data_type = DataType::StructNamed(typed_name.clone());
@@ -678,18 +701,43 @@ impl TypeChecker {
 
                 let canonical_variant = Self::canonical_enum_variant_name(name);
                 if let Some(variant_sig) = self.enum_variants.get(&canonical_variant).cloned() {
-                    let call_type_args = name
+                    let mut call_type_args = name
                         .split_once('.')
                         .map(|(n, _)| Self::split_nominal_type_args(n).1)
                         .unwrap_or_default();
-                    let bindings = self.bindings_for_nominal_type_args(
-                        &variant_sig.type_params,
-                        &call_type_args,
-                    )?;
                     let enum_base = canonical_variant
                         .split_once('.')
                         .map(|(e, _)| e)
                         .unwrap_or(canonical_variant.as_str());
+                    // `Opt.Some(42)` names the instantiation through its
+                    // payload, matching the inference a generic function gets
+                    // from its arguments.
+                    if call_type_args.is_empty()
+                        && !variant_sig.type_params.is_empty()
+                        && variant_sig.payload_types.len() == arg_types.len()
+                    {
+                        let mut inferred = HashMap::new();
+                        for (payload, arg) in
+                            variant_sig.payload_types.iter().zip(arg_types.iter())
+                        {
+                            self.infer_generic_from_pair(payload, arg, &mut inferred)?;
+                        }
+                        if variant_sig
+                            .type_params
+                            .iter()
+                            .all(|param| inferred.contains_key(param))
+                        {
+                            call_type_args = variant_sig
+                                .type_params
+                                .iter()
+                                .map(|param| inferred[param].clone())
+                                .collect();
+                        }
+                    }
+                    let bindings = self.bindings_for_nominal_type_args(
+                        &variant_sig.type_params,
+                        &call_type_args,
+                    )?;
                     self.validate_nominal_generic_bounds(
                         enum_base,
                         &variant_sig.type_param_bounds,
@@ -701,10 +749,18 @@ impl TypeChecker {
                         &bindings,
                         &arg_types,
                     )?;
-                    let enum_name = name
+                    let written_name = name
                         .split_once('.')
                         .map(|(enum_name, _)| enum_name.to_string())
                         .unwrap_or_else(|| name.clone());
+                    let enum_name = if call_type_args.is_empty() {
+                        written_name
+                    } else {
+                        crate::types::generics::instantiation_name(
+                            enum_base,
+                            &call_type_args,
+                        )
+                    };
                     *data_type = DataType::EnumNamed(enum_name.clone());
                     return Ok(DataType::EnumNamed(enum_name));
                 }
@@ -967,8 +1023,11 @@ impl TypeChecker {
                         format!("Unknown enum variant '{}'", full_name),
                     ));
                 }
-                *data_type = DataType::EnumNamed(enum_name.clone());
-                Ok(DataType::EnumNamed(enum_name.clone()))
+                let instantiated_name =
+                    crate::types::generics::canonical_instantiation_name(enum_name);
+                *enum_name = instantiated_name.clone();
+                *data_type = DataType::EnumNamed(instantiated_name.clone());
+                Ok(DataType::EnumNamed(instantiated_name))
             }
             Expression::EnumVariant {
                 enum_name,
@@ -985,9 +1044,68 @@ impl TypeChecker {
                         format!("Unknown enum variant '{}'", typed_name),
                     )
                 })?;
-                self.normalize_enum_variant_payloads(&typed_name, &variant_sig, payloads)?;
-                *data_type = DataType::EnumNamed(enum_name.clone());
-                Ok(DataType::EnumNamed(enum_name.clone()))
+                // The instantiation carries the concrete types of the enum's
+                // parameters (`Opt[i64]` binds `T -> i64`), so the payloads are
+                // checked against the instantiated types, not the declared
+                // generic ones.
+                let (_, mut call_type_args) = Self::split_nominal_type_args(enum_name);
+                let enum_base = full_name
+                    .split_once('.')
+                    .map(|(base, _)| base)
+                    .unwrap_or(full_name.as_str())
+                    .to_string();
+                // An omitted type argument list is inferred from the payloads,
+                // mirroring `Opt.Some(42)` in the enum reference.
+                if call_type_args.is_empty()
+                    && !variant_sig.type_params.is_empty()
+                    && payloads.len() == variant_sig.payload_types.len()
+                    && payloads
+                        .iter()
+                        .all(|payload| !matches!(payload, Expression::NamedArg { .. }))
+                {
+                    let mut arg_types = Vec::with_capacity(payloads.len());
+                    for payload in payloads.iter_mut() {
+                        arg_types.push(self.check_expression(payload)?);
+                    }
+                    let mut inferred = HashMap::new();
+                    for (payload_type, arg_type) in
+                        variant_sig.payload_types.iter().zip(arg_types.iter())
+                    {
+                        self.infer_generic_from_pair(payload_type, arg_type, &mut inferred)?;
+                    }
+                    if variant_sig
+                        .type_params
+                        .iter()
+                        .all(|param| inferred.contains_key(param))
+                    {
+                        call_type_args = variant_sig
+                            .type_params
+                            .iter()
+                            .map(|param| inferred[param].clone())
+                            .collect();
+                    }
+                }
+                let bindings = self
+                    .bindings_for_nominal_type_args(&variant_sig.type_params, &call_type_args)?;
+                self.validate_nominal_generic_bounds(
+                    &enum_base,
+                    &variant_sig.type_param_bounds,
+                    &bindings,
+                )?;
+                self.normalize_enum_variant_payloads(
+                    &typed_name,
+                    &variant_sig,
+                    &bindings,
+                    payloads,
+                )?;
+                let instantiated_name = if call_type_args.is_empty() {
+                    enum_name.clone()
+                } else {
+                    crate::types::generics::instantiation_name(&enum_base, &call_type_args)
+                };
+                *enum_name = instantiated_name.clone();
+                *data_type = DataType::EnumNamed(instantiated_name.clone());
+                Ok(DataType::EnumNamed(instantiated_name))
             }
             Expression::Closure {
                 params,
@@ -1145,7 +1263,26 @@ impl TypeChecker {
                     }
                     stage_check
                 };
-                let _ = safe;
+                // The safe pipeline (`value =>? stage`) runs the stage and then
+                // unwraps its outcome: the stage has to hand back a `result` or
+                // a `maybe`, and the pipeline carries the value it carries.
+                let resolved = if *safe {
+                    match &resolved {
+                        DataType::Result { ok, .. } => *ok.clone(),
+                        DataType::Maybe { inner } => *inner.clone(),
+                        other => {
+                            return Err(type_error_at_span(
+                                self.current_span,
+                                format!(
+                                    "Safe pipeline stage must return a result or a maybe, got {:?}",
+                                    other
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    resolved
+                };
                 if *data_type == DataType::Unknown {
                     *data_type = resolved.clone();
                 } else if resolved != DataType::Unknown && !self.is_assignable(data_type, &resolved)
@@ -1199,13 +1336,15 @@ impl TypeChecker {
                 self.validate_match_expr_coverage(&value_type, cases, default)?;
                 let mut resolved_type = DataType::Unknown;
                 for (case_expr, case_body) in cases.iter_mut() {
-                    if !Self::is_match_identifier_pattern(case_expr) {
-                        let _ = self.check_match_pattern(case_expr)?;
-                    }
-
                     self.push_scope();
 
-                    self.insert_match_pattern_bindings(case_expr);
+                    // The names of the pattern are bound before the pattern
+                    // and its guard are checked: a guard may read the names
+                    // the pattern introduces.
+                    self.insert_match_pattern_bindings(case_expr, &value_type);
+
+                    let _ = self.check_match_pattern(case_expr, &value_type)?;
+                    self.check_match_guards(case_expr)?;
 
                     let case_type = self.check_expression(case_body)?;
                     self.pop_scope();

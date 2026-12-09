@@ -1,30 +1,92 @@
-// Pattern matching with enum variant discrimination
+// Literal and enum-variant patterns: the arm runs only for the value it names.
 
-enum Signal { Green Red }
+enum Signal {
+    Green
+    Red
+}
 
-@[test]
-pub fn variant_green_selected: () :bool {
-    set signal = Signal.Green
-    set is_green = if signal == Signal.Green { 1 } else { 0 }
-
-    // Tests matching Signal.Green variant
-    return is_green == 1
+enum Reading {
+    Level(number :i64)
+    Unknown
 }
 
 @[test]
-pub fn variant_red_selected: () :bool {
+pub fn integer_literal_matches: () :bool {
+    set value = 2
+    match value {
+        2 => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn integer_literal_does_not_match: () :bool {
+    set value = 3
+    match value {
+        2 => { return false }
+        _ => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn string_literal_matches_by_content: () :bool {
+    set value = "hello"
+    match value {
+        "hello" => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn string_literal_does_not_match_by_content: () :bool {
+    set value = "world"
+    match value {
+        "hello" => { return false }
+        _ => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn payload_less_variant_is_selected: () :bool {
     set signal = Signal.Red
-    set is_red = if signal == Signal.Red { 1 } else { 0 }
-
-    // Tests matching Signal.Red variant
-    return is_red == 1
+    match signal {
+        Signal.Green => { return false }
+        Signal.Red => { return true }
+    }
+    return false
 }
 
 @[test]
-pub fn variant_neither: () :bool {
-    set signal = Signal.Green
-    set is_red = if signal == Signal.Red { 1 } else { 0 }
+pub fn payload_variant_binds_its_field: () :bool {
+    set reading = Reading.Level(42)
+    match reading {
+        Reading.Level(value) => { return value == 42 }
+        Reading.Unknown => { return false }
+    }
+    return false
+}
 
-    // Tests that Green is not Red
-    return is_red == 0
+@[test]
+pub fn the_other_payload_less_variant_is_selected: () :bool {
+    set reading = Reading.Unknown
+    match reading {
+        Reading.Level(value) => { return value == 0 }
+        Reading.Unknown => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn literal_patterns_in_a_match_expression: () :bool {
+    set value = 2
+    set result = match value {
+        1 => { 10 }
+        2 => { 20 }
+        _ => { 30 }
+    }
+    return result == 20
 }
