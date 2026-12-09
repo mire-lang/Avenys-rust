@@ -75,7 +75,12 @@ pub fn llvm_type_str(dt: &DataType) -> String {
         DataType::Slice { element_type } => llvm_type_str(element_type),
         DataType::Pointer(_) => "ptr".to_string(),
         DataType::EnumNamed(_) => "ptr".to_string(),
-        DataType::Generic(_) => "i64".to_string(),
+        // A type parameter has no concrete layout of its own. Generic aggregate
+        // payloads are substituted with the instantiation's arguments before
+        // codegen (`types::generics`); a parameter that still reaches here is
+        // the erased signature of a generic function, which is passed as an
+        // opaque pointer.
+        DataType::Generic(_) => "ptr".to_string(),
         DataType::Closure { .. } => "{ ptr, ptr }".to_string(),
         DataType::Function => "ptr".to_string(),
         DataType::Ref { .. } | DataType::RefMut { .. } => "ptr".to_string(),
