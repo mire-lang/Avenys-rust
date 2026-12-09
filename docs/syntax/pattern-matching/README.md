@@ -1,8 +1,34 @@
 # Pattern Matching
 
-## match Statement
+`match` accepts two arm forms. Both are supported indefinitely, and they may be
+mixed in the same `match`.
 
-The body of an arm is a block, and the arms are written one after the other:
+## Arrow Arms
+
+The arrow form follows the convention shared with other languages: the pattern
+and the body are separated by `=>`.
+
+```mire
+match (value) {
+    1 => dasu("one"),
+    (2) => dasu("two"),
+    _ => dasu("other")
+}
+```
+
+- Arms are separated by commas; the comma after the last arm is optional
+- Arms may also be written one per line without commas
+- In the statement form the body is a single statement; in the expression form
+  it is a single expression
+- Use a brace block when the body needs several statements
+- Parentheses around the matched value and around each case are optional
+- Parentheses are recommended: they make the intent explicit and keep the
+  parser unambiguous
+- `@` is an experimental spelling of the wildcard, accepted next to `_`
+
+## Block Arms
+
+The original form writes the body of every arm as a brace block:
 
 ```mire
 match value {
@@ -14,22 +40,25 @@ match value {
 
 - The statement form has no result
 - The arms are tried in the order they are written
-- The first arm whose pattern matches runs its block
+- The first arm whose pattern matches runs its body
 
 ## match Expression
 
-The same arms, with a block that carries a value, make an expression:
+An arrow arm can also carry a value, which makes the whole `match` an
+expression:
 
 ```mire
-set result = match value {
-    1 { "one" }
-    2 { "two" }
-    _ { "other" }
+set result = match (value) {
+    1 => "one",
+    (2) => "two",
+    _ => "other"
 } :str
 ```
 
 - Every arm must produce the same type
 - The type ascription after `}` is required when it cannot be inferred
+- The block form works as an expression too:
+  `match value { 1 { "one" } _ { "other" } }`
 
 ## Patterns
 
@@ -50,15 +79,17 @@ match x {
 ### Wildcard
 
 ```mire
-match x {
-    1 { dasu("one") }
-    _ { dasu("everything else") }
+match (x) {
+    1 => dasu("one"),
+    _ => dasu("everything else")
 }
 ```
 
 - `_` matches any value
 - No binding
 - Conventionally placed last
+- `@` is an experimental alias for `_`:
+  `match (x) { 1 => dasu("one"), @ => dasu("everything else") }`
 
 ### Enum Variant Patterns
 
@@ -68,33 +99,111 @@ enum Reading {
     Level(number :i64)
 }
 
-match reading {
-    Reading.Empty { dasu("empty") }
-    Reading.Level(n) { dasu(str::from::i64(n)) }
+match (reading) {
+    Reading.Empty => dasu("empty"),
+    (Reading.Level(n)) => dasu(str::from::i64(n))
 }
 ```
 
 - The enum and the variant are joined with a dot
+- The double colon (`Enum::Variant`) is accepted in patterns as well; the double
+  colon is the recommended spelling for patterns, while the dot stays the
+  spelling used for method calls
 - The payload of the variant is bound by the pattern
-- A variant of a generic enum is not resolved by the pattern, so the arm of
-  `enum Boxed[T]` does not find `Boxed.Full`
+- The arm runs only when the value holds the named variant
+- For a generic enum, the arm names the variant of the instantiation:
 
-## Not Evaluated Yet
+```mire
+enum Boxed[T] {
+    Full(value :T)
+    Empty
+}
 
-The parser and the type checker accept a few shapes that the compiler does not
-evaluate yet. An arm with one of them is taken as if its pattern had matched,
-so a program that relies on one of them does not do what it says:
+set sized = Boxed[i64].Full(42)
 
-| Shape | Example | What happens |
-|-------|---------|--------------|
-| Identifier pattern | `n { use(n) }` | The arm always runs and the name is not bound |
-| Or-pattern | `1 \| 2 { ... }` | The arm always runs |
-| Range pattern | `0..10 { ... }` | The arm always runs |
-| Guard | `1 when x > 5 { ... }` | The arm always runs, the condition is ignored |
+match (sized) {
+    Boxed.Full(n) => dasu(str::from::i64(n)),
+    Boxed.Empty => dasu("nothing")
+}
+```
+
+- The type arguments may be written out or left out; a `match` arm with the
+  type arguments left out inherits the instantiation from the matched value
+- The dot form and the `::` form name the same arm; both carry the type
+  arguments of the instantiation they are written with
+
+### Binding Patterns
+
+A bare name accepts every value and introduces the name in the body of the arm:
+
+```mire
+match (value) {
+    bound => dasu(str::from::i64(bound))
+}
+```
+
+- The name is bound to the matched value for the body of that arm
+- The binding is a catch-all: an arm with a binding pattern is always taken
+- A binding pattern makes the `match` exhaustive, so no `_` arm is needed
+- The name is scoped to the arm and does not leak into the other arms
+
+### Or-Patterns
+
+`|` joins alternatives. The arm runs when either alternative matches:
+
+```mire
+match (value) {
+    1 | 2 => dasu("small"),
+    3 | 4 => dasu("medium"),
+    _ => dasu("other")
+}
+```
+
+- Alternatives are tried left to right
+- Both alternatives must have the same type
+- Strings compare by content, so `"a" | "b"` works as expected
+- An or-pattern of literals is not exhaustive; add a `_` arm
+
+### Range Patterns
+
+`start..end` matches every value between its bounds, inclusive on both ends:
+
+```mire
+match (value) {
+    1..10 => dasu("units"),
+    11..100 => dasu("tens"),
+    _ => dasu("hundreds")
+}
+```
+
+- Both bounds are inclusive: `1..10` matches `1` and `10`
+- The bounds must be numeric
+- A range is not exhaustive; add a `_` arm
+
+### Guards
+
+`when` adds a condition to an arm. The arm runs only when the pattern matches
+*and* the guard is true:
+
+```mire
+match (value) {
+    bound when bound > 40 => dasu("large"),
+    bound when bound > 10 => dasu("medium"),
+    _ => dasu("small")
+}
+```
+
+- The guard is a boolean expression
+- The guard is checked after the pattern binds its names, so it may read them
+- When the guard is false, matching continues with the next arm
+- A guarded arm does not count towards exhaustiveness: the guard can still
+  reject the value, so a `_` arm (or an unguarded arm) is needed
 
 ## Exhaustiveness
 
-- The compiler does not check that every variant of an enum is handled
+- A `match` on an enum must cover every variant, unless it has a `_` arm or a
+  binding pattern
 - A `_` arm covers everything the arms above it did not
+- A binding pattern covers everything, so the arms after it are unreachable
 - Integers and strings have an infinite domain, so they are never exhaustive
-  without a `_` arm
+  without a `_` arm or a binding pattern
