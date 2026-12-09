@@ -1,0 +1,50 @@
+// Enum variant paths joined with the double colon in match patterns.
+
+enum Colour {
+    Red
+    Blue
+}
+
+@[test]
+pub fn colon_red_arm: () :bool {
+    set colour = Colour.Red
+    set out = match (colour) {
+        Colour::Red => 1,
+        Colour::Blue => 2,
+        @ => 0
+    }
+    return out == 1
+}
+
+@[test]
+pub fn colon_blue_arm: () :bool {
+    set colour = Colour.Blue
+    set out = match (colour) {
+        (Colour::Blue) => 2,
+        Colour::Red => 1,
+        @ => 0
+    }
+    return out == 2
+}
+
+@[test]
+pub fn colon_default: () :bool {
+    set colour = Colour.Red
+    set out = match (colour) {
+        Colour::Red => 1,
+        Colour::Blue => 2,
+        @ => 7
+    }
+    return out == 1
+}
+
+@[test]
+pub fn dot_arms_still_work: () :bool {
+    set colour = Colour.Blue
+    set out = match (colour) {
+        Colour.Blue => 2,
+        Colour.Red => 1,
+        @ => 0
+    }
+    return out == 2
+}
