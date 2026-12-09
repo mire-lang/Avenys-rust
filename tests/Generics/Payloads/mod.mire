@@ -1,0 +1,38 @@
+// Generic payloads are laid out per instantiation. Two uses of the same
+// declaration with different arguments must not share the declaration's
+// placeholder width.
+
+pub struct Box[T] {
+    value :T
+}
+
+pub struct Pair[A B] {
+    first :A
+    second :B
+}
+
+@[test]
+pub fn two_struct_instantiations_in_one_program: () :bool {
+    set number = Box[i64](42)
+    set text = Box[str]("mire")
+    return number.value == 42 && text.value == "mire"
+}
+
+@[test]
+pub fn each_parameter_is_substituted_independently: () :bool {
+    set pair = Pair[i64 str](7 "seven")
+    return pair.first == 7 && pair.second == "seven"
+}
+
+@[test]
+pub fn reading_the_payload_returns_the_instantiated_type: () :bool {
+    set text = Box[str]("payload")
+    set observed = text.value
+    return observed == "payload"
+}
+
+@[test]
+pub fn construction_can_infer_the_type_argument: () :bool {
+    set number = Box(42)
+    return number.value == 42
+}

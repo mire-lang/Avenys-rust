@@ -70,6 +70,12 @@ pub(crate) fn find_first_undefined_call(program: &MirProgram) -> Option<(String,
                         || extern_names.contains(n)
                         || runtime_decls.contains(n)
                         || struct_names.contains(n)
+                        // A generic aggregate's constructor is emitted under the
+                        // sanitized instantiated name (`Box[str]` -> `Box_str_`),
+                        // while the layout table keeps the bracketed name.
+                        || struct_names.iter().any(|name| {
+                            crate::types::generics::sanitize_aggregate_symbol(name) == n
+                        })
                     {
                         continue;
                     }

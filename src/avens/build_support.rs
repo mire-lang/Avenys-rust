@@ -1,6 +1,7 @@
 use super::*;
 use crate::avens::config::{CDefs, OptLevel};
 use crate::parser::ast::DataType;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,7 +74,10 @@ pub(super) fn struct_field_llvm_type(dt: &DataType) -> &'static str {
         DataType::F64 => "double",
         DataType::Bool => "i1",
         DataType::None => "i64",
-        DataType::Generic(_) => "i64",
+        // An aggregate payload is monomorphized before it reaches this point
+        // (`types::generics`). Anything else, including an uninstantiated type
+        // parameter, is an opaque pointer rather than a silently chosen
+        // integer width.
         _ => "ptr",
     }
 }
@@ -256,82 +260,30 @@ pub(super) fn generate_runtime_declarations(ir: &str) -> String {
 }
 
 pub(super) fn generate_struct_constructors(program: &crate::parser::ast::Program) -> String {
+    let instantiations = crate::types::generics::collect_instantiations(program);
     let mut out = String::new();
     for stmt in &program.statements {
-        if let Statement::Type { name, fields, .. } = stmt {
-            let field_count = fields.len();
-            if field_count == 0 {
-                continue;
-            }
-
-            let param_types: Vec<String> = fields
-                .iter()
-                .filter_map(|f| {
-                    if let Statement::Let { data_type, .. } = f {
-                        Some(match data_type {
-                            // Arrays are passed by value ([N x T]) to match the
-                            // caller-side materialization in lower_call_args.
-                            DataType::Array { .. } => struct_field_llvm_body_type(data_type),
-                            _ => struct_field_llvm_type(data_type).to_string(),
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let body_types: Vec<String> = fields
-                .iter()
-                .filter_map(|f| {
-                    if let Statement::Let { data_type, .. } = f {
-                        Some(struct_field_llvm_body_type(data_type))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-
-            if param_types.is_empty() {
-                continue;
-            }
-
-            let struct_ty = body_types.join(", ");
-            let params: Vec<String> = param_types
-                .iter()
-                .enumerate()
-                .map(|(i, ft)| format!("{} %{}", ft, i))
-                .collect();
-
-            let mut body = String::new();
-            body.push_str(&format!(
-                "  %sizeptr = getelementptr {{ {struct_ty} }}, ptr null, i32 1\n  %size = ptrtoint ptr %sizeptr to i64\n  %ptr = call ptr @malloc(i64 %size)\n"
-            ));
-            for (i, field) in fields.iter().enumerate() {
-                if let Statement::Let { data_type, .. } = field {
-                    let bty = &body_types[i];
-                    body.push_str(&format!(
-                        "  %f{i}_ptr = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 {i}\n"
-                    ));
-                    match data_type {
-                        DataType::Array { .. } => {
-                            body.push_str(&format!("  store {bty} %{i}, ptr %f{i}_ptr\n"));
-                        }
-                        _ => {
-                            body.push_str(&format!(
-                                "  store {} %{i}, ptr %f{i}_ptr\n",
-                                struct_field_llvm_type(data_type),
-                            ));
-                        }
-                    }
+        if let Statement::Type {
+            name,
+            type_params,
+            fields,
+            ..
+        } = stmt
+        {
+            if type_params.is_empty() {
+                emit_struct_constructor(&mut out, name, fields, &HashMap::new());
+            } else if let Some(instances) = instantiations.structs.get(name) {
+                for instance in instances {
+                    let bindings =
+                        crate::types::generics::bindings_for(type_params, &instance.args);
+                    emit_struct_constructor(
+                        &mut out,
+                        &crate::types::generics::sanitize_aggregate_symbol(&instance.name),
+                        fields,
+                        &bindings,
+                    );
                 }
             }
-            body.push_str("  ret ptr %ptr\n");
-
-            out.push_str(&format!(
-                "define ptr @{}({}) {{\nentry:\n{}}}\n\n",
-                name,
-                params.join(", "),
-                body,
-            ));
         }
     }
     if out.is_empty() {
@@ -340,86 +292,124 @@ pub(super) fn generate_struct_constructors(program: &crate::parser::ast::Program
     format!("declare ptr @malloc(i64)\n\n{}", out)
 }
 
+fn emit_struct_constructor(
+    out: &mut String,
+    symbol: &str,
+    fields: &[Statement],
+    bindings: &HashMap<String, DataType>,
+) {
+    let field_types: Vec<DataType> = fields
+        .iter()
+        .filter_map(|field| {
+            if let Statement::Let { data_type, .. } = field {
+                Some(crate::types::generics::substitute(data_type, bindings))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if field_types.is_empty() {
+        return;
+    }
+
+    let param_types: Vec<String> = field_types
+        .iter()
+        .map(|data_type| match data_type {
+            // Arrays are passed by value ([N x T]) to match the
+            // caller-side materialization in lower_call_args.
+            DataType::Array { .. } => struct_field_llvm_body_type(data_type),
+            _ => struct_field_llvm_type(data_type).to_string(),
+        })
+        .collect();
+    let body_types: Vec<String> = field_types
+        .iter()
+        .map(struct_field_llvm_body_type)
+        .collect();
+
+    let struct_ty = body_types.join(", ");
+    let params: Vec<String> = param_types
+        .iter()
+        .enumerate()
+        .map(|(i, ft)| format!("{} %{}", ft, i))
+        .collect();
+
+    let mut body = String::new();
+    body.push_str(&format!(
+        "  %sizeptr = getelementptr {{ {struct_ty} }}, ptr null, i32 1\n  %size = ptrtoint ptr %sizeptr to i64\n  %ptr = call ptr @malloc(i64 %size)\n"
+    ));
+    for (i, data_type) in field_types.iter().enumerate() {
+        let bty = &body_types[i];
+        body.push_str(&format!(
+            "  %f{i}_ptr = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 {i}\n"
+        ));
+        match data_type {
+            DataType::Array { .. } => {
+                body.push_str(&format!("  store {bty} %{i}, ptr %f{i}_ptr\n"));
+            }
+            _ => {
+                body.push_str(&format!(
+                    "  store {} %{i}, ptr %f{i}_ptr\n",
+                    struct_field_llvm_type(data_type),
+                ));
+            }
+        }
+    }
+    body.push_str("  ret ptr %ptr\n");
+
+    out.push_str(&format!(
+        "define ptr @{}({}) {{\nentry:\n{}}}\n\n",
+        symbol,
+        params.join(", "),
+        body,
+    ));
+}
+
 /// Generates heap constructor functions for every enum variant. Each variant is a
 /// tagged struct: an `i64` discriminant followed by the variant's payload fields.
 /// The layout must match `render_struct_llvm_type` for the same variant in the MIR
 /// `struct_types` map (discriminant is always field 0).
 pub(super) fn generate_enum_constructors(program: &crate::parser::ast::Program) -> String {
+    let instantiations = crate::types::generics::collect_instantiations(program);
     let mut out = String::new();
     let mut globals = String::new();
     for stmt in &program.statements {
-        if let Statement::Enum { name, variants, .. } = stmt {
-            for (discriminant, variant) in variants.iter().enumerate() {
-                let full_name = format!("{}.{}", name, variant.name);
-                // A payload-less variant is a singleton: every evaluation must
-                // yield the same address, or `State.Ready == State.Ready` compares
-                // two distinct allocations and reports false. Emit one shared
-                // global whose first field is the discriminant and return its
-                // address. Payload variants keep a fresh allocation because their
-                // value is the payload.
-                if variant.data_types.is_empty() {
-                    let global_name = format!("{}_{}_data", sanitize_enum_global(name), sanitize_enum_global(&variant.name));
-                    globals.push_str(&format!(
-                        "@{global_name} = private constant {{ i64 }} {{ i64 {discriminant} }}\n"
-                    ));
-                    out.push_str(&format!(
-                        "define ptr @{full_name}() {{\nentry:\n  ret ptr @{global_name}\n}}\n\n",
-                    ));
-                    continue;
+        if let Statement::Enum {
+            name,
+            type_params,
+            variants,
+            ..
+        } = stmt
+        {
+            if type_params.is_empty() {
+                for (discriminant, variant) in variants.iter().enumerate() {
+                    emit_enum_variant_constructor(
+                        &mut out,
+                        &mut globals,
+                        name,
+                        variant,
+                        discriminant,
+                        &HashMap::new(),
+                    );
                 }
-                let mut all_types = vec!["i64".to_string()];
-                for dt in &variant.data_types {
-                    all_types.push(struct_field_llvm_body_type(dt));
+                continue;
+            }
+            let Some(instances) = instantiations.enums.get(name) else {
+                continue;
+            };
+            for instance in instances {
+                let bindings =
+                    crate::types::generics::bindings_for(type_params, &instance.args);
+                let symbol = crate::types::generics::sanitize_aggregate_symbol(&instance.name);
+                for (discriminant, variant) in variants.iter().enumerate() {
+                    emit_enum_variant_constructor(
+                        &mut out,
+                        &mut globals,
+                        &symbol,
+                        variant,
+                        discriminant,
+                        &bindings,
+                    );
                 }
-                let struct_ty = all_types.join(", ");
-                let param_types: Vec<String> = variant
-                    .data_types
-                    .iter()
-                    .map(|dt| match dt {
-                        DataType::Array { .. } => struct_field_llvm_body_type(dt),
-                        _ => struct_field_llvm_type(dt).to_string(),
-                    })
-                    .collect();
-                let params: Vec<String> = param_types
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ft)| format!("{} %{}", ft, i))
-                    .collect();
-
-                let mut body = String::new();
-                body.push_str(&format!(
-                    "  %sizeptr = getelementptr {{ {struct_ty} }}, ptr null, i32 1\n  %size = ptrtoint ptr %sizeptr to i64\n  %ptr = call ptr @malloc(i64 %size)\n"
-                ));
-                body.push_str(&format!(
-                    "  %d0 = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 0\n"
-                ));
-                body.push_str(&format!("  store i64 {discriminant}, ptr %d0\n"));
-                for (i, dt) in variant.data_types.iter().enumerate() {
-                    let bty = &param_types[i];
-                    body.push_str(&format!(
-                        "  %f{i}_ptr = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 {}\n",
-                        i + 1
-                    ));
-                    match dt {
-                        DataType::Array { .. } => {
-                            body.push_str(&format!("  store {bty} %{i}, ptr %f{i}_ptr\n"));
-                        }
-                        _ => {
-                            body.push_str(&format!(
-                                "  store {} %{i}, ptr %f{i}_ptr\n",
-                                struct_field_llvm_type(dt),
-                            ));
-                        }
-                    }
-                }
-                body.push_str("  ret ptr %ptr\n");
-
-                out.push_str(&format!(
-                    "define ptr @{}({}) {{\nentry:\n{}}}\n\n",
-                    full_name,
-                    params.join(", "),
-                    body,
-                ));
             }
         }
     }
@@ -427,6 +417,93 @@ pub(super) fn generate_enum_constructors(program: &crate::parser::ast::Program) 
         return String::new();
     }
     format!("declare ptr @malloc(i64)\n\n{globals}{out}")
+}
+
+fn emit_enum_variant_constructor(
+    out: &mut String,
+    globals: &mut String,
+    enum_symbol: &str,
+    variant: &crate::parser::ast::EnumVariantDef,
+    discriminant: usize,
+    bindings: &HashMap<String, DataType>,
+) {
+    let full_name = format!("{}.{}", enum_symbol, variant.name);
+    let payload_types: Vec<DataType> = variant
+        .data_types
+        .iter()
+        .map(|dt| crate::types::generics::substitute(dt, bindings))
+        .collect();
+    // A payload-less variant is a singleton: every evaluation must yield the
+    // same address, or `State.Ready == State.Ready` compares two distinct
+    // allocations and reports false. Emit one shared global whose first field
+    // is the discriminant and return its address. Payload variants keep a
+    // fresh allocation because their value is the payload.
+    if payload_types.is_empty() {
+        let global_name = format!(
+            "{}_{}_data",
+            sanitize_enum_global(enum_symbol),
+            sanitize_enum_global(&variant.name)
+        );
+        globals.push_str(&format!(
+            "@{global_name} = private constant {{ i64 }} {{ i64 {discriminant} }}\n"
+        ));
+        out.push_str(&format!(
+            "define ptr @{full_name}() {{\nentry:\n  ret ptr @{global_name}\n}}\n\n",
+        ));
+        return;
+    }
+    let mut all_types = vec!["i64".to_string()];
+    for dt in &payload_types {
+        all_types.push(struct_field_llvm_body_type(dt));
+    }
+    let struct_ty = all_types.join(", ");
+    let param_types: Vec<String> = payload_types
+        .iter()
+        .map(|dt| match dt {
+            DataType::Array { .. } => struct_field_llvm_body_type(dt),
+            _ => struct_field_llvm_type(dt).to_string(),
+        })
+        .collect();
+    let params: Vec<String> = param_types
+        .iter()
+        .enumerate()
+        .map(|(i, ft)| format!("{} %{}", ft, i))
+        .collect();
+
+    let mut body = String::new();
+    body.push_str(&format!(
+        "  %sizeptr = getelementptr {{ {struct_ty} }}, ptr null, i32 1\n  %size = ptrtoint ptr %sizeptr to i64\n  %ptr = call ptr @malloc(i64 %size)\n"
+    ));
+    body.push_str(&format!(
+        "  %d0 = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 0\n"
+    ));
+    body.push_str(&format!("  store i64 {discriminant}, ptr %d0\n"));
+    for (i, dt) in payload_types.iter().enumerate() {
+        let bty = &param_types[i];
+        body.push_str(&format!(
+            "  %f{i}_ptr = getelementptr inbounds {{ {struct_ty} }}, ptr %ptr, i32 0, i32 {}\n",
+            i + 1
+        ));
+        match dt {
+            DataType::Array { .. } => {
+                body.push_str(&format!("  store {bty} %{i}, ptr %f{i}_ptr\n"));
+            }
+            _ => {
+                body.push_str(&format!(
+                    "  store {} %{i}, ptr %f{i}_ptr\n",
+                    struct_field_llvm_type(dt),
+                ));
+            }
+        }
+    }
+    body.push_str("  ret ptr %ptr\n");
+
+    out.push_str(&format!(
+        "define ptr @{}({}) {{\nentry:\n{}}}\n\n",
+        full_name,
+        params.join(", "),
+        body,
+    ));
 }
 
 /// LLVM identifiers cannot contain `.` unquoted, so a global backing a
@@ -1145,7 +1222,7 @@ fn resolve_macro_file(root: &std::path::Path, rel_path: &str) -> Option<std::pat
 //              standard library calls.
 // A program can use one without the other.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default)]
 pub struct UsedSymbols {

@@ -1,0 +1,90 @@
+// A generic enum's variant resolves against the instantiation: the pattern
+// names `Opt[i64]` / `Opt[str]`, the payload is bound at the instantiated type,
+// and each instantiation has its own tagged-struct layout.
+
+pub enum Opt[T] {
+    None
+    Some(value :T)
+}
+
+@[test]
+pub fn variant_resolves_in_match: () :bool {
+    set opt = Opt[i64].Some(42)
+    match opt {
+        Opt[i64].Some(value) => { return value == 42 }
+        Opt[i64].None => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn none_arm_resolves_in_match: () :bool {
+    set opt = Opt[i64].None
+    match opt {
+        Opt[i64].Some(value) => { return value == 0 }
+        Opt[i64].None => { return true }
+    }
+    return false
+}
+
+// The payload of `Opt[str]` is a pointer, not an i64: the instantiation has its
+// own layout and its own constructor.
+@[test]
+pub fn string_payload_keeps_its_type: () :bool {
+    set opt = Opt[str].Some("hello")
+    match opt {
+        Opt[str].Some(value) => { return value == "hello" }
+        Opt[str].None => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn two_instantiations_coexist: () :bool {
+    set numbers = Opt[i64].Some(7)
+    set text = Opt[str].Some("mire")
+
+    set seen_number = match numbers {
+        Opt[i64].Some(value) => { value }
+        Opt[i64].None => { 0 }
+    }
+    set seen_text = match text {
+        Opt[str].Some(value) => { value }
+        Opt[str].None => { "" }
+    }
+
+    return seen_number == 7 && seen_text == "mire"
+}
+
+@[test]
+pub fn match_expression_returns_payload: () :bool {
+    set opt = Opt[i64].Some(5)
+    set doubled = match opt {
+        Opt[i64].Some(value) => { value * 2 }
+        Opt[i64].None => { 0 }
+    }
+    return doubled == 10
+}
+
+// Writing the type arguments is optional on construction and on a pattern:
+// the payload infers the instantiation, and the arm inherits it from the
+// matched value.
+@[test]
+pub fn construction_infers_the_instantiation: () :bool {
+    set opt = Opt.Some(9)
+    match opt {
+        Opt.Some(value) => { return value == 9 }
+        Opt.None => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn inferred_string_instantiation: () :bool {
+    set opt = Opt.Some("mire")
+    match opt {
+        Opt.Some(value) => { return value == "mire" }
+        Opt.None => { return false }
+    }
+    return false
+}
