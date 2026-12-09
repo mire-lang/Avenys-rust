@@ -488,6 +488,57 @@ impl Parser {
         parser.parse_expression()
     }
 
+    /// Parses the guard of a `match` arm (`when` clause).
+    ///
+    /// The guard ends at whichever arm separator comes first: the `{` of a
+    /// block arm or the `=>` of an arrow arm. A guard that itself contains a
+    /// top-level pipeline has to be parenthesised, because `=>` is both the
+    /// pipeline operator and the arrow-arm separator.
+    pub(super) fn parse_match_guard(&mut self) -> Result<Expression> {
+        let start = self.pos;
+        let mut depth_paren = 0usize;
+        let mut depth_bracket = 0usize;
+        let mut depth_brace = 0usize;
+
+        while !self.is_at_end() {
+            match self.peek().ttype {
+                TokenType::Lparen => depth_paren += 1,
+                TokenType::Rparen => depth_paren = depth_paren.saturating_sub(1),
+                TokenType::Lbracket => depth_bracket += 1,
+                TokenType::Rbracket => depth_bracket = depth_bracket.saturating_sub(1),
+                TokenType::Lbrace if depth_paren == 0 && depth_bracket == 0 => {
+                    if depth_brace == 0 {
+                        break;
+                    }
+                    depth_brace += 1;
+                }
+                TokenType::Rbrace if depth_paren == 0 && depth_bracket == 0 => {
+                    if depth_brace == 0 {
+                        break;
+                    }
+                    depth_brace = depth_brace.saturating_sub(1);
+                }
+                TokenType::Pipeline
+                    if depth_paren == 0 && depth_bracket == 0 && depth_brace == 0 =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+
+        let end = self.pos;
+        let mut slice = self.tokens[start..end].to_vec();
+        slice.push(Token::new(
+            TokenType::Eof,
+            self.peek().line,
+            self.peek().column,
+        ));
+        let mut parser = self.subparser_from_slice(slice);
+        parser.parse_expression()
+    }
+
     pub(super) fn parse_expression_until_block_close(&mut self) -> Result<Expression> {
         let slice = self.slice_until_block_boundary(super::BlockBoundary::Close);
         let mut parser = self.subparser_from_slice(slice);

@@ -60,6 +60,48 @@ impl Parser {
         false
     }
 
+    /// True when the bracketed list at the cursor is the type-argument list of
+    /// a variant path: `Opt[i64].Some` or `Opt[i64]::Some`.
+    ///
+    /// The separator is a dot or a double colon. The call form `Box[i64](42)`
+    /// is excluded on purpose: there the bracketed list belongs to a struct
+    /// constructor, not to a variant path.
+    pub(super) fn bracket_followed_by_variant_sep(&self) -> bool {
+        if !self.check(TokenType::Lbracket) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut idx = self.pos;
+        while let Some(tok) = self.tokens.get(idx) {
+            match tok.ttype {
+                TokenType::Lbracket => depth += 1,
+                TokenType::Rbracket => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let next = self
+                            .tokens
+                            .get(idx + 1)
+                            .map(|t| t.ttype)
+                            .unwrap_or(TokenType::Eof);
+                        if next == TokenType::Dot {
+                            return true;
+                        }
+                        return next == TokenType::Colon
+                            && self
+                                .tokens
+                                .get(idx + 2)
+                                .map(|t| t.ttype)
+                                .unwrap_or(TokenType::Eof)
+                                == TokenType::Colon;
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
     pub(super) fn bracket_followed_by_ident_colon(&self) -> bool {
         if !self.check(TokenType::Lbracket) {
             return false;
@@ -190,7 +232,9 @@ impl Parser {
             TokenType::Ident => {
                 let token = self.peek();
                 let base_name = self.advance().value.unwrap_or_default();
-                let name = if self.check(TokenType::Lbracket) && self.bracket_followed_by_dot() {
+                let name = if self.check(TokenType::Lbracket)
+                    && self.bracket_followed_by_variant_sep()
+                {
                     let type_args = self.parse_type_args()?;
                     format!(
                         "{}[{}]",

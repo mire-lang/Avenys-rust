@@ -28,12 +28,11 @@ impl Parser {
                         match keyword {
                             TokenType::Enum => {
                                 enum_names.insert(name.clone());
-                                if index + 3 < tokens.len()
-                                    && tokens[index + 3].ttype == TokenType::Lbrace
-                                {
+                                let body = Self::skip_type_parameters(tokens, index + 3);
+                                if body < tokens.len() && tokens[body].ttype == TokenType::Lbrace {
                                     index = Self::collect_enum_variants_into(
                                         tokens,
-                                        index + 4,
+                                        body + 1,
                                         name,
                                         &mut variant_counts,
                                         &mut enum_variant_owners,
@@ -62,12 +61,11 @@ impl Parser {
                         match ttype {
                             TokenType::Enum => {
                                 enum_names.insert(name.clone());
-                                if index + 2 < tokens.len()
-                                    && tokens[index + 2].ttype == TokenType::Lbrace
-                                {
+                                let body = Self::skip_type_parameters(tokens, index + 2);
+                                if body < tokens.len() && tokens[body].ttype == TokenType::Lbrace {
                                     index = Self::collect_enum_variants_into(
                                         tokens,
-                                        index + 3,
+                                        body + 1,
                                         name,
                                         &mut variant_counts,
                                         &mut enum_variant_owners,
@@ -89,6 +87,32 @@ impl Parser {
 
         enum_variant_owners.retain(|variant, _| variant_counts.get(variant) == Some(&1));
         (enum_names, enum_variant_owners, nominal_type_names)
+    }
+
+    /// Skips the type parameter list of a declaration, if there is one, and
+    /// returns the index of the token that follows it. A generic enum writes
+    /// its body after the parameters (`enum Boxed[T] { ... }`), so the scan
+    /// for the body has to step over the bracketed list first.
+    fn skip_type_parameters(tokens: &[Token], index: usize) -> usize {
+        if index >= tokens.len() || tokens[index].ttype != TokenType::Lbracket {
+            return index;
+        }
+        let mut depth = 0usize;
+        let mut cursor = index;
+        while cursor < tokens.len() {
+            match tokens[cursor].ttype {
+                TokenType::Lbracket => depth += 1,
+                TokenType::Rbracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return cursor + 1;
+                    }
+                }
+                _ => {}
+            }
+            cursor += 1;
+        }
+        index
     }
 
     fn collect_enum_variants_into(

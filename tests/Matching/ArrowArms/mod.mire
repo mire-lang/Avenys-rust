@@ -1,0 +1,112 @@
+// Arrow arms for match: `case => value` next to the block form.
+//
+// The arrow form is the convention shared with other languages. Every case and
+// the matched value may be written with parentheses; they are optional but
+// recommended. The experimental `@` wildcard is accepted alongside `_`.
+
+enum Reading {
+    Empty
+    Level(n :i64)
+}
+
+fn classify: (value :i64) :i64 {
+    set label = match (value) {
+        1 => 10,
+        (2) => 20,
+        @ => 99
+    }
+    return label
+}
+
+@[test]
+pub fn arrow_first_case: () :bool {
+    return classify(1) == 10
+}
+
+@[test]
+pub fn arrow_parenthesised_case: () :bool {
+    return classify(2) == 20
+}
+
+@[test]
+pub fn arrow_at_wildcard_is_the_default: () :bool {
+    return classify(7) == 99
+}
+
+@[test]
+pub fn arrow_arms_without_commas: () :bool {
+    set value = 2
+    set out = match (value) {
+        1 => "one"
+        2 => "two"
+        @ => "other"
+    }
+    return out == "two"
+}
+
+@[test]
+pub fn arrow_trailing_comma_and_block_body: () :bool {
+    set value = 3
+    set out = match (value) {
+        3 => { "three" },
+        @ => { "other" },
+    }
+    return out == "three"
+}
+
+@[test]
+pub fn arrow_enum_payload: () :bool {
+    set reading = Reading.Level(41)
+    set out = match (reading) {
+        Reading.Empty => 0,
+        (Reading.Level(n)) => n + 1,
+        @ => -1
+    }
+    return out == 42
+}
+
+@[test]
+pub fn arrow_statement_form: () :bool {
+    set value = 2
+    set out = 0 mut
+    match (value) {
+        1 => set out = 10,
+        (2) => set out = 20,
+        @ => set out = 99
+    }
+    return out == 20
+}
+
+@[test]
+pub fn arrow_nested_match_expression: () :bool {
+    set value = 1
+    set out = match (value) {
+        1 => match (value + 1) {
+            2 => "one-two",
+            @ => "one-other"
+        },
+        @ => "other"
+    }
+    return out == "one-two"
+}
+
+@[test]
+pub fn block_arms_still_work: () :bool {
+    set value = 2
+    set out = match value {
+        1 { 10 }
+        2 { 20 }
+        _ { 99 }
+    }
+    return out == 20
+}
+
+@[test]
+pub fn underscore_default_still_works: () :bool {
+    set value = 5
+    set out = match (value) {
+        1 => 10,
+        _ => 99
+    }
+    return out == 99
+}
