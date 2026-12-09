@@ -1,0 +1,43 @@
+// Safe pipeline (`=>?`): the stage may fail, and the failure is propagated
+// instead of being unwrapped or panicking.
+//
+// The canonical spelling is `value =>? stage`: the stage runs first and the
+// pipeline then unwraps what the stage handed back.
+
+load mire::result
+
+fn succeeding: (r :result[i64 str]) :result[i64 str] {
+    return ok(7)
+}
+
+fn failing: (r :result[i64 str]) :result[i64 str] {
+    return err("boom")
+}
+
+fn safe_value: (r :result[i64 str]) :result[i64 str] {
+    set v = r =>? succeeding
+    return ok(v)
+}
+
+fn safe_failure: (r :result[i64 str]) :result[i64 str] {
+    set v = r =>? failing
+    return ok(v)
+}
+
+@[test]
+pub fn safe_pipeline_unwraps_the_stage: () :bool {
+    set out = safe_value(ok(42))
+    set handle = out :ptr
+
+    // Tests that the safe pipeline carries the value of a successful stage
+    return result::is::ok(handle) && result::unwrap::i64(handle) == 7
+}
+
+@[test]
+pub fn safe_pipeline_propagates_the_failure: () :bool {
+    set out = safe_failure(ok(42))
+    set handle = out :ptr
+
+    // Tests that the safe pipeline keeps the failure of a failing stage
+    return result::is::err(handle)
+}

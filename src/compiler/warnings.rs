@@ -790,8 +790,29 @@ impl WarningAnalyzer {
                     self.scan_expr(e);
                 }
             }
-            Expression::MemberAccess { target, .. }
-            | Expression::Pipeline { input: target, .. } => self.scan_expr(target),
+            Expression::MemberAccess { target, .. } => self.scan_expr(target),
+            Expression::Pipeline {
+                input,
+                stage,
+                safe,
+                ..
+            } => {
+                // `value ?=> stage` is the safe pipeline written with the try
+                // operator first: the try unwraps the value before the stage
+                // runs, which is not what the safe pipeline does. The
+                // canonical spelling is `value =>? stage`.
+                if !*safe && matches!(input.as_ref(), Expression::Try { .. }) {
+                    self.push_warn(
+                        DiagnosticCode::W0010,
+                        "Deprecated Syntax",
+                        "'?=>' is the safe pipeline written with the try operator first; it keeps a partially predictable behavior".to_string(),
+                        self.current_span,
+                        Some("write 'value =>? stage' instead".to_string()),
+                    );
+                }
+                self.scan_expr(input);
+                self.scan_expr(stage);
+            }
             Expression::Match {
                 value,
                 cases,
