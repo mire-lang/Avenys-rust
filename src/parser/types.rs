@@ -69,6 +69,33 @@ impl Parser {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<DataType> {
+        // A first-class closure type: `fn(i64 str) :bool`. It is a value with a
+        // function body and an environment, so it may be stored in a variable,
+        // passed to a function and called there.
+        if self.check(TokenType::Fn) {
+            self.advance();
+            self.expect(TokenType::Lparen)?;
+            let mut params = Vec::new();
+            while !self.check(TokenType::Rparen) && !self.is_at_end() {
+                if self.check(TokenType::Comma) {
+                    self.advance();
+                    continue;
+                }
+                params.push(self.parse_type()?);
+            }
+            self.expect(TokenType::Rparen)?;
+            let return_type = if self.check(TokenType::Colon) {
+                self.advance();
+                Box::new(self.parse_type()?)
+            } else {
+                Box::new(DataType::None)
+            };
+            return Ok(DataType::Closure {
+                params,
+                return_type,
+            });
+        }
+
         if self.check(TokenType::Amp) {
             self.advance();
             let is_mut = if self.check(TokenType::Mut) {

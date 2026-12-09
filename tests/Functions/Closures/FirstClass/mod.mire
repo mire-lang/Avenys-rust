@@ -1,0 +1,41 @@
+// A closure type is written `fn(param_types) :return_type`. A value of that
+// type is a function pointer together with its captured environment, so it can
+// be stored, passed to a function, and called by the parameter name there.
+
+fn apply: (operation :fn(i64) :i64, value :i64) :i64 {
+    return operation(value)
+}
+
+fn combine: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
+}
+
+@[test]
+pub fn closure_argument_is_called_in_the_callee: () :bool {
+    set increment = (value :i64) => value + 1
+    return apply(increment, 41) == 42
+}
+
+@[test]
+pub fn closure_literal_is_an_argument: () :bool {
+    return apply((value :i64) => value * 2, 21) == 42
+}
+
+@[test]
+pub fn closure_argument_keeps_its_environment: () :bool {
+    set offset = 100
+    set shifted = (value :i64) => value + offset
+    return apply(shifted, 1) == 101
+}
+
+@[test]
+pub fn inline_closure_captures_the_enclosing_scope: () :bool {
+    set factor = 3
+    return apply((value :i64) => value * factor, 14) == 42
+}
+
+@[test]
+pub fn several_parameters_cross_the_boundary: () :bool {
+    set add = (left :i64, right :i64) => left + right
+    return combine(add, 20, 22) == 42
+}
