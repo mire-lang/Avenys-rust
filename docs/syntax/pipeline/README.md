@@ -19,6 +19,36 @@ set result = 5
 - A stage is a function name, with or without its own arguments:
   `=> add3(1)` calls `add3(1)` and pipes the value into the first argument
 
+## Safe Pipeline (=>?)
+
+```mire
+set m = maybe::some::i64(42)
+set n = m =>? maybe::some::i64
+```
+
+- `=>?` is the safe pipeline: the stage may fail, and the failure is propagated
+  instead of being unwrapped or panicking
+- `value =>? stage` runs the stage and keeps the failure of the stage
+- `=>?` requires the stage to run over a `maybe` or a `result` value
+
+## The Try Operator (?)
+
+```mire
+set m = maybe::some::i64(42)
+set n = m ? maybe::some::i64
+```
+
+- `?` is the try operator over a single expression
+- Over a `maybe`, `?` keeps the failure value instead of unwrapping
+- Over a `result`, `?` unwraps the success and propagates the failure
+
+## Spelled-Form Warning (?=>)
+
+The safe pipeline is canonically written `=>?`. Writing the same shape with the
+try operator first, `?=>`, is parsed as a try over a pipeline and it keeps a
+partially predictable behavior; the compiler reports a warning for it, and
+programs should use the canonical `=>?` spelling instead.
+
 ## Self Marker (Position Control)
 
 ```mire
@@ -62,8 +92,5 @@ set x = a + b => f  // Parsed as: (a + b) => f
 
 ## Limitations
 
-1. **The safe pipeline (`?=>`) does not reach the code generator** - the
-   compiler lowers it to a representation the back end rejects, so a chain
-   with `?=>` fails to build
-2. **First argument only by default** - use `self` for the other positions
-3. **No implicit tuple unpacking** - `=>` passes a single value
+1. **First argument only by default** - use `self` for the other positions
+2. **No implicit tuple unpacking** - `=>` passes a single value

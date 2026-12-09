@@ -400,6 +400,16 @@ warning[W0010] Deprecated
   Update to the current syntax.
 ```
 
+The safe pipeline is reported with this code when it is written `?=>`, the try
+operator first. The canonical spelling is `=>?`:
+
+```
+warning[W0010] Deprecated
+  at source-file:line:col
+  '?=>' is the safe pipeline written with the try operator first; it keeps a partially predictable behavior
+  write 'value =>? stage' instead
+```
+
 ### W0011 - Unused Function
 
 ```
