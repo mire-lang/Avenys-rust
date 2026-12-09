@@ -24,7 +24,14 @@ pub(crate) fn extract_data_type(expr: &Expression) -> DataType {
         Expression::Tuple { data_type, .. } => data_type.clone(),
         Expression::Index { data_type, .. } => data_type.clone(),
         Expression::MemberAccess { data_type, .. } => data_type.clone(),
-        Expression::Closure { return_type, .. } => return_type.clone(),
+        Expression::Closure {
+            params,
+            return_type,
+            ..
+        } => DataType::Closure {
+            params: params.iter().map(|(_, ty)| ty.clone()).collect(),
+            return_type: Box::new(return_type.clone()),
+        },
         Expression::Reference { data_type, .. } => data_type.clone(),
         Expression::Dereference { data_type, .. } => data_type.clone(),
         Expression::Box { data_type, .. } => data_type.clone(),

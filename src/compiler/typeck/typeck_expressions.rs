@@ -525,7 +525,13 @@ impl TypeChecker {
                 variant_name,
                 ..
             } => {
-                if enum_name != expected_enum {
+                // A generic enum carries the type arguments inside its name.
+                // The declaration is keyed by the base name, so the comparison
+                // and the coverage check use it too: `Opt` and `Opt[i64]` name
+                // the same declaration.
+                let (pattern_base, _) = Self::split_nominal_type_args(enum_name);
+                let (expected_base, _) = Self::split_nominal_type_args(expected_enum);
+                if pattern_base != expected_base {
                     return Err(type_error_at_span(
                         self.current_span,
                         format!(
@@ -561,11 +567,30 @@ impl TypeChecker {
     }
 
     fn enum_variant_names_for(&self, enum_name: &str) -> Vec<String> {
-        let prefix = format!("{enum_name}.");
+        // The variant table is keyed by the declaration's base name, while the
+        // matched value of a generic enum carries its instantiation:
+        // `Opt[i64]` has to look up the variants of `Opt`.
+        let (base, _) = Self::split_nominal_type_args(enum_name);
+        let prefix = format!("{base}.");
         self.enum_variants
             .keys()
             .filter_map(|full| full.strip_prefix(&prefix).map(ToOwned::to_owned))
             .collect()
+    }
+
+    /// True when a pattern matches every value, so the match needs no other
+    /// arm to be exhaustive.
+    ///
+    /// A bare name is a binding pattern and accepts everything. A guarded arm
+    /// never does: the guard can still reject the value.
+    fn match_pattern_is_irrefutable(pattern: &Expression) -> bool {
+        match pattern {
+            Expression::Identifier(identifier) => identifier.name != "_",
+            Expression::Call { name, args, .. } if name == "__match_or" => {
+                args.iter().all(Self::match_pattern_is_irrefutable)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn validate_match_coverage(
@@ -599,6 +624,15 @@ impl TypeChecker {
         }
 
         if has_default {
+            return Ok(());
+        }
+
+        // A binding pattern accepts every value, so the match is exhaustive
+        // without a default arm.
+        if cases
+            .iter()
+            .any(|(pattern, _)| Self::match_pattern_is_irrefutable(pattern))
+        {
             return Ok(());
         }
 
@@ -659,6 +693,15 @@ impl TypeChecker {
             }
         );
         if has_default {
+            return Ok(());
+        }
+
+        // A binding pattern accepts every value, so the match is exhaustive
+        // without a default arm.
+        if cases
+            .iter()
+            .any(|(pattern, _)| Self::match_pattern_is_irrefutable(pattern))
+        {
             return Ok(());
         }
 

@@ -575,12 +575,21 @@ impl MirLower {
                             if let (Some(ptr), Some(var_type)) = (ptr, var_type)
                                 && let DataType::StructNamed(ref struct_name) = var_type
                             {
-                                let norm_name = struct_name
-                                    .split_once('[')
-                                    .map(|(base, _)| base.to_string())
-                                    .unwrap_or_else(|| struct_name.clone());
+                                let canonical_name =
+                                    crate::types::generics::canonical_instantiation_name(struct_name);
+                                let layout_name = if self
+                                    .struct_types
+                                    .contains_key(&canonical_name)
+                                {
+                                    canonical_name
+                                } else {
+                                    struct_name
+                                        .split_once('[')
+                                        .map(|(base, _)| base.to_string())
+                                        .unwrap_or_else(|| struct_name.clone())
+                                };
                                 let field_idx =
-                                    self.struct_types.get(&norm_name).and_then(|fields| {
+                                    self.struct_types.get(&layout_name).and_then(|fields| {
                                         fields.iter().position(|(n, _)| n == &field_name)
                                     });
                                 if let Some(field_idx) = field_idx {
@@ -604,7 +613,7 @@ impl MirLower {
                                                 MirValue::Const(MirConst::Int(0)),
                                                 MirValue::Const(MirConst::Int(field_idx as i64)),
                                             ],
-                                            norm_name,
+                                            layout_name,
                                         ),
                                         loc,
                                     );
@@ -1022,6 +1031,7 @@ impl MirLower {
                 cases,
                 default,
             } => {
+                let value_type = extract_data_type(value);
                 let match_val = self.lower_expression(value);
                 let n = cases.len();
 
@@ -1036,12 +1046,25 @@ impl MirLower {
                 for i in 0..n {
                     case_blocks.push(self.new_block(&format!("stmt_match_case_{}", i)));
                 }
+                // A guarded arm needs a block of its own for the body: the
+                // guard runs in the block of the arm and decides whether the
+                // body is entered at all.
+                let mut body_blocks: Vec<Option<usize>> = Vec::with_capacity(n);
+                for (i, (pattern, _)) in cases.iter().enumerate() {
+                    if super::pattern::match_arm_guard(pattern).is_some() {
+                        body_blocks.push(Some(self.new_block(&format!("stmt_match_body_{}", i))));
+                    } else {
+                        body_blocks.push(None);
+                    }
+                }
                 let default_idx = self.new_block("stmt_match_default");
                 let end_idx = self.new_block("stmt_match_end");
 
                 self.func.blocks[self.current_block].terminator =
                     MirTerminator::Br(if n > 0 { chk_blocks[0] } else { default_idx });
 
+                // The first pass tests the patterns. Every arm is tested in
+                // its own block, and the test decides whether the arm runs.
                 for (i, (pattern, _body)) in cases.iter().enumerate() {
                     let chk = chk_blocks[i];
                     let cs = case_blocks[i];
@@ -1051,99 +1074,39 @@ impl MirLower {
                         default_idx
                     };
 
-                    match pattern {
-                        Expression::Literal { lit, .. } => {
-                            let lit_val = self.lower_literal(lit);
-                            let cmp = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(cmp),
-                                MirOp::ICmp(MirCmp::Eq, match_val.clone(), lit_val),
-                                loc,
-                            );
-                            self.func.blocks[chk].terminator =
-                                MirTerminator::BrCond(MirValue::temp(cmp), cs, next);
-                        }
-                        Expression::EnumVariant {
-                            enum_name,
-                            variant_name,
-                            ..
-                        }
-                        | Expression::EnumVariantPath {
-                            enum_name,
-                            variant_name,
-                            ..
-                        } => {
-                            let discriminant = self
-                                .enum_types
-                                .get(enum_name)
-                                .and_then(|variants| {
-                                    variants
-                                        .iter()
-                                        .find(|(n, _)| n == variant_name)
-                                        .map(|(_, idx)| *idx as i64)
-                                })
-                                .unwrap_or(0);
-                            let variant_full = format!("{}.{}", enum_name, variant_name);
-                            let disc_gep = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(disc_gep),
-                                MirOp::Gep(
-                                    match_val.clone(),
-                                    vec![
-                                        MirValue::Const(MirConst::Int(0)),
-                                        MirValue::Const(MirConst::Int(0)),
-                                    ],
-                                    variant_full.clone(),
-                                ),
-                                loc,
-                            );
-                            let disc = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(disc),
-                                MirOp::Load(
-                                    MirValue::temp(disc_gep),
-                                    MirType {
-                                        data_type: DataType::I64,
-                                    },
-                                ),
-                                loc,
-                            );
-                            let cmp = self.new_temp();
-                            self.func.blocks[chk].push(
-                                Some(cmp),
-                                MirOp::ICmp(
-                                    MirCmp::Eq,
-                                    MirValue::temp(disc),
-                                    MirValue::Const(MirConst::Int(discriminant)),
-                                ),
-                                loc,
-                            );
-                            self.func.blocks[chk].terminator =
-                                MirTerminator::BrCond(MirValue::temp(cmp), cs, next);
-                        }
-                        _ => {
-                            self.func.blocks[chk].terminator = MirTerminator::Br(cs);
-                        }
-                    }
+                    self.current_block = chk;
+                    let condition =
+                        self.lower_match_pattern(pattern, &match_val, &value_type, loc);
+                    self.func.blocks[chk].terminator =
+                        MirTerminator::BrCond(condition, cs, next);
                 }
 
+                // The second pass runs the arms. The names of the pattern are
+                // bound here, and a guard is evaluated here as well: it may
+                // read the names the pattern binds.
                 for (i, (pattern, case_body)) in cases.iter().enumerate() {
                     let cs = case_blocks[i];
+                    let next = if i + 1 < n {
+                        chk_blocks[i + 1]
+                    } else {
+                        default_idx
+                    };
                     self.current_block = cs;
-                    if let Expression::EnumVariant {
-                        enum_name,
-                        variant_name,
-                        payloads,
-                        ..
-                    } = pattern
-                    {
-                        self.bind_match_payloads(
-                            &match_val,
-                            enum_name,
-                            variant_name,
-                            payloads,
-                            loc,
-                        );
+                    let mut bound = std::collections::HashSet::new();
+                    self.bind_match_pattern_vars(
+                        pattern,
+                        &match_val,
+                        &value_type,
+                        loc,
+                        &mut bound,
+                    );
+                    if let Some(guard) = super::pattern::match_arm_guard(pattern) {
+                        let guard_value = self.lower_expression(guard);
+                        let body = body_blocks[i]
+                            .expect("a guarded arm always has a body block");
+                        self.func.blocks[cs].terminator =
+                            MirTerminator::BrCond(guard_value, body, next);
+                        self.current_block = body;
                     }
                     for s in case_body {
                         self.lower_statement(s);

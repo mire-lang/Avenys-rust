@@ -34,10 +34,16 @@ impl TypeChecker {
         let mut depth: i32 = 0;
         let mut start = 0usize;
         for (idx, ch) in inner.char_indices() {
+            // The AST joins the arguments with a single space
+            // (`Opt[i64 str]`), while a hand-written annotation may use
+            // commas; both spellings separate the arguments. A space inside
+            // a nested list belongs to the nested type, so only a separator
+            // at depth zero splits.
+            let is_separator = (ch == ',' || ch.is_whitespace()) && depth == 0;
             match ch {
                 '[' => depth += 1,
                 ']' => depth -= 1,
-                ',' if depth == 0 => {
+                _ if is_separator => {
                     let part = inner[start..idx].trim();
                     if !part.is_empty() {
                         args.push(Self::parse_nominal_type_arg(part));

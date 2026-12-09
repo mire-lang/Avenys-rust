@@ -20,10 +20,6 @@ impl TypeChecker {
         ty::is_logical_operator(operator)
     }
 
-    pub(super) fn is_match_identifier_pattern(expression: &Expression) -> bool {
-        ty::is_match_identifier_pattern(expression)
-    }
-
     pub(super) fn literal_type(lit: &Literal) -> DataType {
         ty::literal_type(lit)
     }

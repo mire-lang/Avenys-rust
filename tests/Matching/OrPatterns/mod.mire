@@ -1,19 +1,63 @@
-// OR pattern matching: value matches either of two alternatives
+// Or-patterns: an arm runs when any alternative matches.
 
 @[test]
-pub fn or_pattern_checks_value_one: () :bool {
+pub fn first_alternative_matches: () :bool {
     set value = 1
-    set result = value == 1 || value == 2
-
-    // Tests OR pattern matches when value is 1
-    return result
+    match value {
+        1 | 2 => { return true }
+        _ => { return false }
+    }
+    return false
 }
 
 @[test]
-pub fn or_pattern_checks_value_two: () :bool {
+pub fn second_alternative_matches: () :bool {
     set value = 2
-    set result = value == 1 || value == 2
+    match value {
+        1 | 2 => { return true }
+        _ => { return false }
+    }
+    return false
+}
 
-    // Tests OR pattern matches when value is 2
-    return result
+@[test]
+pub fn no_alternative_matches: () :bool {
+    set value = 3
+    match value {
+        1 | 2 => { return false }
+        _ => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn the_second_arm_can_match: () :bool {
+    set value = 4
+    match value {
+        1 | 3 => { return false }
+        2 | 4 => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn alternatives_of_strings: () :bool {
+    set value = "b"
+    match value {
+        "a" | "b" => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn alternatives_in_a_match_expression: () :bool {
+    set value = 3
+    set result = match value {
+        1 | 2 => { 10 }
+        3 | 4 => { 20 }
+        _ => { 30 }
+    }
+    return result == 20
 }

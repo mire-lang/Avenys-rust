@@ -10,6 +10,7 @@ mod decl;
 mod expr;
 mod expr_collections;
 mod expr_values;
+mod pattern;
 mod scope;
 mod stmt;
 mod types;
@@ -84,7 +85,10 @@ pub(crate) struct ScopeFrame {
 // Vec<String>: families with warnings, u64: peak RAM, u128: peak time,
 // f64: peak CPU). Flat record so clippy::type_complexity stays off.
 type RawStructMap = HashMap<String, (Option<String>, Vec<(String, DataType)>)>;
-fn extract_struct_types(program: &Program) -> HashMap<String, Vec<(String, DataType)>> {
+fn extract_struct_types(
+    program: &Program,
+    instantiations: &crate::types::generics::GenericInstantiations,
+) -> HashMap<String, Vec<(String, DataType)>> {
     let mut raw: RawStructMap = HashMap::new();
     for stmt in &program.statements {
         if let Statement::Type {
@@ -147,6 +151,83 @@ fn extract_struct_types(program: &Program) -> HashMap<String, Vec<(String, DataT
             }
         }
     }
+    // A concrete instantiation of a generic aggregate has a layout of its own:
+    // `Box[str]` stores a pointer where `Box[i64]` stores an integer. The
+    // instance is registered under its full name, and field access looks that
+    // name up before falling back to the declaration.
+    for stmt in &program.statements {
+        if let Statement::Type {
+            name,
+            type_params,
+            fields,
+            parent,
+            ..
+        } = stmt
+        {
+            let Some(instances) = instantiations.structs.get(name) else {
+                continue;
+            };
+            for instance in instances {
+                let bindings =
+                    crate::types::generics::bindings_for(type_params, &instance.args);
+                let mut field_list = Vec::new();
+                if let Some(parent) = parent {
+                    let mut seen = HashSet::new();
+                    for (field_name, field_type) in flatten(parent, &raw, &mut seen) {
+                        field_list.push((
+                            field_name,
+                            crate::types::generics::substitute(&field_type, &bindings),
+                        ));
+                    }
+                }
+                for field in fields {
+                    if let Statement::Let {
+                        name, data_type, ..
+                    } = field
+                    {
+                        let substituted = crate::types::generics::substitute(data_type, &bindings);
+                        if let Some(existing) =
+                            field_list.iter_mut().find(|(n, _)| n == name)
+                        {
+                            existing.1 = substituted;
+                        } else {
+                            field_list.push((name.clone(), substituted));
+                        }
+                    }
+                }
+                result.insert(instance.name.clone(), field_list);
+            }
+        }
+    }
+    for stmt in &program.statements {
+        if let Statement::Enum {
+            name,
+            type_params,
+            variants,
+            ..
+        } = stmt
+        {
+            let Some(instances) = instantiations.enums.get(name) else {
+                continue;
+            };
+            for instance in instances {
+                let bindings =
+                    crate::types::generics::bindings_for(type_params, &instance.args);
+                for variant in variants {
+                    let mut fields = vec![("__discriminant".to_string(), DataType::I64)];
+                    for (pname, ptype) in
+                        variant.payload_names.iter().zip(variant.data_types.iter())
+                    {
+                        fields.push((
+                            pname.clone(),
+                            crate::types::generics::substitute(ptype, &bindings),
+                        ));
+                    }
+                    result.insert(format!("{}.{}", instance.name, variant.name), fields);
+                }
+            }
+        }
+    }
     result
 }
 
@@ -165,7 +246,10 @@ fn extract_enum_types(program: &Program) -> HashMap<String, Vec<(String, usize)>
     enum_types
 }
 
-fn extract_enum_payloads(program: &Program) -> HashMap<String, Vec<(String, DataType)>> {
+fn extract_enum_payloads(
+    program: &Program,
+    instantiations: &crate::types::generics::GenericInstantiations,
+) -> HashMap<String, Vec<(String, DataType)>> {
     let mut payloads = HashMap::new();
     for stmt in &program.statements {
         if let Statement::Enum { name, variants, .. } = stmt {
@@ -177,6 +261,39 @@ fn extract_enum_payloads(program: &Program) -> HashMap<String, Vec<(String, Data
                     .map(|(n, t)| (n.clone(), t.clone()))
                     .collect();
                 payloads.insert(format!("{}.{}", name, variant.name), fields);
+            }
+        }
+    }
+    // The payload of an instantiated variant is stored at the instantiated
+    // type, not at the declaration's `T`.
+    for stmt in &program.statements {
+        if let Statement::Enum {
+            name,
+            type_params,
+            variants,
+            ..
+        } = stmt
+        {
+            let Some(instances) = instantiations.enums.get(name) else {
+                continue;
+            };
+            for instance in instances {
+                let bindings =
+                    crate::types::generics::bindings_for(type_params, &instance.args);
+                for variant in variants {
+                    let fields: Vec<(String, DataType)> = variant
+                        .payload_names
+                        .iter()
+                        .zip(variant.data_types.iter())
+                        .map(|(n, t)| {
+                            (
+                                n.clone(),
+                                crate::types::generics::substitute(t, &bindings),
+                            )
+                        })
+                        .collect();
+                    payloads.insert(format!("{}.{}", instance.name, variant.name), fields);
+                }
             }
         }
     }
@@ -306,9 +423,10 @@ pub fn lower_program_with_filename(
     let mut extern_functions = Vec::new();
     let mut extern_libs = Vec::new();
     let mut seen_functions = HashSet::new();
-    let mut struct_types = extract_struct_types(program);
+    let instantiations = crate::types::generics::collect_instantiations(program);
+    let mut struct_types = extract_struct_types(program, &instantiations);
     let enum_types = extract_enum_types(program);
-    let enum_payloads = extract_enum_payloads(program);
+    let enum_payloads = extract_enum_payloads(program, &instantiations);
     let method_map = extract_method_map(program);
 
     for stmt in &program.statements {
