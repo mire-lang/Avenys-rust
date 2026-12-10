@@ -97,31 +97,37 @@ set v = b.get()
 
 ## Skill Bounds
 
-A type parameter may carry the skills a type has to have:
+A type parameter may carry the skills a type has to have. The bound goes
+after the type parameter, and the parameter list of the function follows the
+closing bracket:
 
 ```mire
 pub skill Printable {
     fn render: (self) :str
 }
 
-pub fn print::it[T: Printable](x :T) {
+pub fn print::it[T: Printable]: (x :T) {
     dasu(x.render())
 }
 
 // Several bounds
-pub fn show::it[T: Printable + Comparable](x :T) {
+pub fn show::it[T: Printable + Comparable]: (x :T) {
     dasu(x.render())
 }
 ```
 
 - `T: Skill` after the type parameter
 - Several bounds: `T: Skill1 + Skill2`
-- The same bounds go in a declaration, in an `impl` block and in a function
+- The bound is checked at the call site: `print::it(42)` is rejected with
+  `Function 'print::it' requires 'T' to implement trait 'Printable'`
+- A method of the skill is **not** reachable through the bound yet:
+  `x.render()` is rejected with `undefined function 'x.render'`. Call the
+  method on a concrete type instead
 
 ## Impl Bounds
 
 ```mire
-impl[T: Printable] Container for Basket[T] {
+impl[T: Printable] Printable for Basket[T] {
     fn render: (self) :str {
         return "basket"
     }
@@ -130,6 +136,8 @@ impl[T: Printable] Container for Basket[T] {
 
 - `impl[Bounds] Skill for Type { ... }`
 - The type parameters of the `impl` block are the ones of the type
+- The bound is accepted, but it is not checked against the instantiation:
+  `Basket[i64]` is accepted even though `i64` does not implement `Printable`
 
 ## Generic Method Calls
 
@@ -141,8 +149,44 @@ set val = box.get()  // Returns i64
 - The methods of a generic type keep the type parameters of the type
 - The call is monomorphized for the concrete type
 
+## Monomorphization
+
+A generic declaration is compiled once per instantiation, and each
+instantiation keeps the types of its own fields:
+
+```mire
+pub struct Box[T] {
+    value :T
+}
+
+impl[T] Box[T] {
+    pub fn get: (self) :T {
+        return self.value
+    }
+}
+
+set number = Box[i64](42)   // The field is an i64
+set text = Box[str]("mire")  // The field is a string pointer
+```
+
+- A generic function is monomorphized for the type its arguments select:
+  `fn first[T]: (items :vec[T]) :T` is compiled once per element type
+- A generic struct has one layout per instantiation, so `Box[i64]` and
+  `Box[str]` differ in the width of the value they carry
+- A generic `impl` block is monomorphized per instantiation, and each
+  receiver keeps the concrete type of its own field
+- A generic enum has one payload layout per instantiation, and its variant
+  resolves against the instantiation it is written with
+
 ## Limitations
 
 1. **No `where` clause** - the bounds go after the type parameter
 2. **A payload-less generic variant needs an explicit type argument** - write
    `Opt[i64].None`; there is no payload to infer the instantiation from
+3. **A generic function cannot take a generic struct as its argument** - a
+   parameter written `Box[T]` does not match the `Box[i64]` that the caller
+   passes: the call is rejected with
+   `expects StructNamed("Box[T]"), got StructNamed("Box[i64]")`. A generic
+   function over a builtin aggregate such as `vec[T]` works
+4. **A skill bound does not reach the methods of the skill** - the bound is
+   checked at the call site, but `x.render()` is not resolved

@@ -2,7 +2,7 @@
 
 ## Entry Point
 
-Every Mire program must have a `main` function:
+An executable needs a `main` function:
 
 ```mire
 pub fn main: () {
@@ -10,9 +10,13 @@ pub fn main: () {
 }
 ```
 
-- `pub` makes it visible as entry point
-- `fn main: ()` takes no parameters, returns unit (`mu`)
-- Return type `()` can be omitted for unit
+- The function has to be named `main` and take no parameters
+- `pub` is not required: `fn main: ()` is the entry point as well
+- The return type `()` can be omitted for the unit type
+- A program without a `main` compiles, but the link fails with
+  `undefined symbol 'main'`
+- A library that is entered from the host declares `@[no_main]` and has no
+  `main` at all
 
 ## Comments
 
@@ -22,9 +26,11 @@ pub fn main: () {
 /! Block comment
    can span multiple lines
 !/
-
-/! Nested /! block comments !/ are supported !/
 ```
+
+- `//` comments reach the end of the line
+- `/!` comments reach the matching `!/`
+- The block comments do not nest: the first `!/` closes the comment
 
 **Migration Note**: Since v3.11.38, `#` and `//!` are no longer valid comment syntax. Use `//` and `/! !/` only.
 
@@ -65,21 +71,25 @@ pub fn foo: () { ... }
 ```
 
 - `module name` declares a module namespace
-- All following declarations until next `module` or EOF belong to it
-- Modules can be nested via `load` (see modules documentation)
+- All the declarations that follow belong to it, until the next `module` or
+  the end of the file
+- A file without a `module` statement still works: the namespace comes from
+  the path it is loaded with
+- Modules can be nested via `load` (see the modules documentation)
 
 ## Source File Organization
 
 ```
 project/
 ├── owl.toml              // Package manifest
-├── code/
-│   └── main.mire         // Entry point (default)
+├── mod.mire              // Entry point (the default of `entry`)
 ├── core/
 │   └── utils.mire        // Internal modules
 └── tests/
     └── test_main.mire    // Test files
 ```
 
-- `owl.toml [project] entry` specifies entry file (default: `code/main.mire`)
+- `owl.toml [project] entry` names the entry file. Its default is `mod.mire`
+- `mire test` with no path falls back to `code/main.mire`, `code/main.mr`,
+  `main.mire` and then `main.mr`
 - Modules loaded via `load` from dependencies or `load!` for local files

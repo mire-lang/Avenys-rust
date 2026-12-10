@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.4.58 - 2026-12-09
 
 ### Added
 - **The type arguments of a generic enum may be written.** The declaration
@@ -28,6 +28,31 @@
   parameter that reaches codegen without a concrete instantiation no longer
   pretends to be an integer; the payload of a generic aggregate is substituted
   with the instantiation's arguments before the layout is built.
+
+### Fixed
+- **The `maybe[T]` value is built and read the same way.** The tag of a
+  `maybe` is a one-bit boolean: `some(value)` stores `true`, the empty value
+  stores `false`, and the methods `is::some()`, `is::none()`, `unwrap()` and
+  `unwrap::or(default)` compare against that tag. Before, the tag was an
+  integer that the methods never matched, so every method of a `maybe` read
+  the wrong answer.
+- **A `maybe` can be built empty.** The unit literal `mu` is accepted as the
+  target of a `maybe[T]` ascription, and the lowering builds the empty value
+  out of it: `set m = mu :maybe[i64]`.
+- **The `?` operator unwraps a `maybe`.** Inside a function that returns a
+  `maybe`, the operator hands back the payload, and the failure propagates out
+  of the function.
+- **An extracted field carries its own type.** The result of an
+  `ExtractValue` is the type of the field that was taken out of the aggregate,
+  not the type of the aggregate. The payload of a `maybe` is an `i64` when the
+  `maybe` carries an `i64`, and the inline methods see that type.
+- **An aggregate is zero-initialized.** Every allocation of an aggregate is
+  cleared, and not only the one of a pair of pointers. The empty `maybe` used
+  to carry whatever the stack held in its tag.
+- **A `maybe` and the library handle no longer collide.** A call on a
+  `maybe[T]` value reaches the inline methods, and a call on a pointer
+  reaches the functions of `mire::maybe`. Before, the two were looked up in
+  the same table, so the methods of a `maybe` were not found.
 
 ## 4.4.49 - 2026-12-04
 

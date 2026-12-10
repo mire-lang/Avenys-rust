@@ -3,51 +3,67 @@
 ## Package Modules (load)
 
 ```mire
-// From owl.toml dependencies
+// From the dependencies of owl.toml
 load mire::str
 load kioto::fs
-load mylib::math
+load kioto::crypto::hash
 
 // Direct calls (no use! needed)
 set s = str::from::i64(42)
-set content = fs::read("file.txt")
+set h = hash::sha256("hello")
 ```
 
-- `load package::module` loads from dependency
-- Call directly: `module::function()`
-- **Error E0025** if using `use!` with `load`
+- `load package::module` loads a module of a dependency
+- Call it directly: `module::function(...)`
+- No `use!` is needed. `use!` also works on a package module, so
+  `use! str::from::i64(42)` compiles
+- An alias on a `load` is rejected with E0018: `load mire as foo` is not part
+  of the language
 
 ## Local Modules (load!)
 
 ```mire
-// Relative to current file
-load! ./utils
-load! ../common/helpers
+// Relative to the file that holds the load!
+load! utils
+load! common/helpers
+
+// From the root of the project
+load! /src/a/b/deep
 
 // Usage requires use!
 set result = use! utils::helper(42)
-set result = use! helpers::process(data)
+set other = use! deep::value()
 ```
 
-- `load! path` loads local `.mire` file
-- **Must use `use!`** to call: `use! module::function()`
-- **Error E0026** if calling without `use!`
-- Path relative to file containing `load!`
-- Max depth: 2 levels under project root
+- The path of a `load!` is written with `/` between bare identifiers. It is
+  not written with `::`, and `./` is not part of the spelling
+- A leading `/` resolves the path from the root of the project. Without it,
+  the path resolves from the directory of the file that holds the `load!`
+- The target may be a directory (`main.mire`, `main.mr`, `mod.mire`,
+  `mod.mr`) or a file (`<name>.mire`, `<name>.mr`)
+- **Must use `use!`** to call: `use! module::function(...)`
+- A call without `use!` is rejected with E0005:
+  `calls into module 'utils' require `use!``
+- The nesting of `load!` statements is bounded at 64 levels, and the import
+  graph at 4096 files
 
 ## Exports
 
 ```mire
-// In loaded module
+// In a loaded module
 module mymodule
 
 pub fn public_fn: () { ... }
-fn private_fn: () { ... }  // Not accessible externally
+fn private_fn: () { ... }
 ```
 
-- `pub` on functions = exported
-- No `pub` = module-private
-- Structs/enums/skills: `pub` on type = exported
+- `pub` on a function, a type or an `impl` block is what a package module
+  exposes. A declaration without `pub` is not part of the public surface of a
+  package
+- A `load!` brings the whole file, so a function without `pub` in a local
+  file is reachable as well
+- The `module` statement names the module. It is not written with `pub`:
+  `pub module mymodule` is a syntax error
 
 ## owl.toml Exports
 
@@ -57,15 +73,15 @@ mymodule = "core/mymodule"
 strings = "core/strings"
 ```
 
-- Maps public name to module path
-- Consumer does: `load mylib::mymodule`
+- Maps a public name to a module path
+- The consumer does: `load mylib::mymodule`
 
 ## Dependency Declaration
 
 ```toml
 [dependencies]
 mire = { path = "~/.owl/libs/mire" }
-kioto = { path = "~/.owl/libs/kioto", version = "2.4.8" }
+kioto = { path = "~/.owl/libs/kioto", version = "3.1.1" }
 mylib = { path = "../my-lib" }
 ```
 
@@ -73,31 +89,20 @@ mylib = { path = "../my-lib" }
 - `version` optional (for registry)
 - Transitive deps loaded automatically
 
-## Import Resolution Order
-
-1. **Manifest imports** (`owl.toml [imports]`)
-2. **Project local** (`load! ./...`)
-3. **Owl home** (`~/.owl/modules/...`)
-4. **Bundled stdlib** (if any)
-
 ## Module Namespaces
 
 ```mire
 // Package module
 load mire::vec
-vec::push(v, 1)
+vec::push::i64(v, 1)
 
 // Nested module
 load kioto::crypto::hash
 hash::sha256(data)
-
-// Re-export
-load mire::str
-pub use mire::str::{from_i64, to_i64}
 ```
 
 - `package::module::function` call syntax
-- `pub use` re-exports symbols
+- The last segment of the path is the short name the module answers to
 
 ### Which name a module answers to
 
@@ -127,16 +132,10 @@ A module that refers to itself by the name the load used follows the prefix it
 was assigned, and the same goes for a `use!` call that names a loaded module:
 the source spelling is rewritten to the prefix the module carries.
 
-## Cyclic Dependencies
-
-- Not allowed between packages
-- Allowed within same package (mutual `load!`)
-- Loader detects and reports cycles
-
 ## Visibility Summary
 
-| Declaration | Exported? |
-|-------------|-----------|
+| Declaration | Exported by a package? |
+|-------------|------------------------|
 | `pub fn` | Yes |
 | `fn` | No |
 | `pub struct` | Yes |
@@ -145,15 +144,13 @@ the source spelling is rewritten to the prefix the module carries.
 | `enum` | No |
 | `pub skill` | Yes |
 | `skill` | No |
-| `pub module` | Yes |
-| `module` | No |
+| `module` | Names the module. `pub module` is a syntax error |
 
 ## Best Practices
 
 1. **Use `load` for dependencies** - direct calls
 2. **Use `load!` for local files** - requires `use!`
 3. **Keep modules small** - single responsibility
-4. **Use `pub use` for clean APIs** - hide internal structure
-5. **Avoid deep nesting** - max 2 levels for `load!`
-6. **Name a module by its canonical path** when another module may ask for the
+4. **Name a module by its canonical path** when another module may ask for the
    same short name - the canonical path does not depend on load order
+5. **Mark the exports with `pub`** - the rest of the package stays internal

@@ -24,7 +24,7 @@ pub fn greet: () {
 - Return type after `:`, `()` or omitted for unit
 - Parameters: `name :type` separated by spaces (commas tolerated)
 
-## Calls
+## Arguments
 
 ```mire
 set result = add(5 3)      // Idiomatic: space-separated
@@ -33,21 +33,8 @@ set result = add(5, 3)     // Commas also accepted
 
 - Arguments separated by spaces (commas parsed but not required)
 - No parentheses for zero-arg: `fn_name()` not `fn_name`
-
-## Named Arguments
-
-```mire
-pub fn greet: (name :str, age :i64) {
-    dasu("Hello {name}, age {age}")
-}
-
-greet(name: "Alice" age: 30)   // Order independent
-greet(age: 30 name: "Bob")
-```
-
-- `param_name: value` syntax
-- Can be in any order
-- All arguments must be named if any are
+- There is no named-argument form: `greet(name: "Alice" age: 30)` is a syntax
+  error. The values are passed in the order the parameters were declared
 
 ## Return
 
@@ -127,19 +114,32 @@ pub fn outer: (x :i64) :i64 {
 - Visibility (`pub`/`fn`) preserved
 - Captured variables become implicit parameters
 
-## Function Pointers / First-Class Functions
+## Closure Values (First-Class Functions)
+
+A closure is a value: it can be stored in a variable, passed to a function and
+called there. The type of a closure is written `fn(param_types) :return_type`:
 
 ```mire
-set f = add  // Function value (type: fn(i64 i64) :i64)
-
-pub fn apply: (f fn(i64 i64) :i64, a :i64, b :i64) :i64 {
-    return f(a b)  // Call via function value
+// The type of a parameter
+pub fn apply: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
 }
+
+// A closure literal is a value of that type
+set add = (a :i64, b :i64) => a + b
+set result = apply(add, 2, 3)   // 5
 ```
 
-- Function names usable as values
-- Type: `fn(param_types) :return_type`
-- Passed to higher-order functions (`vec::map`, etc.)
+- The type is `fn(param_types) :return_type`; the parameter types are
+  separated by spaces or by commas
+- The type goes after the `:` of a parameter: `operation :fn(i64 i64) :i64`
+- A closure literal — `(a :i64, b :i64) => a + b` — is the value of that type
+- The callee calls it with the ordinary call syntax: `operation(left, right)`
+- A closure keeps the environment it captured, so the value that crosses the
+  boundary is a function pointer together with that environment
+- A plain function name is **not** a first-class value: `set f = add` is
+  accepted, but calling `f(2 3)` is rejected with `Unknown function 'f'`.
+  Write a closure literal to hand a function to another function
 
 ## Generic Functions
 

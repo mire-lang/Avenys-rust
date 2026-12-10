@@ -1,0 +1,55 @@
+// The patterns of a `match` are evaluated.
+//
+// A binding pattern introduces a name, an or-pattern joins alternatives, a
+// range pattern covers an interval, and a guard adds a condition that is
+// checked after the pattern bound its names.
+
+@[test]
+pub fn a_binding_pattern_introduces_the_name: () :bool {
+    set value = 10
+    set out = match (value) {
+        bound => bound * 2
+    }
+    return out == 20
+}
+
+@[test]
+pub fn an_or_pattern_takes_either_alternative: () :bool {
+    set value = 2
+    set out = match (value) {
+        1 | 2 => "small",
+        _ => "other"
+    }
+    return out == "small"
+}
+
+@[test]
+pub fn a_range_pattern_covers_its_bounds: () :bool {
+    set value = 10
+    set out = match (value) {
+        1..10 => "small",
+        _ => "other"
+    }
+    return out == "small"
+}
+
+@[test]
+pub fn a_guard_is_checked_after_the_pattern_binds: () :bool {
+    set value = 20
+    set out = match (value) {
+        bound when bound > 40 => "large",
+        bound when bound > 10 => "medium",
+        _ => "small"
+    }
+    return out == "medium"
+}
+
+@[test]
+pub fn a_false_guard_falls_through_to_the_next_arm: () :bool {
+    set value = 5
+    set out = match (value) {
+        bound when bound > 100 => "large",
+        _ => "small"
+    }
+    return out == "small"
+}

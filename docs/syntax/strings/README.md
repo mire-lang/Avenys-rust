@@ -5,12 +5,12 @@
 ```mire
 set s = "hello" :str
 // Internally: fat pointer { ptr: *u8, len: usize }
-// UTF-8 encoded, NUL-terminated for C interop
+// UTF-8 encoded
 ```
 
 - Immutable by default
-- Length-prefixed (not NUL-terminated for Mire operations)
-- NUL-terminated for C FFI
+- Length-prefixed
+- UTF-8 encoded
 
 ## Native Module (`mire::str`)
 
@@ -30,7 +30,7 @@ str::contains(s, "ell")        // true
 str::starts::with(s, "he")     // true
 str::ends::with(s, "lo")       // true
 str::index(s, "ell")           // 1 (position)
-str::index::from(s, "ell", 2)  // The position from an offset
+str::index::from(s, "ell", 2)  // The first position at or after the offset
 str::index(s, "xyz")           // -1 (not found)
 
 // Replacement
@@ -43,7 +43,6 @@ str::join(parts, " ")          // str
 
 // Substring
 str::substr(s, 1, 3)           // "ell" (start, len)
-str::substr(s, 1, -1)          // "ello" (to end)
 
 // Repetition
 str::repeat(s, 3)              // "hellohellohello"
@@ -54,7 +53,7 @@ str::pad::right(s, 10, "-")    // "hello-----"
 
 // Conversions
 str::from::i64(42)             // "42"
-str::from::f64(3.14)           // "3.14"
+str::from::f64(3.5)            // "3.5"
 str::from::bool(true)          // "true"
 str::to::i64("42")             // 42
 
@@ -63,12 +62,31 @@ str::len(s)                    // 5
 
 // Low-level
 str::concat(s1, s2)            // s1 + s2
+str::concat_literal_i64("n=", 42) // "n=42"
+str::push_str(s, "!")          // Appends to a string the caller owns
 str::copy(s)                   // Deep copy
 str::is::empty(s)              // Whether it has no bytes
 ```
 
-A package that needs more — the character at an index, the replacement of
-every occurrence — carries them in `kioto::strings`.
+- The functions take the string by reference (`&str`), so a call does not
+  move the value
+- `str::substr` is clamped: a negative start becomes `0`, a length that runs
+  past the end is cut short, and a length of zero or less gives the empty
+  string. `str::substr(s, 1, -1)` is `""`, not the rest of the string
+- `str::index` returns `-1` when the text is not there
+- `str::to::i64` returns `0` for anything that does not start with a number
+
+A package that needs more — the byte at an index, the replacement of every
+occurrence under another name — carries them in `kioto::strings`:
+
+```mire
+load kioto::strings
+
+set n = strings::len(s)              // The length in bytes
+set c = strings::char_at(s, 1)       // The byte at an index, 0 to 255
+set r = strings::replace::all(s, "l", "L")
+set p = strings::pad::left(s, 8, "-")
+```
 
 ## Method Syntax (Sugar)
 
@@ -88,7 +106,6 @@ s.index("ell")
 s.replace("l", "L")
 s.replace::first("l", "L")
 s.split(" ")
-s.join(" ")
 s.substr(1, 3)
 s.repeat(3)
 s.pad::left(10, "-")
@@ -97,9 +114,11 @@ s.len()
 s + " world"           // str::concat(s, " world")
 ```
 
-- Parser normalizes `s.method()` -> `str::method(s)`
-- Nested namespaces: `s.starts::with("he")` -> `str::starts::with(s, "he")`
-- Overloads resolved by receiver type
+- The receiver of the call becomes the first argument of the function
+- Nested namespaces work too: `s.starts::with("he")` is
+  `str::starts::with(s, "he")`
+- The sugar only applies when the first argument of the function is the type
+  of the receiver. `str::join` takes a `vec[str]`, so there is no `s.join(...)`
 
 ## Concatenation
 
@@ -111,8 +130,8 @@ set c = str::concat(a " " b)
 ```
 
 - `+` operator for string concatenation
-- Chained: `a + b + c` -> single `rt_string_concat_n` call
-- Compile-time constant folding: `"a" + "b"` -> `"ab"`
+- Chained: `a + b + c` lowers to a single `rt_string_concat_n` call
+- Compile-time constant folding: `"a" + "b"` becomes `"ab"`
 
 ## Interpolation (dasu)
 
@@ -125,7 +144,7 @@ dasu("Hello {name}, you are {age}")  // Prints: Hello Alice, you are 30
 
 - `dasu(msg)` prints with interpolation
 - `{var}` syntax for variables
-- `{expr}` not supported (use variable)
+- `{expr}` is not supported, so bind the value to a variable first
 
 ## Literals
 
@@ -155,7 +174,7 @@ r#"raw with "quotes"//  // Raw with custom delimiter
 ```mire
 // To string
 str::from::i64(42)     // "42"
-str::from::f64(3.14)   // "3.14"
+str::from::f64(3.5)    // "3.5"
 str::from::bool(true)  // "true"
 
 // From string
@@ -172,17 +191,18 @@ str::len(s)        // 5 (byte length = codepoint length for ASCII)
 
 The length is the number of bytes. A string of Unicode carries more bytes
 than codepoints, so a package that counts characters reads them one by one —
-`kioto::strings::char::at` is the helper that does it.
+`kioto::strings::char_at` is the helper that does it.
 
 ## C FFI
 
 ```mire
-// From C string
-extern fn getenv: (name :*const i8) :*mut i8 lib "c"
-set s = mire::pal::host::from::cstr(getenv("PATH"))
+load mire::pal::host
+
+set p = host::cstr("hello")     // A str as a C pointer
+set s = host::from_cstr(p)      // A C pointer as a str
 ```
 
-- Mire `str` is fat pointer, C expects `char*`
+- Mire `str` is a fat pointer, C expects `char*`
 - The conversion helpers live in the platform layer of the standard library
 
 ## Performance
@@ -196,4 +216,4 @@ set s = mire::pal::host::from::cstr(getenv("PATH"))
 | `split` | O(n) |
 | `upper/lower` | O(n) |
 
-- Strings are immutable (new allocation on modification)
+- Strings are immutable, so a modification builds a new value

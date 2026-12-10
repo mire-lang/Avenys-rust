@@ -81,17 +81,15 @@ for item, idx in vec {
 
 ```mire
 find item in collection {
-    if item > 10 {
-        return item  // Early exit with value
-    }
-} else {
-    dasu("Not found")
+    dasu(item)
 }
 ```
 
-- Searches for first element matching condition
-- `return` inside exits with value
-- `else` branch executes if no match found
+- Iterates the collection and runs the body for every element
+- The variable `item` is bound to the current element
+- `return` inside the body leaves the enclosing function
+- There is no `else` branch: `find item in collection { ... } else { ... }` is
+  a syntax error
 
 ## Loop Control
 

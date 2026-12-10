@@ -1,0 +1,44 @@
+// A generic payload.
+//
+// The fields of a generic struct are substituted per instantiation, so two
+// uses of the same declaration with different arguments keep their own
+// layout. A generic function is monomorphized for the instantiation its
+// arguments select.
+
+pub struct Box[T] {
+    value :T
+}
+
+pub struct Pair[A B] {
+    first :A
+    second :B
+}
+
+fn first[T]: (items :vec[T]) :T {
+    return items[0]
+}
+
+@[test]
+pub fn two_instantiations_keep_their_own_payload_type: () :bool {
+    set number = Box[i64](42)
+    set text = Box[str]("mire")
+    return number.value == 42 && text.value == "mire"
+}
+
+@[test]
+pub fn each_type_parameter_is_substituted_independently: () :bool {
+    set pair = Pair[i64 str](7 "seven")
+    return pair.first == 7 && pair.second == "seven"
+}
+
+@[test]
+pub fn a_generic_function_is_monomorphized_over_its_argument: () :bool {
+    set numbers = [10 20 30] :vec[i64]
+    return first(numbers) == 10
+}
+
+@[test]
+pub fn a_generic_function_reads_an_instantiated_payload: () :bool {
+    set number = Box[i64](42)
+    return number.value == 42
+}

@@ -219,6 +219,25 @@ impl TypeChecker {
         type_args: &mut Vec<DataType>,
         data_type: &mut DataType,
     ) -> Result<Option<DataType>> {
+        // The inline methods of the language-level `maybe[T]` value are
+        // builtins. The standard library carries a `maybe` handle under the
+        // same names, so the receiver's own type says which one the call
+        // means: a `maybe[T]` value reaches the inline form, and a pointer
+        // reaches the library function.
+        if let Some(ret) = Self::maybe_builtin_return(name, arg_types.first()) {
+            if !self.is_builtin_allowed(name) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "builtin '{}' is not enabled in owl.toml [builtins].allow",
+                        name
+                    ),
+                ));
+            }
+            *data_type = ret.clone();
+            return Ok(Some(ret));
+        }
+
         if let Some(sig) = self.functions.get(name).cloned() {
             match self.resolve_function_call(name, &sig, arg_types, type_args) {
                 Ok(resolved) => {
@@ -311,6 +330,28 @@ impl TypeChecker {
         }
 
         Ok(None)
+    }
+
+    /// The return type of an inline `maybe[T]` method.
+    ///
+    /// The method names are the ones the type checker routes a method call of
+    /// a `maybe[T]` receiver to. The receiver has to be a `maybe[T]` value:
+    /// the standard library's `maybe` is a handle, and its functions take a
+    /// pointer.
+    fn maybe_builtin_return(name: &str, receiver: Option<&DataType>) -> Option<DataType> {
+        if !matches!(receiver, Some(DataType::Maybe { .. })) {
+            return None;
+        }
+        match name {
+            "maybe.is.some" | "maybe.is.none" => Some(DataType::Bool),
+            "maybe.unwrap.i64" | "maybe.unwrap.or.i64" => Some(DataType::I64),
+            "maybe.unwrap.str" | "maybe.unwrap.or.str" => Some(DataType::Str),
+            "maybe.unwrap.f64" | "maybe.unwrap.or.f64" => Some(DataType::F64),
+            "maybe.unwrap.ptr" | "maybe.unwrap.or.ptr" => {
+                Some(DataType::Pointer(Box::new(DataType::Unknown)))
+            }
+            _ => None,
+        }
     }
 
     /// Returns true when a builtin call is permitted by the project's
