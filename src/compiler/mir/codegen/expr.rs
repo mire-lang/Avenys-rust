@@ -21,6 +21,51 @@ fn float_result_ty(lt: &str, rt: &str) -> Option<&'static str> {
     }
 }
 
+/// The fields of an LLVM aggregate type, in order.
+///
+/// The type spells the fields of a struct in the order they are declared, so
+/// the fields can be read back from the type. A type that is not an
+/// aggregate has no fields.
+fn aggregate_fields(ty: &str) -> Option<Vec<String>> {
+    let inner = ty.strip_prefix('{')?.strip_suffix('}')?;
+    let mut fields = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                fields.push(inner[start..index].trim().to_string());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(inner[start..].trim().to_string());
+    Some(fields)
+}
+
+/// The type of the field an `extractvalue` picks out of an aggregate.
+///
+/// The MIR does not carry the type of the extracted field, and the LLVM type
+/// of the aggregate spells its fields in order, so the field is read from
+/// the type. An aggregate whose fields cannot be read keeps the type of the
+/// whole aggregate.
+fn extracted_field_type(aggregate: &str, indices: &[usize]) -> String {
+    let mut current = aggregate.to_string();
+    for index in indices {
+        let Some(fields) = aggregate_fields(&current) else {
+            return aggregate.to_string();
+        };
+        let Some(field) = fields.get(*index) else {
+            return aggregate.to_string();
+        };
+        current = field.clone();
+    }
+    current
+}
+
 pub(crate) enum InstCompile {
     /// Normal instruction: lines of LLVM IR, block continues.
     Normal(Vec<String>),
@@ -148,7 +193,10 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
             if llty == "ptr" {
                 // Zero-initialize string pointer vars so first Store doesn't free garbage
                 extra.push(format!("store ptr null, ptr %t{}", result));
-            } else if llty == "{ ptr, ptr }" {
+            } else if llty.starts_with('{') {
+                // An aggregate starts empty. A `maybe[T]` reads its tag and
+                // its payload out of the aggregate, so the memory it starts
+                // in has to hold the zero value of both fields.
                 extra.push(format!("store {llty} zeroinitializer, ptr %t{result}"));
             }
             String::new()
@@ -1051,7 +1099,10 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let result = tmp_result(ctx, &at, inst.result);
+            // The extracted value has the type of the field, not the type of
+            // the aggregate it came out of.
+            let field_ty = extracted_field_type(&at, indices);
+            let result = tmp_result(ctx, &field_ty, inst.result);
             format!("%t{} = extractvalue {} {}, {}", result, at, a, idx_str)
         }
         MirOp::InsertValue(agg, val, indices) => {

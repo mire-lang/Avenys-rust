@@ -1,0 +1,57 @@
+// The double colon in a pattern.
+//
+// `Enum::Variant` names the same arm as `Enum.Variant`. The dot stays the
+// spelling of a method call; the double colon is the recommended spelling of
+// a pattern. A generic enum carries its type arguments in both spellings.
+
+enum Colour {
+    Red
+    Blue
+}
+
+enum Opt[T] {
+    None
+    Some(value :T)
+}
+
+@[test]
+pub fn colon_pattern_reaches_the_arm: () :bool {
+    set colour = Colour.Blue
+    set out = match (colour) {
+        Colour::Red => 1,
+        Colour::Blue => 2,
+        @ => 0
+    }
+    return out == 2
+}
+
+@[test]
+pub fn the_dot_spelling_still_reaches_the_arm: () :bool {
+    set colour = Colour.Red
+    set out = match (colour) {
+        Colour.Red => 1,
+        Colour.Blue => 2,
+        @ => 0
+    }
+    return out == 1
+}
+
+@[test]
+pub fn colon_pattern_with_written_type_arguments: () :bool {
+    set opt = Opt[i64].Some(42)
+    set out = match (opt) {
+        Opt[i64]::Some(value) => value,
+        Opt[i64]::None => 0
+    }
+    return out == 42
+}
+
+@[test]
+pub fn a_colon_arm_inherits_the_instantiation: () :bool {
+    set opt = Opt[i64].Some(7)
+    set out = match (opt) {
+        Opt::Some(value) => value,
+        Opt::None => 0
+    }
+    return out == 7
+}

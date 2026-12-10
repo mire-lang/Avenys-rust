@@ -2,9 +2,9 @@
 
 > Avenys compiler command-line interface, configuration, and pipeline internals.
 
-Version: **4.4.49**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-29**
+Date: **2026-12-09**
 
 ---
 
@@ -163,6 +163,7 @@ C Runtime (tier-aware) -> tcc -> Artifact
 | `lower/expr.rs` | Expression lowering |
 | `lower/stmt.rs` | Statement lowering |
 | `lower/decl.rs` | Function/struct/enum lowering |
+| `monomorphize.rs` | Generic functions, structs, enums and impls, one copy per instantiation |
 | `optimize/` | Fixed-point optimization passes |
 
 ### 3. Codegen
@@ -270,6 +271,13 @@ C Runtime (tier-aware) -> tcc -> Artifact
 ---
 
 ## Help and Common Questions
+
+### How are generics compiled?
+
+Every generic declaration is monomorphized: a generic function, struct, enum
+or `impl` block is compiled once per instantiation, and each copy keeps the
+concrete types of its own fields. The pass runs on the MIR, after the type
+checker resolved the instantiations.
 
 ### How to debug a compilation error?
 

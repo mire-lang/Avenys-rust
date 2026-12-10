@@ -84,6 +84,8 @@ fn combine: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
 
 - The syntax is `fn(param_types) :return_type`
 - Parameters are written with their types, separated by commas or by whitespace
+- The type goes after the `:` of a parameter:
+  `operation :fn(i64) :i64`
 - A parameter of closure type receives a function pointer together with its
   captured environment, so it may capture and call
 - A closure passed as an argument is materialized before the call: the callee
@@ -100,6 +102,13 @@ return apply(inc, 41) == 42
 
 ## Limitations
 
-1. **No mutable captures** - the captured variables are moved, not borrowed
-2. **No recursive closures** - a closure cannot call itself
-3. **No async closures** - use `async::task::spawn` for async work
+1. **The closure type names a parameter, not a binding** - the type is
+   written after the `:` of a parameter. A binding cannot carry it:
+   `set inc :fn(i64) :i64 = ...` is a syntax error, and
+   `set inc = (...) :fn(i64) :i64` is rejected by the type checker
+2. **No mutable captures** - the captured variables are moved, not borrowed
+3. **No recursive closures** - a closure cannot call itself
+4. **No async closures** - use `async::task::spawn` for async work
+5. **A plain function name is not a value** - `set f = add` compiles, but
+   `f(2 3)` is rejected with `Unknown function 'f'`. Write a closure literal
+   instead

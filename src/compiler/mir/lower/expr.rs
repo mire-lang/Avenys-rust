@@ -222,6 +222,13 @@ impl MirLower {
                 target,
                 ..
             } => {
+                // The unit literal is the empty `maybe`: it has no payload to
+                // carry, so it fits a `maybe[T]` whatever the payload type is.
+                if matches!(&**inner, Expression::Literal { lit: Literal::None, .. })
+                    && matches!(target, DataType::Maybe { .. })
+                {
+                    return self.lower_maybe_none(target, loc);
+                }
                 let val = self.lower_expression(inner);
                 let inner_ty = extract_data_type(inner);
                 if inner_ty != DataType::Unknown && inner_ty != *target {
@@ -234,28 +241,7 @@ impl MirLower {
                 // Special handling for None literal when target is Maybe[T]
                 if matches!(lit, Literal::None) && matches!(&expr_ty, DataType::Maybe { inner: _ })
                 {
-                    // Unboxed Maybe: { i1 tag, T value } with tag = 0
-                    // Allocate struct (zero-initialized = {i1 0, T zero}), then load
-                    let _inner_ty = match &expr_ty {
-                        DataType::Maybe { inner } => *inner.clone(),
-                        _ => DataType::Unknown,
-                    };
-                    let struct_ty = MirType {
-                        data_type: expr_ty.clone(),
-                    };
-                    let ptr = self.new_temp();
-                    self.func.blocks[self.current_block].push(
-                        Some(ptr),
-                        MirOp::Alloca(struct_ty.clone()),
-                        loc,
-                    );
-                    let loaded = self.new_temp();
-                    self.func.blocks[self.current_block].push(
-                        Some(loaded),
-                        MirOp::Load(MirValue::temp(ptr), struct_ty.clone()),
-                        loc,
-                    );
-                    return MirValue::temp(loaded);
+                    return self.lower_maybe_none(&expr_ty, loc);
                 }
                 let val = self.lower_literal(lit);
                 let natural = crate::types::unify::literal_type(lit);
@@ -875,7 +861,22 @@ impl MirLower {
                         | "maybe.unwrap.or.f64"
                         | "maybe.unwrap.or.ptr"
                 ) {
-                    return self.lower_maybe_builtin(&resolved_name, mir_args, data_type, loc);
+                    // The inline form belongs to the language-level `maybe[T]`
+                    // value. The standard library carries a `maybe` handle under
+                    // the same names, and a handle is a pointer, so the
+                    // receiver's own type decides which one the call means.
+                    let receiver_is_maybe = args
+                        .first()
+                        .map(|receiver| {
+                            matches!(
+                                extract_data_type(receiver),
+                                DataType::Maybe { .. }
+                            )
+                        })
+                        .unwrap_or(false);
+                    if receiver_is_maybe {
+                        return self.lower_maybe_builtin(&resolved_name, mir_args, data_type, loc);
+                    }
                 }
 
                 let is_closure_var = self
@@ -1738,13 +1739,15 @@ impl MirLower {
                     MirOp::Load(MirValue::temp(ptr), struct_ty.clone()),
                     loc,
                 );
-                // Insert tag = 1 at index 0
+                // Insert tag = 1 at index 0. The tag is a one-bit field, so the
+                // constant has to be a boolean: an integer constant lands an
+                // `i64` in an `i1` slot and the module does not verify.
                 let with_tag = self.new_temp();
                 self.func.blocks[self.current_block].push(
                     Some(with_tag),
                     MirOp::InsertValue(
                         MirValue::temp(base_struct),
-                        MirValue::Const(MirConst::Int(1)),
+                        MirValue::Const(MirConst::Bool(true)),
                         vec![0],
                     ),
                     loc,
@@ -1942,7 +1945,7 @@ impl MirLower {
                         MirOp::ICmp(
                             MirCmp::Eq,
                             MirValue::temp(tag),
-                            MirValue::Const(MirConst::Int(0)),
+                            MirValue::Const(MirConst::Bool(false)),
                         ),
                         loc,
                     );
@@ -2139,6 +2142,30 @@ impl MirLower {
         }
     }
 
+    /// The empty value of a `maybe[T]`.
+    ///
+    /// The representation is unboxed: `{ i1 tag, T value }`, and the tag of
+    /// the empty value is cleared. The struct is allocated zero-initialized
+    /// and loaded, so the payload is the zero value of its own type.
+    fn lower_maybe_none(&mut self, maybe_ty: &DataType, loc: (usize, usize)) -> MirValue {
+        let struct_ty = MirType {
+            data_type: maybe_ty.clone(),
+        };
+        let ptr = self.new_temp();
+        self.func.blocks[self.current_block].push(
+            Some(ptr),
+            MirOp::Alloca(struct_ty.clone()),
+            loc,
+        );
+        let loaded = self.new_temp();
+        self.func.blocks[self.current_block].push(
+            Some(loaded),
+            MirOp::Load(MirValue::temp(ptr), struct_ty.clone()),
+            loc,
+        );
+        MirValue::temp(loaded)
+    }
+
     /// Lower Maybe[T] builtin methods as inline struct operations.
     /// Unboxed representation: { i1 tag, T value } where tag=0 for None, 1 for Some.
     fn lower_maybe_builtin(
@@ -2174,7 +2201,7 @@ impl MirLower {
                     MirOp::ICmp(
                         MirCmp::Eq,
                         MirValue::temp(tag),
-                        MirValue::Const(MirConst::Int(1)),
+                        MirValue::Const(MirConst::Bool(true)),
                     ),
                     loc,
                 );
@@ -2194,7 +2221,7 @@ impl MirLower {
                     MirOp::ICmp(
                         MirCmp::Eq,
                         MirValue::temp(tag),
-                        MirValue::Const(MirConst::Int(0)),
+                        MirValue::Const(MirConst::Bool(false)),
                     ),
                     loc,
                 );
@@ -2229,7 +2256,7 @@ impl MirLower {
                     MirOp::ICmp(
                         MirCmp::Eq,
                         MirValue::temp(tag),
-                        MirValue::Const(MirConst::Int(1)),
+                        MirValue::Const(MirConst::Bool(true)),
                     ),
                     loc,
                 );

@@ -39,6 +39,13 @@ impl TypeChecker {
                         } => {
                             matches!(target, DataType::F32 | DataType::F64)
                         }
+                        // The unit literal is the empty `maybe`: it has no
+                        // payload to carry, so it fits a `maybe[T]` whatever
+                        // the payload type is.
+                        Expression::Literal {
+                            lit: Literal::None,
+                            ..
+                        } => matches!(target, DataType::Maybe { .. }),
                         Expression::Literal { .. } => self.is_assignable(target, &inner),
                         _ => false,
                     };

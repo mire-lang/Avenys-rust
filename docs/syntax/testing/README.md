@@ -22,10 +22,12 @@ pub fn test_pending: () :bool {
 }
 ```
 
-- `@[test]` attribute marks test function
-- Must return `bool` (`true` = pass, `false` = fail)
-- `@[section("name")]` groups tests
-- `@[ignore]` skips test
+- The `@[test]` attribute marks a test function
+- The function returns a boolean: `true` is a pass, `false` is a failure
+- A function that returns an integer is read as a boolean too: a value of zero
+  is a failure and anything else is a pass
+- `@[section("name")]` groups the tests under a name
+- `@[ignore]` skips the test
 
 ## Test Structure
 
@@ -44,42 +46,57 @@ pub fn test_sub: () :bool {
 }
 ```
 
-- Tests in `tests/` directory
-- Can `load` dependencies
-- Cannot `load` package's own `code/`
+- A test file lives in the `tests/` directory of the project
+- It can `load` the dependencies of the project
 
 ## Running Tests
 
 ```bash
-// Via owl (recommended)
+# Via owl (recommended)
 owl test
 
-// With options
-owl test --verbose       // Show per-test results
-owl test --no-run        // Compile only
-owl test -j 8            // Parallel (8 jobs)
+# With options
+owl test --verbose       # Show per-test results
+owl test --no-run        # Compile only
+owl test -j 8            # Parallel (8 jobs)
 
-// Via mire (compiler dev)
+# Via mire (compiler dev)
 mire test
 mire test tests/
 mire test tests/math.mire
 ```
 
+`mire test` with no path falls back to `code/main.mire`, `code/main.mr`,
+`main.mire` and then `main.mr`.
+
 ## Test Output
 
+The default output names the files:
+
 ```
-Running tests...
+[path]
+  tests/math/mod.mire ... ok
+  tests/strings/mod.mire ... FAILED
+      1 assertion(s) failed
+
+test result:
+Ok: 12 - Passed: 11 - Failed: 1 - Filtered Out: 0
+Total: 12
+```
+
+With `--verbose`, every test is named:
+
+```
+  [math]
   [PASS] test_add
-  [PASS] test_mul
   [SKIP] test_pending
   [FAIL] test_div
-
-Ok: 4 - Passed: 3 - Failed: 1 - Filtered Out: 0
 ```
 
 - `[PASS]` / `[FAIL]` / `[SKIP]`
-- Summary at end
-- `--verbose` shows per-file results
+- A summary at the end
+- A file that fails is reported as `FAILED`, with the number of assertions
+  that failed
 
 ## Assertions
 
@@ -94,37 +111,36 @@ pub fn test_assertions: () :bool {
 }
 ```
 
-- No built-in assert in test body (use `if` + `return false`)
-- `assert!` macro available but panics on failure
-- `dbg!` useful for debugging test values
+- A test body has no built-in assertion. It returns a boolean, and the
+  `if` + `return false` form is the plain way to write one
+- The `assert!` macro comes from the `[macros]` section of the `owl.toml` of
+  the project. A file that is compiled on its own, with no manifest around it,
+  has no macro at all: `assert!(...)` is then rejected with
+  `no macro named 'assert'`
+- `dbg!` is useful for debugging test values, and it comes from the same
+  place
 
 ## Test Discovery
 
-- All `@[test]` functions in `tests/*.mire`
-- Also in `code/*.mire` (if present)
-- Filename doesn't matter
-- Functions can be in any module
+- Every `@[test]` function of the files the runner is given
+- The name of the file does not matter
+- The functions can live in any module
 
 ## Parallel Execution
 
 ```bash
-owl test -j 8   // 8 parallel jobs
+owl test -j 8   # 8 parallel jobs
 ```
 
-- Each test file compiled separately
-- Runs in parallel up to `-j N`
-- Cache shared (WAL-safe since v3.24.25)
+- Each test file is compiled separately
+- The files run in parallel up to `-j N`
 
 ## Filtering
 
 ```bash
-// Not directly supported in CLI
-// Use sections:
+// The sections are reported, and there is no flag that runs only one of them
 @[test][section("slow")]
 pub fn test_heavy: () :bool { ... }
-
-// Run specific section (not yet implemented)
-// owl test --section math
 ```
 
 ## Best Practices

@@ -1,0 +1,53 @@
+// A generic enum.
+//
+// The declaration keeps `enum Opt[T]`. A construction writes the variant the
+// same way it is written in a pattern, and the type arguments may be written
+// out or inferred from the payload. An arm with the type arguments left out
+// inherits the instantiation from the matched value.
+
+pub enum Opt[T] {
+    None
+    Some(value :T)
+}
+
+@[test]
+pub fn construction_with_written_type_arguments: () :bool {
+    set opt = Opt[i64].Some(42)
+    return match opt {
+        Opt[i64].Some(value) => value == 42,
+        Opt[i64].None => false
+    }
+}
+
+@[test]
+pub fn construction_with_an_inferred_instantiation: () :bool {
+    set opt = Opt.Some(42)
+    return match opt {
+        Opt.Some(value) => value == 42,
+        Opt.None => false
+    }
+}
+
+@[test]
+pub fn a_payload_less_variant_takes_the_explicit_form: () :bool {
+    set opt = Opt[i64].None
+    return match opt {
+        Opt[i64].Some(value) => value == 0,
+        Opt[i64].None => true
+    }
+}
+
+@[test]
+pub fn each_instantiation_keeps_its_own_payload_type: () :bool {
+    set number = Opt[i64].Some(7)
+    set text = Opt[str].Some("mire")
+    set seen_number = match number {
+        Opt.Some(value) => value,
+        Opt.None => 0
+    }
+    set seen_text = match text {
+        Opt.Some(value) => value,
+        Opt.None => ""
+    }
+    return seen_number == 7 && seen_text == "mire"
+}

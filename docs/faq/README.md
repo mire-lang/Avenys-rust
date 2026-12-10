@@ -2,9 +2,9 @@
 
 > Common questions about Avenys, Mire, and the toolchain.
 
-Version: **4.4.49**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-29**
+Date: **2026-12-09**
 
 ---
 
@@ -132,6 +132,92 @@ result::free(r)
 
 The `?` operator unwraps a result and propagates the failure out of the
 function. See [error handling](../syntax/error-handling/README.md).
+
+### How do I write a `match` arm?
+
+Both arm forms are supported and they may be mixed. The arrow form is the
+convention shared with other languages:
+
+```mire
+match (value) {
+    1 => "one",
+    (2) => "two",
+    _ => "other"
+}
+```
+
+- The parentheses around the value and around a case are optional, and they
+  are recommended
+- `@` is an experimental alias for the `_` wildcard
+- The enum and the variant of a pattern may also be joined with a double
+  colon: `Reading::Level(n)`. The double colon is the recommended spelling
+  for patterns, while the dot stays the spelling of a method call
+
+See [pattern matching](../syntax/pattern-matching/README.md).
+
+### How do I pass a function to another function?
+
+A closure is a value, and its type is written `fn(param_types) :return_type`:
+
+```mire
+fn apply: (operation :fn(i64) :i64, value :i64) :i64 {
+    return operation(value)
+}
+
+set increment = (value :i64) => value + 1
+set result = apply(increment, 41)   // 42
+```
+
+- The type goes after the `:` of a parameter
+- A plain function name is not a first-class value: `set f = add` compiles,
+  but `f(2 3)` is rejected with `Unknown function 'f'`. Write a closure
+  literal instead
+
+See [closures](../syntax/closures/README.md).
+
+### How do I write a generic enum?
+
+The declaration carries the type parameters, and the construction writes them
+next to the name:
+
+```mire
+pub enum Opt[T] {
+    None
+    Some(value :T)
+}
+
+set inferred = Opt.Some(42)       // Opt[i64]
+set written = Opt[str].Some("mire")
+```
+
+- A payload-less variant needs the explicit form: `Opt[i64].None`
+- A `match` arm with the type arguments left out inherits the instantiation
+  from the matched value: `Opt.Some(value) => ...`
+
+See [generics](../syntax/generics/README.md).
+
+### What is the safe pipeline?
+
+The safe pipeline is written `=>?`. The stage runs with the value as its
+first argument, it has to hand back a `result` or a `maybe`, the pipeline
+carries the payload of that outcome, and a failure is propagated out of the
+enclosing function:
+
+```mire
+fn succeeding: (x :i64) :result[i64 str] {
+    return ok(x + 1)
+}
+
+fn run: () :result[i64 str] {
+    set v = 41 =>? succeeding   // v is 42
+    return ok(v)
+}
+```
+
+The spelled form `?=>` puts the try operator first. It still compiles and
+still works, and the compiler reports it with the warning W0010.
+
+See [pipeline](../syntax/pipeline/README.md).
 
 ---
 

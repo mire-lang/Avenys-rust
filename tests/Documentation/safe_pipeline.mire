@@ -1,0 +1,56 @@
+// The safe pipeline.
+//
+// The canonical spelling is `value =>? stage`: the stage runs with the value
+// as its first argument, it has to hand back a `result` or a `maybe`, the
+// pipeline carries the payload of that outcome, and a failure is propagated
+// out of the enclosing function.
+//
+// The spelled form `value ?=> stage` puts the try operator first: it unwraps
+// the value before the stage runs. It still compiles and it still works, and
+// the compiler reports it with the warning W0010.
+
+load mire::result
+
+fn succeeding: (x :i64) :result[i64 str] {
+    return ok(x + 1)
+}
+
+fn failing: (x :i64) :result[i64 str] {
+    return err("boom")
+}
+
+fn safe_value: () :result[i64 str] {
+    set v = 41 =>? succeeding
+    return ok(v)
+}
+
+fn safe_failure: () :result[i64 str] {
+    set v = 41 =>? failing
+    return ok(v)
+}
+
+fn spelled_form: () :result[i64 str] {
+    set v = ok(42) ?=> succeeding
+    return v
+}
+
+@[test]
+pub fn the_safe_pipeline_carries_the_payload: () :bool {
+    set out = safe_value()
+    set handle = out :ptr
+    return result::is::ok(handle) && result::unwrap::i64(handle) == 42
+}
+
+@[test]
+pub fn the_safe_pipeline_propagates_the_failure: () :bool {
+    set out = safe_failure()
+    set handle = out :ptr
+    return result::is::err(handle)
+}
+
+@[test]
+pub fn the_spelled_form_unwraps_before_the_stage_runs: () :bool {
+    set out = spelled_form()
+    set handle = out :ptr
+    return result::is::ok(handle) && result::unwrap::i64(handle) == 43
+}

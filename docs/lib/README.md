@@ -2,9 +2,9 @@
 
 > Library creation, dependencies, and Owl integration.
 
-Version: **4.4.49**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-29**
+Date: **2026-12-09**
 
 ---
 
@@ -81,11 +81,16 @@ module mylib
 load mylib::strings
 load mylib::fs
 load mylib::math
-
-# Re-export at top level (optional)
-pub use mylib::strings::{len, upper, lower}
-pub use mylib::fs::{read, write}
 ```
+
+The `@[no_main]` attribute tells the compiler that the library has no `main`
+of its own, so no entry point is generated for it.
+
+There is no `pub use`: re-exporting the symbols of another module is not part
+of the language. `pub use mylib::strings::{len, upper}` is rejected with
+`Expected fn, type, skill, struct, enum, or extern after visibility`. A
+package exposes what it wants through the `[exports]` section of its
+`owl.toml`.
 
 ---
 
@@ -130,7 +135,7 @@ Owl manages dependencies through `owl.toml [dependencies]`:
 
 ```toml
 [dependencies]
-kioto = { path = "~/.owl/libs/kioto", version = "2.4.7" }
+kioto = { path = "~/.owl/libs/kioto", version = "3.1.1" }
 mire = { path = "~/.owl/libs/mire" }
 mylib = { path = "../my-lib" }
 ```
@@ -139,7 +144,7 @@ mylib = { path = "../my-lib" }
 
 ```mire
 # Package load (from [dependencies]) - direct calls
-load kioto
+load kioto::strings
 load mire::vec
 load mylib::strings
 
@@ -149,12 +154,16 @@ set x = strings::upper("hello")
 
 ### Local Load (`load!`)
 
-`load!` loads local files without an `owl.toml`:
+`load!` loads a local file of the project:
 
 ```mire
-load! /utils/string    # Loads ./utils/string.mire
-load! math             # Loads ./math/main.mire
+load! /utils/string    # From the root of the project
+load! math             # From the directory of this file
 ```
+
+The path is written with `/` between bare identifiers. A leading `/` resolves
+it from the root of the project. The target may be a directory (`main.mire`,
+`main.mr`, `mod.mire`, `mod.mr`) or a file (`<name>.mire`, `<name>.mr`).
 
 **Must use `use!` to call**: `set r = use! math::suma(2 3)`
 
@@ -204,7 +213,7 @@ pub fn main: () {
 
 ```c
 void *handle = dlopen("./libmylib.so", RTLD_LAZY);
-int64_t (*len_fn)(const char*) = dlsym(handle, "fn_strings_len");
+int64_t (*len_fn)(const char*) = dlsym(handle, "fn_strings.len");
 len_fn("hello");
 ```
 
@@ -216,34 +225,37 @@ Owl handles all project management:
 
 | Command | Description |
 |---------|-------------|
-| `owl new myproject` | Create new project |
+| `owl new <Name>` | Create new project |
 | `owl build` | Build project |
 | `owl run` | Build and run |
 | `owl test` | Run tests |
-| `owl check` | Analyze only |
-| `owl debug` | Debug output |
-| `owl load <name>` | Load from registry |
-| `owl install <name>` | Install package |
-| `owl checkup` | Check and repair |
-| `owl deps` | View dependencies |
-| `owl lockfile` | Manage lockfile |
+| `owl check` | Validate dependencies, loads and ABI |
+| `owl debug` | Compiler introspection (tokens, AST, IR) |
+| `owl load <name>` | Add a dependency to `owl.toml` |
+| `owl install [<name> [ver]]` | Resolve and install dependencies |
+| `owl checkup` | Project diagnostics and repair |
+| `owl deps --prune` | Remove the unused dependencies |
+| `owl export` | Package and sign |
+| `owl reg add <url>` | Add a package registry |
+| `owl clean` | Remove the build artifacts |
 
 ---
 
 ## Symbol Naming
 
-Mire functions compile to LLVM symbols with mangling:
-- `strings::len` -> `@fn_strings_len` (with `env_ptr` first arg)
-- Use `nm -D libmylib.so | grep strings_len` to find symbols
+Mire functions compile to LLVM symbols with a `fn_` prefix:
 
----
+- A function of the entry module: `show` becomes `fn_show`
+- A function of a loaded module: `str::from::i64` becomes `fn_str.from.i64`
+- A nested namespace: `str::starts::with` becomes `fn_str.starts.with`
+- An extern gets a wrapper: `fn_rt_strings_len_wrapper`
 
-## Versioning & ABI
+The separator between the parts of a name is `.`, and every function takes an
+environment pointer as its first argument.
 
-- Use **ELF symbol versioning** for shared library compatibility
-- Mire ABI v4 symbols use `_M...` mangling scheme
-- Breaking changes = major version bump
-- Compatible changes = minor version bump (new symbols, optional params)
+```bash
+nm -D libmylib.so | grep fn_str
+```
 
 ---
 

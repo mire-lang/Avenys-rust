@@ -41,13 +41,19 @@ set level = Reading.Level(42)
 set event = Event.MouseMove(10 20)
 
 // With type ascription
-set sized :Event = Event.Resize(800 600)
+set sized = Event.Resize(800 600) :Event
 ```
 
 - `Enum.Variant` for a simple variant
 - `Enum.Variant(payload)` for a variant with a payload
 - The enum and the variant are joined with a dot, the way the pattern of a
   `match` names them
+- The type ascription goes **after** the value: `value :Type`
+- For a generic enum the same spelling carries the type arguments:
+  `Opt[i64].Some(42)`, and a payload-less variant takes its instantiation
+  explicitly: `Opt[i64].None`
+- A type argument may be left out when the payload infers it; a payload-less
+  variant has nothing to infer from, so it takes the explicit form
 
 ## Pattern Matching
 
@@ -74,7 +80,15 @@ match (event) {
   experimental alias for `_`
 - Parentheses around the value and around each case are optional but
   recommended
-- The block form (`Reading.Empty { ... }`) is also accepted indefinitely
+- The block form (`Reading.Empty { ... }`) is also accepted indefinitely, and
+  the arrow form (`Reading.Empty => ...`) may be mixed with it
+- The enum and the variant may also be joined with a double colon in a
+  pattern: `Reading::Level(n)`. The double colon is the recommended spelling
+  for patterns, while the dot stays the spelling used for method calls
+- For a generic enum, the arm names the variant of the instantiation:
+  `Opt[i64].Some(value) => ...`. The type arguments may be written out or left
+  out; an arm with them left out inherits the instantiation from the matched
+  value
 
 ## Methods on Enums
 
@@ -189,7 +203,4 @@ Enum representation:
 
 1. **No associated data on simple variants** - use payload variants
 2. **No method overriding** - all methods in a single `impl` block
-3. **A generic enum does not resolve in a pattern** - `enum Boxed[T]` builds
-   with `Boxed.Full(42)`, but the variant of a generic enum is not found by a
-   `match` arm
-4. **Recursive enums** - use `Box[T]` for self-referential payloads
+3. **Recursive enums** - use a `box` field for self-referential payloads

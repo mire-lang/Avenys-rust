@@ -23,26 +23,24 @@ pub struct Person {
 ## Construction
 
 ```mire
-// Named fields (order independent)
-set p = Point(x: 3, y: 4)
-
-// Positional (field order must match)
-set p = Point(3, 4)
+// Positional: the field order must match the declaration order
+set p = Point(3 4)
 
 // With type ascription
-set p = Point(x: 3, y: 4) :Point
+set p = Point(3 4) :Point
 ```
 
-- Named: `Type(field: value, ...)`
-- Positional: `Type(value, ...)` (order = declaration order)
-- Both forms valid
+- Positional: `Type(value ...)` — the values are in the order the fields were
+  declared
+- There is no named-field form: `Point(x: 3 y: 4)` is a syntax error, and so
+  is `Point(x: 3, y: 4)`
 
 ## Methods (Instance Functions)
 
 ```mire
 impl Point {
     pub fn dist: (self) :f64 {
-        return sqrt((self.x * self.x + self.y * self.y) :f64)
+        return runtime::math::sqrt((self.x * self.x + self.y * self.y) :f64)
     }
     
     pub fn translate: (self dx :i64 dy :i64) {
@@ -51,9 +49,9 @@ impl Point {
     }
 }
 
-set p = Point(3, 4)
+set p = Point(3 4)
 set d = p.dist()
-p.translate(1, 2)
+p.translate(1 2)
 ```
 
 - Inside `impl Type { ... }`
@@ -66,15 +64,15 @@ p.translate(1, 2)
 ```mire
 impl Point {
     pub fn new: (x :i64, y :i64) :Point {
-        return Point(x, y)
+        return Point(x y)
     }
     
     pub fn origin: () :Point {
-        return Point(0, 0)
+        return Point(0 0)
     }
 }
 
-set p = Point::new(3, 4)
+set p = Point::new(3 4)
 set o = Point::origin()
 ```
 
@@ -99,7 +97,7 @@ impl Dog {
     }
 }
 
-set dog = Dog(name: "Rex" breed: "Labrador")
+set dog = Dog("Rex" "Labrador")
 dasu(dog.greet())  // "Rex the Labrador"
 ```
 

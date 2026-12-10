@@ -104,20 +104,22 @@ set x -= 3   // x = 12
 | Operator | Description |
 |----------|-------------|
 | `=>` | Standard pipeline |
-| `?=>` | Safe pipeline (error propagation) |
+| `=>?` | Safe pipeline (error propagation) |
 
 ```mire
-set result = 5 => add(3) => mul(2)
-set result = maybe_val ?=> process
+set result = 5 => add3 => mul2
+set safe = ok(42) =>? succeeding
 ```
 
 - Lowest precedence
-- See [Pipeline documentation](./pipeline.md)
+- `?=>` is the deprecated spelling of the safe pipeline: it still compiles and
+  still works, and the compiler reports it with the warning W0010
+- See [Pipeline documentation](./pipeline/README.md)
 
 ## Precedence (Highest to Lowest)
 
-1. **Postfix**: `()`, `.`, `[]`, `++`, `--` (not in Mire)
-2. **Unary**: `!`, `-`, `&`, `*`, `box`
+1. **Postfix**: `()`, `.`, `[]`
+2. **Unary**: `!`, `-`, `&`, `*`
 3. **Multiplicative**: `*`, `/`, `%`
 4. **Additive**: `+`, `-`
 5. **Shift**: `<<`, `>>`
@@ -128,7 +130,7 @@ set result = maybe_val ?=> process
 10. **Equality**: `==`, `!=`
 11. **Logical AND**: `&&`
 12. **Logical OR**: `\|\|`
-13. **Pipeline**: `=>`, `?=>`
+13. **Pipeline**: `=>`, `=>?`
 14. **Assignment**: `=`, `+=`, `-=`
 
 ## Disambiguation: `&` Operator vs Reference

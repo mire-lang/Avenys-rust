@@ -25,7 +25,7 @@ Use the table below to navigate to the specific area you need.
 |-------|-------------|
 | [Functions](fn/README.md) | Declaration, calls, methods, generics, nested |
 | [Closures](closures/README.md) | Anonymous functions, capture |
-| [Pipeline](pipeline/README.md) | Pipeline operators `=>` and `?=>` |
+| [Pipeline](pipeline/README.md) | Pipeline operators `=>` and `=>?` |
 
 ### Control Flow & Pattern Matching
 
@@ -72,12 +72,17 @@ Use the table below to navigate to the specific area you need.
 ## Quick Reference
 
 ```mire
+// Module load
+load mire::runtime::math
+load mire::vec
+load mire::map
+
 // Functions
 fn add: (a :i64, b :i64) :i64 { return a + b }
 
 // Structs
 struct Point { x :i64, y :i64 }
-impl Point { fn dist: (self) :f64 { return sqrt((self.x * self.x + self.y * self.y) :f64) } }
+impl Point { fn dist: (self) :f64 { return runtime::math::sqrt((self.x * self.x + self.y * self.y) :f64) } }
 
 // Enums
 enum Option[T] {
@@ -86,23 +91,21 @@ enum Option[T] {
 }
 
 // Pattern matching
+set opt = Option.Some(42)
 match opt { Option.Some(v) => v, Option.Nil => 0 }
 
 // Vec
 set v = [] :vec[i64] mut
-set v = vec::push(v 42)
+set v = vec::push::i64(v 42)
 
 // Map
-set m = {} :map[str i64]
-set m = map::set(m "key" 42)
+set m = {} :map[str i64] mut
+set m = map::set::i64(m "key" 42)
 
 // Control flow
+set x = 1 :i64 mut
 if x > 0 { dasu("positive") } else { dasu("non-positive") }
-while i < 10 { set i += 1 }
-
-// Module load
-load kioto
-load mire::vec
+while x < 10 { set x += 1 }
 
 // FFI
 extern fn puts: (msg :*const i8) :i32 lib "c"
@@ -116,7 +119,8 @@ extern fn puts: (msg :*const i8) :i32 lib "c"
 - `} else {` must be on the **same line**
 - All bindings are **immutable** unless marked `mut`
 - `set` handles both declaration and reassignment
-- Struct literals use `(...)` with space-separated `Field=value`
+- Struct literals use `(...)` with the values in the order the fields were
+  declared
 - Comments: `//` for line, `/! ... !/` for block
 - `@[test]` marks unit tests; `@[macro!]` declares macros
 

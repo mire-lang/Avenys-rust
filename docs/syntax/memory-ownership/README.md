@@ -6,28 +6,32 @@ Mire uses a **compile-time ownership model** integrated with an **arena allocato
 
 ## Owned Values (Move Semantics)
 
-```mire
-set s1 = "hello" :str
-set s2 = s1          // MOVE: s1 is now invalid
-// use s1             // Error: use after move
+A move is explicit. The `move::` statement takes the value of one binding
+into another one, and the source is invalid afterwards:
 
-pub fn take(s :str) { ... }
-take(s2)             // MOVE into function
-// use s2             // Error: moved
+```mire
+set source = "hello" :str mut
+move::(source) to destination
+
+dasu(destination)   // OK
+// dasu(source)      // Error: MSS Error: Use after move - value was moved
 ```
 
-- Passing by value = **move** (ownership transfers)
-- After move, source binding is invalid
-- Borrow checker reports "Use after move" (MSS Error)
+- `move::(source) to destination` moves the value
+- The borrow checker reports `Use after move - value was moved` when the
+  source is read after the move
+- A plain assignment does not move: `set other = source` leaves both names
+  usable
 
 ## Borrowed References (Borrow Semantics)
 
 ```mire
 set s = "hello" :str
+
 set r = &s           // Shared borrow (&str)
 set r2 = &s          // Multiple shared borrows OK
 
-pub fn read(r :&str) { ... }
+pub fn read(r :&str) :str { return *r }
 read(r)              // Borrow passed
 // s still usable after
 ```
@@ -35,6 +39,8 @@ read(r)              // Borrow passed
 - `&T` = shared borrow (read-only)
 - Multiple shared borrows allowed simultaneously
 - Original owner remains accessible
+- A borrow of a `mut` binding is exclusive, so a second one is rejected with
+  `Multiple mutable references not allowed`
 
 ## Mutable Borrows
 

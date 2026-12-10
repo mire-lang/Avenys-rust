@@ -171,9 +171,9 @@ dasu("Result: {result}")
 dasu("Line 1\nLine 2")
 
 // Formatted numbers
-dasu("Value: " + strings::from::i64(x))
-dasu("Value: " + strings::from::f64(y))
-dasu("Flag: " + strings::from::bool(flag))
+dasu("Value: " + str::from::i64(x))
+dasu("Value: " + str::from::f64(y))
+dasu("Flag: " + str::from::bool(flag))
 ```
 
 ## Key Points

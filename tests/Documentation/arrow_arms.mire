@@ -1,0 +1,85 @@
+// The arrow arm of a `match`: `pattern => body`.
+//
+// The arrow form and the block form are both supported and may be mixed in
+// the same `match`. The parentheses around the matched value and around a
+// case are optional, and `@` is an experimental alias for the `_` wildcard.
+// This file locks down the statements made by the documentation.
+
+enum Reading {
+    Empty
+    Level(number :i64)
+}
+
+@[test]
+pub fn arrow_arm_without_parentheses: () :bool {
+    set value = 2
+    set out = match value {
+        1 => 10,
+        2 => 20,
+        _ => 99
+    }
+    return out == 20
+}
+
+@[test]
+pub fn arrow_arm_with_a_parenthesised_case: () :bool {
+    set value = 1
+    set out = match (value) {
+        (1) => 10,
+        (2) => 20,
+        _ => 99
+    }
+    return out == 10
+}
+
+@[test]
+pub fn arms_without_commas: () :bool {
+    set value = 2
+    set out = match (value) {
+        1 => "one"
+        2 => "two"
+        _ => "other"
+    }
+    return out == "two"
+}
+
+@[test]
+pub fn arrow_and_block_arms_in_the_same_match: () :bool {
+    set value = 2
+    set out = match (value) {
+        1 => "one",
+        2 { "two" },
+        _ => "other"
+    }
+    return out == "two"
+}
+
+@[test]
+pub fn the_at_wildcard_is_the_default_arm: () :bool {
+    set value = 7
+    set out = match (value) {
+        1 => "one",
+        @ => "other"
+    }
+    return out == "other"
+}
+
+@[test]
+pub fn an_arrow_arm_binds_the_payload: () :bool {
+    set reading = Reading.Level(41)
+    set out = match (reading) {
+        Reading.Empty => 0,
+        Reading.Level(n) => n
+    }
+    return out == 41
+}
+
+@[test]
+pub fn a_match_is_an_expression: () :bool {
+    set value = 7
+    set out = match (value) {
+        1 => { "one" },
+        _ => { "other" }
+    }
+    return out == "other"
+}

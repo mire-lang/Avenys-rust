@@ -15,9 +15,13 @@ extern lib "mylib" "/usr/lib/libmylib.so"
 extern fn function_name: (params) :return_type lib "library"
 ```
 
-- `extern lib "name"` - single token, uses `-lname`
-- `extern lib "name" "/path"` - two tokens, adds `-L/path -lname`
+- `extern lib "name"` - single token, links with `-lname`
+- `extern lib "name" "/path/to/lib.so"` - two tokens. When the path exists, the
+  linker is given the file itself and the directory that holds it. When it
+  does not exist, the linker is given `-lname`
 - `extern fn ... lib "library"` - declares external function
+- The name of a library may carry a module prefix: `extern lib "pal.fs"` links
+  with `-lfs`
 
 ## Type Mapping
 
@@ -114,17 +118,17 @@ says `mode = "strict"`.
 ## Limitations
 
 1. **No struct passing by value** between Mire and C
-2. **No callbacks** (C calling Mire functions)
-3. **No Rust interop** (separate effort needed)
-4. **Scalar types only** - exact-width C counterparts
-5. **`extern lib` names module-prefixed** (stripped at link time)
+2. **No callbacks** - a C function cannot call back into a Mire function
+3. **Scalar types only** - exact-width C counterparts, plus the pointers
+4. **A closure is not a C function pointer** - it is a pair of a function
+   pointer and an environment pointer
 
 ## C ABI vs Mire ABI
 
 | Aspect | Mire ABI | C ABI (via FFI) |
 |--------|----------|-----------------|
 | Calling convention | Custom (env_ptr first) | Target C ABI |
-| Symbol naming | Mangled (`_M...`) | Unmangled / `#[no_mangle]` |
+| Symbol naming | `fn_` prefixed | The name of the extern |
 | Type layout | Specified in ABI doc | C standard layout |
 | Return convention | Registers/sret per ABI | Per C ABI |
 
@@ -132,25 +136,42 @@ says `mode = "strict"`.
 
 ## Exporting Mire Functions to C
 
+A library built with `artifact = "shared"` exports its functions under their
+Mire names:
+
 ```mire
 // In library (artifact = "shared")
-@[export_c]
+@[no_main]
+module mylib
+
 pub fn add: (a :i64, b :i64) :i64 {
     return a + b
 }
 ```
 
-- `#[export_c]` emits C symbol with C calling convention
-- No implicit `env_ptr` parameter
-- Symbol not mangled
+The symbol is `fn_add`:
+
+```bash
+nm -D libmylib.so | grep fn_add
+```
+
+A Mire function takes the environment pointer as its first argument, so a C
+caller passes `NULL` there:
+
+```c
+int64_t (*add_fn)(void *, int64_t, int64_t) = dlsym(handle, "fn_add");
+add_fn(NULL, 20, 22);
+```
+
+There is no attribute that turns a Mire function into a C one: the
+`#[export_c]`, `extern "C" { ... }` and `#[no_mangle]` spellings are not part
+of the language.
 
 ## Attributes
 
 | Attribute | Effect |
 |-----------|--------|
-| `#[export_c]` | C symbol, C calling convention |
-| `extern "C" { ... }` | C calling convention block |
-| `#[no_mangle]` | Disable symbol mangling |
+| `@[no_main]` | The library has no entry point of its own |
 
 ## Safety
 
