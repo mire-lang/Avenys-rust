@@ -117,6 +117,10 @@ fn spelled_form: () :result[i64 str] {
 Pipeline operators have **lowest precedence**:
 
 ```mire
+fn f: (x :i64) :i64 { return x }
+
+set a = 1
+set b = 2
 set x = a + b => f  // Parsed as: (a + b) => f
 ```
 

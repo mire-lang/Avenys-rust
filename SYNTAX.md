@@ -31,7 +31,7 @@ pub fn main: () {
 
 /! Block comment
  spanning multiple lines
- with the !/ delimiter !/
+ with the closing delimiter !/
 ```
 
 Mire uses `//` for single-line comments and `/! ... !/` for block comments.
@@ -44,9 +44,16 @@ Attributes are metadata annotations placed before a declaration:
 
 ```mire
 @[test] // single attribute
+pub fn first: () :bool { return true }
+
 @[test][section("math")] // chained brackets
+pub fn second: () :bool { return true }
+
 @[test, section("math")] // comma-separated
+pub fn third: () :bool { return true }
+
 @[deprecated("use bar instead")] // with string argument
+pub fn fourth: () :bool { return true }
 ```
 
 They are supported on `fn` declarations. Several `@[...]` lines before the
@@ -82,7 +89,7 @@ pub fn slow_test: () :bool {
 
 Run the tests with `mire test` or `owl test [--verbose]` (in an owl project):
 
-```mire
+```text
 test code/main.mire ... ok
 
 test result:
@@ -100,7 +107,7 @@ set name = "Mire"
 set count = 42
 
 // Constant - compiler-enforced immutability
-set x = 42 :i64 const
+set limit = 42 :i64 const
 
 // Mutable - add `:type mut`
 set counter = 0 :i64 mut
@@ -175,13 +182,36 @@ The ascription goes after the value, never before it:
 - Integer to float (`f32`/`f64`): allowed.
 - Float to integer: rejected. The compiler reports
   `implicit conversion from 'f64' to 'i64' loses precision; an explicit cast
-  is required`, and no spelling of the conversion is accepted yet.
+  is required`. The explicit cast is written with `as`:
+  `set n = 3.9 as i64`.
 - Float to float: `f64` to `f32` truncates; `f32` to `f64` extends without
   loss.
 
 Arithmetic operators (`+ - * / %`) compute in a promoted width and narrow the
 result back to the declared type of the operands, so `u8 + u8` yields a `u8`
 and `f32 * f32` yields an `f32`.
+
+### 3.2 Explicit casts (`as`)
+
+`as` is the explicit cast. It is the only form that may lose information; a
+plain type ascription still refuses a lossy conversion.
+
+```mire
+set positive = 3.9 as i64     // 3: the cast truncates toward zero
+set negative = -3.9 as i64    // -3, not -4
+set exact = 42 as f64         // 42.0
+set narrow = 258 as i8        // 2: the value does not fit i8
+set code = 'A' as i64         // 65: the code point
+```
+
+- A float becomes an integer by truncating **toward zero**
+- An integer becomes a float exactly, until the value is too large for the
+  float to hold it
+- A cast between two integer widths truncates the value to the width of the
+  target
+- A cast binds to the operand, so `1 + 2.9 as i64` is `1 + 2`; write
+  `(1 + 2.9) as i64` for the other reading
+- The cast is an expression: it may be used anywhere a value is expected
 
 ---
 
@@ -285,8 +315,14 @@ are separated by spaces; a comma is tolerated in both.
 ### 5.2 Calls
 
 ```mire
-add(5 3)             // two arguments
-str::concat(a b)     // two arguments
+load mire::str
+
+fn add: (a :i64, b :i64) :i64 { return a + b }
+
+pub fn main: () {
+    add(5 3)             // two arguments
+    str::concat("a" "b") // two arguments
+}
 ```
 
 The comma style works too: `add(5, 3)`. The space-separated form is the
@@ -298,8 +334,13 @@ error. The values are passed in the order the parameters were declared.
 ### 5.3 Return
 
 ```mire
-return value
-return // a void return (allowed but optional)
+fn answer: () :i64 {
+    return 42
+}
+
+fn nothing: () {
+    return // a void return (allowed but optional)
+}
 ```
 
 The last expression of a block is the implicit return of the function.
@@ -315,8 +356,8 @@ set double = (x :i64) => x * 2
 dasu(double(5)) // "10"
 
 // Several parameters
-set sum = (a :i64, b :i64) => a + b
-dasu(sum(3 4)) // "7"
+set add = (a :i64, b :i64) => a + b
+dasu(add(3 4)) // "7"
 
 // Block body
 set greet = (name :str) => {
@@ -338,6 +379,42 @@ dasu(triple(5)) // "15"
 - The value of a closure is a function pointer together with its captured
   environment
 
+A closure names the bindings it takes in a `with` clause. The clause comes
+after the parameters and before the arrow:
+
+```mire
+set counter = 0 :i64 mut
+
+// A shared capture: the closure reads the original binding
+set read = () with (&counter) => counter
+```
+
+```mire
+set counter = 0 :i64 mut
+
+// A mutable capture: the closure writes the original binding
+set bump = () with (&mut counter) => {
+    set counter += 1
+    return counter
+}
+```
+
+```mire
+load mire::vec
+
+// An explicit move: the closure takes the value
+set data = [1 2 3] :vec[i64]
+set consume = () with (move data) => vec::len(data)
+```
+
+- `&name` shares the binding, `&mut name` lends it out mutably, and
+  `move name` takes the value
+- Without a `with` clause, every captured binding is moved
+- A shared capture is a borrow of the enclosing binding, and a mutable capture
+  is a mutable borrow: the binding cannot be written while the closure lives
+- A move capture invalidates the binding in the enclosing scope
+- The clause is contextual: `with` is not a reserved word
+
 The type of a closure is written `fn(param_types) :return_type`, and it goes
 after the `:` of a parameter:
 
@@ -350,9 +427,10 @@ set increment = (value :i64) => value + 1
 set result = apply(increment, 41)   // 42
 ```
 
-- A plain function name is **not** a first-class value: `set f = add`
-  compiles, but `f(2 3)` is rejected with `Unknown function 'f'`. Write a
-  closure literal to hand a function to another function.
+- A plain function name **is** a function value: `set f = add` compiles and
+  `f(2 3)` calls it. The value is a closure with an empty environment, and it
+  carries the signature the declaration wrote. A generic function has no
+  single signature yet, so it cannot be used as a value.
 - The type cannot be attached to a binding: `set inc :fn(i64) :i64 = ...` is
   a syntax error, and `set inc = (...) :fn(i64) :i64` is rejected by the
   type checker.
@@ -378,13 +456,20 @@ The flattening pass preserves the visibility modifiers (`pub`/`fn`).
 ### 5.6 Associated functions
 
 ```mire
+pub struct Point {
+    x :i64
+    y :i64
+}
+
 impl Point {
     fn new: (x :i64, y :i64) :Point {
         return Point(x y)
     }
 }
 
-set origin = Point::new(0 0)
+pub fn main: () {
+    set origin = Point::new(0 0)
+}
 ```
 
 `::` calls an associated function on the type name. It is also the spelling
@@ -395,28 +480,35 @@ of a qualified call of a module: `str::upper("hello")`.
 ## 6. Control flow
 
 ```mire
-// If/else
-if x > 0 {
-    dasu("positive")
-} else {
-    dasu("non-positive")
-}
+load mire::str
 
-// While
-set i = 0 :i64 mut
-while i < 5 {
-    dasu(i)
-    set i = i + 1
-}
+pub fn main: () {
+    set x = 5
+    set items = [1 2 3] :vec[i64]
 
-// For
-for item in items {
-    dasu(item)
-}
+    // If/else
+    if x > 0 {
+        dasu("positive")
+    } else {
+        dasu("non-positive")
+    }
 
-// For with the index
-for item, index in items {
-    dasu("{index}: {item}")
+    // While
+    set i = 0 :i64 mut
+    while i < 5 {
+        dasu(str::from::i64(i))
+        set i = i + 1
+    }
+
+    // For
+    for item in items {
+        dasu(str::from::i64(item))
+    }
+
+    // For with the index
+    for item, index in items {
+        dasu("{index}: {item}")
+    }
 }
 ```
 
@@ -426,13 +518,19 @@ for item, index in items {
 line:
 
 ```mire
+set cond = true
+set body = "yes"
+set other = "no"
+
 // Correct
 if cond {
-    body
+    dasu(body)
 } else {
-    other
+    dasu(other)
 }
+```
 
+```mire no-check
 // Wrong - `else` on a new line
 if cond {
     body
@@ -448,6 +546,8 @@ A `match` accepts two arm forms, and they may be mixed in the same `match`.
 Both are supported indefinitely.
 
 ```mire
+set value = 2
+
 match (value) {
     1 => dasu("one"),
     (2) => dasu("two"),
@@ -456,6 +556,8 @@ match (value) {
 ```
 
 ```mire
+set value = 2
+
 match (value) {
     1 { dasu("one") }
     2 { dasu("two") }
@@ -475,6 +577,8 @@ match (value) {
   carry a value:
 
 ```mire
+set value = 2
+
 set result = match (value) {
     1 => "one",
     _ => "other"
@@ -487,6 +591,12 @@ Every arm of a `match` compares against the same type, so the patterns of one
 `match` are all of the type of the matched value.
 
 ```mire
+load mire::str
+
+set x = 42
+set text = "hello"
+set flag = true
+
 // Literal
 match (x) {
     0 => dasu("zero"),
@@ -537,10 +647,14 @@ match (x) {
 ### 6.4 Enum patterns
 
 ```mire
+load mire::str
+
 enum Reading {
     Empty
     Level(number :i64)
 }
+
+set reading = Reading.Level(3)
 
 match (reading) {
     Reading.Empty => dasu("empty"),
@@ -625,6 +739,12 @@ fn safe_failure: () :result[i64 str] {
   with the warning **W0010**:
 
 ```mire
+load mire::result
+
+fn succeeding: (x :i64) :result[i64 str] {
+    return ok(x + 1)
+}
+
 fn spelled_form: () :result[i64 str] {
     set v = ok(42) ?=> succeeding   // v is ok(43)
     return v
@@ -633,7 +753,7 @@ fn spelled_form: () :result[i64 str] {
 
 ### 6.7 Do-while loop
 
-```mire
+```mire no-check
 do {
     body
 } while condition
@@ -644,8 +764,12 @@ The body executes at least once before the condition is checked.
 ### 6.8 Find statement
 
 ```mire
+load mire::str
+
+set items = [1 2 3] :vec[i64]
+
 find item in items {
-    dasu(item)
+    dasu(str::from::i64(item))
 }
 ```
 
@@ -706,6 +830,10 @@ set empty = Opt[i64].None         // a payload-less variant needs the type
 ### 7.3 Generic impl blocks
 
 ```mire
+pub struct Box[T] {
+    value :T
+}
+
 impl[T] Box[T] {
     pub fn get: (self) :T {
         return self.value
@@ -740,8 +868,11 @@ pub fn show::it[T: Printable + Comparable]: (x :T) {
   function follows the closing bracket
 - The bound is checked at the call site: `print::it(42)` is rejected with
   `Function 'print::it' requires 'T' to implement trait 'Printable'`
-- A method of the skill is **not** reachable through the bound yet:
-  `x.render()` is rejected with `undefined function 'x.render'`
+- A method of the skill is reachable through the bound: `x.render()` resolves
+  to the method of the skill, and the call is monomorphized for the concrete
+  type the caller passes
+- A generic heap box works the same way: `fn release[T]: (b :box[T]) :T` is
+  compiled once per payload type
 
 ### 7.5 Monomorphization
 
@@ -755,7 +886,8 @@ Every generic declaration is compiled once per instantiation:
   parameter written `Box[T]` does not match the `Box[i64]` the caller passes,
   and the call is rejected with
   `expects StructNamed("Box[T]"), got StructNamed("Box[i64]")`. A generic
-  function over a builtin aggregate such as `vec[T]` works.
+  function over a builtin aggregate such as `vec[T]` works, and so does one
+  over the heap box `box[T]`.
 
 ---
 
@@ -870,7 +1002,7 @@ higher-order forms (`map`, `filter`, `fold`) are written as loops.
 | `map::len(m)` | The size of the map |
 | `map::remove(m key)` | Remove a key |
 | `map::keys(m)` / `map::values::i64(m)` | The keys and the values |
-| `map::entries(m)` | The entries |
+| `map::entries(m)` | The key-value pairs of the map: `vec[(K V)]` (the runtime answers with the number of entries until the pairs are materialised) |
 | `map::is::empty(m)` | Whether it has no keys |
 | `map::merge(m other)` | Merge the second one into the first |
 
@@ -888,6 +1020,13 @@ The method sugar is accepted as well: `v.push(4)`, `v.len()`,
 | Bitwise OR | `\|` | `0xF0 \| 0x0F` | Low |
 
 ```mire
+set byte = 0x0F :i64
+set value = 0xF0 :i64
+set mask = 0xFF :i64
+set word = 0x12345678 :i64
+set READ = 1 :i64
+set WRITE = 2 :i64
+
 // Masking
 set low_nibble = byte & 0x0F
 
@@ -898,7 +1037,7 @@ set flags = READ | WRITE
 set toggled = value ^ mask
 
 // Shift + mask
-set byte = (word >> 16) & 0xFF
+set shifted = (word >> 16) & 0xFF
 ```
 
 **Caveats:**
@@ -911,12 +1050,70 @@ set byte = (word >> 16) & 0xFF
   by the code generator, so the boolean exclusive-or is written with the
   logical operators: `(a && !b) || (!a && b)`
 
-### 9.2 Multi-line expression continuation
+### 9.2 Operators of your own types
+
+An operator is not a primitive of the language: it is the call of a method of
+a skill. `a + b` is `Add::add(a, b)`, and the `Add` skill is a language item:
+the compiler knows it, so a program implements it for its own types without
+declaring the skill first.
+
+```mire
+pub struct Money {
+    amount :i64
+}
+
+impl Add for Money {
+    fn add: (self other :Money) :Money {
+        return Money(self.amount + other.amount)
+    }
+}
+
+impl Sub for Money {
+    fn sub: (self other :Money) :Money {
+        return Money(self.amount - other.amount)
+    }
+}
+
+set a = Money(10)
+set b = Money(4)
+set sum = a + b          // Money(14)
+set difference = a - b   // Money(6)
+```
+
+| Operator | Skill | Method |
+|----------|-------|--------|
+| `+` | `Add` | `add` |
+| `-` | `Sub` | `sub` |
+| `*` | `Mul` | `mul` |
+| `/` | `Div` | `div` |
+| `%` | `Rem` | `rem` |
+| `&` | `BitAnd` | `bitand` |
+| `\|` | `BitOr` | `bitor` |
+| `^` | `BitXor` | `bitxor` |
+| `<<` | `Shl` | `shl` |
+| `>>` | `Shr` | `shr` |
+
+- The implementation takes the receiver and the other operand, and answers
+  the result of the operator
+- The other operand and the result have the type of the type that implements
+  the skill
+- The built-in arithmetic of the primitive types does not go through this
+  path: `1 + 2` is still an integer addition
+- The operator reaches the method of its skill, and not any method of the
+  same name
+
+### 9.3 Multi-line expression continuation
 
 A binary operator at the end of a line continues the expression on the next
 line:
 
 ```mire
+load mire::vec
+
+set bytes = [0xDE 0xAD] :vec[i64]
+set folder = "/tmp"
+set filename = "report.txt"
+
 // Boolean chains
 return vec::get::i64(bytes, 0) == 0xDE &&
     vec::get::i64(bytes, 1) == 0xAD
@@ -939,32 +1136,85 @@ set path = folder +
   != < > <= >=`
 - The indentation is cosmetic
 
-### 9.3 Boxes
+### 9.4 Boxes
 
-A `box` is a pointer-sized value that can hold a value on the heap. The type
-is written `box`, and a value is put in one with a type ascription:
+A `box` is a pointer-sized value that holds a value on the heap. The type is
+written `box` or `box[T]`, where `T` is the type of the payload:
 
 ```mire
 set b = 42 :box
+set c = own::(42) :i64
 ```
 
 - `box` is a **type**, not a function: `box(42)` is rejected with
   `Unknown function 'box'`
-- A `box` cannot be read back yet: `*b` is rejected with
-  `Cannot dereference non-reference type Box`
+- `own::(x) :T` is the explicit allocation: it moves `x` to the heap and
+  hands back a `box[T]`. A value already on the heap is not allocated twice
+- The payload is read back with `*b`, and written through with `*b = value`
+- A box owns what it holds: the scope that declared it releases it, and the
+  release walks the payload when the payload owns something of its own
+- `drop::(b)` releases a box early. The value cannot be used afterwards
+- A box that is still borrowed when its scope ends is rejected with
+  `E0011` (`Cannot drop - value has active references`)
 - A field of a struct or of an enum may carry a `box`, which is how a
   recursive type is written:
 
 ```mire
 pub enum List {
     Nil
-    Cons(head :i64, tail :box)
+    Cons(head :i64, tail :box[List])
 }
 ```
 
 - The heap allocation of a value is written with the `own::` statement:
-  `own::(42) :i64`. The statement is accepted by the front end, but the
-  allocation is not lowered into the compiled code yet, so it has no effect.
+  `own::(42) :i64`. As a statement it allocates and releases at once, which
+  is what a value that is built for its effect needs.
+- The payload type may be a generic one: a function may take a `box[T]` and
+  the type parameter is substituted with the concrete type of the
+  instantiation
+
+```mire
+fn hold[T]: (value :T) :box[T] { return own::(value) :T }
+fn release[T]: (handle :box[T]) :T { return *handle }
+
+set number = hold(41)     // a box[i64]
+set value = release(number)
+```
+
+### 9.5 Tuples
+
+A tuple is a value of several fields, in order. The type is written with the
+types of the fields between parentheses:
+
+```mire
+set pair = (1 "two")           // a (i64 str)
+set numbers = (1 2 3)          // a (i64 i64 i64)
+
+// The fields are read by their position
+set first = pair.0
+set second = pair.1
+
+// A tuple is taken apart where a binding is declared
+set (number word) = (42 "answer")
+```
+
+- The fields are positional: they are not named, and the type of a tuple is
+  the list of the types of its fields
+- Two tuples are the same type when their fields have the same types in the
+  same order: `(i64 str)` and `(str i64)` are different types
+- A tuple is a structural value, not a named one: there is no `struct Pair`
+  behind it
+- The fields of a tuple are read with `.0`, `.1`, ... and written the same
+  way
+- A tuple is taken apart in a `set` or in a `match`:
+
+```mire
+set pair = (1 "two")
+
+match pair {
+    (number word) => { return number == 42 }
+}
+```
 
 ---
 
@@ -984,9 +1234,30 @@ set p = Point(3 4)
 - The values are given in the order the fields were declared
 - There is no named-field form: `Point(x: 3 y: 4)` is a syntax error
 
+### 10.1.1 Visibility of the fields
+
+A field may say who sees it:
+
+```mire
+pub struct Point {
+    pub x :i64
+    y :i64
+}
+```
+
+- `pub` on a field makes it visible from every module
+- A field without `pub` is private: it is seen from the module that declares
+  the type, and from nowhere else
+- A private field that another module reads or writes is rejected
+
 ### 10.2 Methods
 
 ```mire
+pub struct Point {
+    x :i64
+    y :i64
+}
+
 impl Point {
     fn sum: (self) :i64 {
         return self.x + self.y
@@ -998,6 +1269,7 @@ impl Point {
     }
 }
 
+set p = Point(3 4)
 set total = p.sum()
 ```
 
@@ -1022,9 +1294,46 @@ set d = Dog("Rex" 3 "Husky")
 **Rules:**
 
 - Single inheritance only (a struct can extend at most one parent)
-- The child cannot override a method of the parent
+- The child inherits the methods of the parent
 - The constructor accepts the parent fields first, then the child fields
 - There are no private access modifiers
+
+### 10.4 Replacing a method of the parent (`override`)
+
+A method of the child that has the same name as a method of the parent
+replaces it, and it has to say so with `override`:
+
+```mire
+pub struct Animal {
+    name :str
+    age :i64
+}
+
+impl Animal {
+    pub fn speak: (self) :str {
+        return "..."
+    }
+}
+
+pub struct Dog extends Animal {
+    breed :str
+}
+
+impl Dog {
+    override fn speak: (self) :str {
+        return super.speak() + " woof"
+    }
+}
+```
+
+- The signature has to be the one of the parent, exactly: the same parameters
+  and the same answer. The receiver is not compared — it is the type of the
+  child in one and of the parent in the other
+- A method that replaces one of the parent without saying so is rejected
+- `override` on a method the parent does not have is rejected
+- `override` outside an `impl` is a syntax error
+- `super.method()` reaches the method of the parent, with the object of the
+  child as its receiver
 
 ---
 
@@ -1088,12 +1397,24 @@ pub skill Sized {
 }
 ```
 
-A skill cannot be generic yet: `pub skill Container[T] { ... }` is a syntax
-error.
+A skill may take type arguments: `pub skill Container[Item] { ... }`. The
+declaration talks about them as placeholders, and an implementation binds them
+to the types it uses (see §12.6).
 
 ### 12.2 Implementation
 
 ```mire
+load mire::str
+
+pub struct Point {
+    x :i64
+    y :i64
+}
+
+pub skill Printable {
+    fn render: (self) :str
+}
+
 impl Printable for Point {
     fn render: (self) :str {
         set x = str::from::i64(self.x)
@@ -1133,13 +1454,277 @@ impl Named for Person {
 ### 12.4 Dispatch
 
 ```mire
-set p = Point(3 4)
-p.render()            // static dispatch, known at compile time
-print::it(p)          // monomorphized per concrete type
+load mire::str
+
+pub struct Point {
+    x :i64
+    y :i64
+}
+
+pub skill Printable {
+    fn render: (self) :str
+}
+
+impl Printable for Point {
+    fn render: (self) :str {
+        return "point"
+    }
+}
+
+pub fn print::it[T: Printable]: (x :T) {
+    dasu(x.render())
+}
+
+pub fn main: () {
+    set p = Point(3 4)
+    p.render()            // static dispatch, known at compile time
+    print::it(p)          // monomorphized per concrete type
+}
 ```
 
-- Static dispatch only: there is no `dyn Trait` and no vtable
-- The method of the skill is called on the concrete type: `p.render()`
+- Static dispatch: the method of the skill is called on the concrete type
+- Every concrete type gets specialized code
+
+### 12.5 Trait objects (`dyn Skill`)
+
+A trait object holds a value behind the methods of a skill. The construction
+is explicit: a value is never turned into a trait object on its own.
+
+```mire
+pub struct Point {
+    x :i64
+    y :i64
+}
+
+pub skill Printable {
+    fn render: (self) :str
+}
+
+impl Printable for Point {
+    fn render: (self) :str {
+        return "point"
+    }
+}
+
+pub fn main: () {
+    set p = Point(3 4)
+    set obj = own::(p) :dyn Printable
+    dasu(obj.render())   // "point"
+}
+```
+
+- `own::(x) :dyn Skill` is the **only** way to build a trait object
+- The payload has to implement the skill: `own::(x) :dyn Printable` is
+  rejected with `Type StructNamed("Other") does not implement skill
+  'Printable'` when the payload does not
+- The conversion is never implicit
+- A trait object may be stored, passed to a function and returned:
+
+```mire
+pub skill Printable {
+    fn render: (self) :str
+}
+
+pub fn describe: (obj :dyn Printable) :str {
+    return obj.render()
+}
+```
+
+- The methods of the skill are the only ones reachable through the object: a
+  method the skill does not declare is rejected with `Skill 'Printable' has
+  no method 'missing'`
+- The object carries the implementation of its payload, so two objects of the
+  same skill reach different implementations
+- The type of a trait object is written `dyn Skill`
+
+### 12.6 Skills with type arguments
+
+A skill may take type arguments: `skill Iterable[Item]`. The declaration
+talks about them as placeholders, and an implementation binds them to the
+types it uses.
+
+```mire
+pub skill Container[Item] {
+    fn get: (self) :Item
+}
+
+pub struct Box {
+    value :i64
+}
+
+impl Container for Box {
+    fn get: (self) :i64 { return self.value }
+}
+```
+
+- The type argument of the implementation is not written twice: it is read out
+  of the signature of the method (`fn get: (self) :i64` binds `Item` to
+  `i64`)
+- A skill that uses the same argument in two places has to mean the same type
+  in both, and an implementation that does not is rejected
+
+### 12.7 Iteration (`Iterator` and `Iterable`)
+
+Two skills of the language say how a collection is read: `Iterator` advances a
+cursor, and `Iterable` hands one out. The compiler knows them, so a program
+implements them for its own types without declaring them first.
+
+```mire
+load mire::vec
+load mire::str
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) { return mu }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :Cursor {
+        return Cursor(self.items 0)
+    }
+}
+```
+
+- `next` takes the cursor **mutably** (`self mut`): it advances it. The
+  receiver is a pointer to the object, so the cursor the loop holds is the
+  one the method writes to
+- `next` answers `some(item)` while the cursor has an item left, and `none`
+  (written `mu`) when it is exhausted
+- `iter` answers the cursor of the collection. It may answer a concrete
+  cursor, as above, or a trait object of `Iterator`:
+
+```mire
+load mire::vec
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) { return mu }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :dyn Iterator[i64] {
+        return own::(Cursor(self.items 0)) :dyn Iterator[i64]
+    }
+}
+```
+
+- The item of the iteration is not written twice either: it is the item the
+  cursor yields (`maybe[i64]` says the item is an `i64`)
+
+### 12.8 The loop over an iterable
+
+A `for` over a collection that implements `Iterable` asks the cursor of the
+collection for the items:
+
+```mire
+load mire::vec
+load mire::str
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) { return mu }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :Cursor {
+        return Cursor(self.items 0)
+    }
+}
+
+pub fn main: () {
+    set numbers = Numbers([1 2 3])
+    set total = 0 mut
+    for value in numbers {
+        set total = total + value
+    }
+    dasu(str::from::i64(total))   // "6"
+}
+```
+
+- The loop does not consume the collection: the program may use it again
+  after the loop
+- When the type of the collection is known the cursor is a concrete value and
+  the call reaches the implementation directly. When the collection is a
+  trait object of `Iterable` the call goes through the vtable of the object,
+  because the implementation behind it is only known at run time:
+
+```mire
+load mire::vec
+load mire::str
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) { return mu }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :Cursor {
+        return Cursor(self.items 0)
+    }
+}
+
+pub fn main: () {
+    set numbers = own::(Numbers([1 2 3])) :dyn Iterable[i64]
+    for value in numbers {
+        dasu(str::from::i64(value))
+    }
+}
+```
+
+- The loop may bind the index of the item, as it does over a vector:
+  `for value, index in numbers { ... }`
 
 ---
 
@@ -1157,7 +1742,7 @@ pub fn version: () :str {
 
 ### 13.2 Loading modules
 
-```mire
+```mire no-check
 load mire::str       // a module of the standard library
 load kioto           // a whole package
 load mylib           // a user library
@@ -1166,7 +1751,7 @@ load kioto::fs       // a specific submodule
 
 ### 13.3 Namespace access
 
-```mire
+```mire no-check
 str::from::i64(42)               // standard library
 crypto::sha256(input)            // a submodule
 net::http::get("https://...")    // a nested module
@@ -1196,7 +1781,7 @@ submodules to a deeper nesting. Without `core/net/owl.toml`, the path
 `.mire` file or directory as a namespace, without needing an `owl.toml`
 manifest:
 
-```mire
+```mire no-check
 load! math // loads ./math/main.mire (fallback ./math/mod.mire, then ./math.mire)
 load! math/main // loads ./math/main.mire explicitly
 load! /src/a/b/deep // from the root of the project
@@ -1213,7 +1798,7 @@ symbols under `main`, not `math`.
 
 **Calls into a `load!` module MUST be wrapped in `use!`:**
 
-```mire
+```mire no-check
 set r = use! math::suma(2 3) // correct
 // set r = math::suma(2 3)  // rejected
 ```
@@ -1248,7 +1833,7 @@ The `use!` wrapper is accepted for a package `load` as well, so
 
 ### 14.1 Extern declarations
 
-```mire
+```mire no-check
 extern lib "SDL2" // single-token: the name is the link flag
 extern lib "mylib" "/usr/lib/libx.so" // two-token: the name and the path
 
@@ -1279,7 +1864,95 @@ extern fn puts: (msg :*mut i8) :i32 lib "c"
 | `*mut i8` | `void*` / `char*` | Raw mutable pointer |
 | `*const i8` | `const void*` | Raw const pointer |
 
-### 14.3 Wrapping in safe functions
+### 14.3 Structs by value
+
+A struct whose fields are all numbers or raw pointers crosses the boundary by
+value: the struct of C and the struct of Mire have the same shape, so the
+compiler hands the fields over one by one.
+
+```mire no-check
+pub struct Pair {
+    first :i64
+    second :i64
+}
+
+// The linked library has to provide this symbol.
+extern fn rt_ffi_pair_sum: (pair :Pair) :i64 lib "c"
+
+pub fn main: () {
+    set pair = Pair(40 2)
+    return rt_ffi_pair_sum(pair) == 42
+}
+```
+
+A struct that C answers with comes back by value as well: the value is copied
+into a block of its own, and the program reads the fields out of it.
+
+```mire
+load mire::str
+
+pub struct Division {
+    quot :i64
+    rem :i64
+}
+
+extern fn ldiv: (numer :i64, denom :i64) :Division lib "c"
+
+pub fn main: () {
+    set d = ldiv(7 2)
+    dasu(str::from::i64(d.quot))   // "3"
+    dasu(str::from::i64(d.rem))    // "1"
+}
+```
+
+A struct whose fields C has no shape for crosses as a pointer instead: it
+still reaches C, only the way it crosses changes.
+
+### 14.4 Callbacks
+
+C can call back into the program. The callback is written as a function type
+in the declaration of the function of C.
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+fn compare_i64: (left :ptr, right :ptr) :i32 {
+    // ...
+    return 0 :i32
+}
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, compare_i64)
+}
+```
+
+C holds a plain function pointer, and a function pointer carries no
+environment. The compiler writes a trampoline with the signature C expects and
+hands over its address; the trampoline calls the function of Mire behind it
+with an empty environment, which is what a function of the program has.
+
+A closure that captures nothing crosses the same way:
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, (left :ptr, right :ptr) => 0 :i32)
+}
+```
+
+A closure that captures something cannot cross: the function pointer of C has
+nowhere to keep what it captured, so the compiler refuses it. A callback held
+in a variable is refused for the same reason. The answer of a function of C
+cannot be a callback either: C calls a callback, it does not hand one back.
+
+### 14.5 Wrapping in safe functions
 
 ```mire
 module sdl2
@@ -1304,7 +1977,10 @@ directory that holds it.
 > **ABI Compatibility Note:** Mire's FFI only supports the **C ABI**.
 > - No C++ ABI, no Swift ABI, no Rust ABI - C only
 > - The signatures must match the C calling convention
-> - Struct passing and returning are not supported
+> - A struct crosses by value when all of its fields are numbers or raw
+>   pointers; any other struct crosses as a pointer
+> - A callback carries no environment: it has to be a function of the program,
+>   or a closure that captures nothing
 > - Variadic functions are not supported
 
 ---
@@ -1317,10 +1993,13 @@ A value that carries either a success or a failure has the type
 `result[T E]`, and `E` defaults to `str`:
 
 ```mire
+load mire::result
+
 set success = ok(42)
 set failure = err("something went wrong")
 
-set r = some_value :result[i64 str]
+// A value of the type `result[i64 str]`
+set r = ok(42) :result[i64 str]
 ```
 
 ### 15.2 The maybe type
@@ -1401,6 +2080,7 @@ The standard library carries a result and a maybe as a handle, and
 ```mire
 load mire::result
 load mire::maybe
+load mire::str
 
 set r = result::ok::i64(42)
 if result::is::ok(r) {
@@ -1432,6 +2112,84 @@ maybe::free(m)
 | `maybe::unwrap::i64` / `::str` / `::f64` / `::ptr` | the value | The value, or a panic |
 | `maybe::unwrap::or::i64` and its `str`, `f64` and `ptr` forms | the value | The value, or the fallback |
 | `maybe::free` | — | Release the handle |
+
+### 15.5 Recovering a panic
+
+A build that unwinds lets a panic travel: the values the frames own are
+released on the way out, and a `catch` may take the panic back.
+
+```mire panic=unwind
+load mire::maybe
+
+pub fn main: () {
+    set answer = catch {
+        dasu("before the panic")
+        10 / 0
+    }
+    if answer.is::some() {
+        dasu("caught: " + answer.unwrap())
+    }
+}
+```
+
+The `catch` block is an expression of the type `maybe[str]`: `none` when the
+body finished on its own, and `some(message)` when a panic was caught on the
+way. The message is the one the panic carried.
+
+The body is a block of the enclosing function, not a closure of its own: a
+panic has to unwind through the frames that hold the values the body owns, and
+the catcher has to come back to the frame that opened it. A `return`, a `break`
+or a `continue` that leaves the body closes the catcher on the way out.
+
+The build decides whether a panic can be caught at all. The default is
+`panic = "abort"`: the process stops where the panic happened. A build that
+unwinds says so:
+
+```
+mire run program.mire --panic unwind
+```
+
+or in the `[build]` section of the project:
+
+```toml
+[build]
+panic = "unwind"
+```
+
+A build that aborts and a program that catches is a build error, not a
+runtime surprise: the compiler says that the `catch` needs a build that
+unwinds.
+
+### 15.6 A public API that can panic
+
+A public function is a promise to its callers. When the promise includes a
+panic, the caller has to recover it with a `catch` — and a caller that does
+not know cannot. The compiler says so on the declaration of the function
+(`W0070`, `panicking_public_api`):
+
+```mire
+pub fn average: (a :i64, b :i64) :i64 {
+    return a / b     // the compiler warns: this public API can panic
+}
+```
+
+The warning names the place that can panic: an integer division by zero, an
+index outside the bounds of a collection, an `unwrap` of a `none` or of a
+failed `result`, the first or the last element of an empty collection, or an
+explicit panic. A function whose name carries the panic in it (`unwrap`,
+`panic`, `assert`) is not reported, and neither is a test.
+
+A function that cannot panic but looks like it can — because the guard is
+around the division, and the compiler reads the body and not the guard around
+it — says so with the attribute:
+
+```mire
+@[allow(panicking_public_api)]
+pub fn gcd: (a :i64, b :i64) :i64 {
+    if b == 0 { return a }
+    return gcd(b a % b)
+}
+```
 
 ---
 
@@ -1498,7 +2256,7 @@ pub fn main: () {
     // --- A transformation written as a loop ---
     set doubled = [] :vec[i64] mut
     for n in v {
-        set doubled = vec::push::i64(doubled (n * 2))
+        set doubled = vec::push::i64(doubled, (n * 2))
     }
 }
 ```
@@ -1579,6 +2337,69 @@ name matches the declared one.
 
 ---
 
+## 19. Threads & shared cells
+
+A thread is the compiler's own `thread::spawn`. The machine wants a plain
+function pointer, and a Mire closure is a function reference together with an
+environment the compiler allocates, so the compiler is the one that puts the
+two together and hands them to the C library.
+
+```mire
+set worker = thread::spawn(() => {
+    return 42
+})
+set answer = thread::join(worker)   // 42
+```
+
+- The body of a thread is a **closure with no parameters** written inline, or
+  a **named function of the program** used as a value. Both answer an `i64`,
+  and that number is what the join hands back.
+- `thread::join(tid)` waits for the thread to end and answers its number. It
+  answers `-1` when the thread could not be joined.
+- A thread has a **stack of its own**. It may not keep a reference into the
+  stack of the function that started it, and it may not use a raw pointer:
+  both are rejected with `E0013` before the program is built.
+
+### 19.1 The cell
+
+A reference cannot cross from one thread to another: the stack of the function
+that started the thread may be gone by the time the other thread reads it. The
+cell is the way to share a value. It lives on the heap and it has a lock of
+its own, so a read of it and a write of it cannot happen at the same time as
+another thread's read or write.
+
+The type is written `atomic[T]`, and the cell is made and read through the
+platform layer:
+
+```mire
+load mire::pal::thread
+load mire::str
+
+set cell = mire::pal::thread::atomic::new::i64(0)
+set worker = thread::spawn(() => {
+    mire::pal::thread::atomic::store::i64(cell 42)
+    return 0
+})
+thread::join(worker)
+dasu(str::from::i64(mire::pal::thread::atomic::load::i64(cell)))   // 42
+```
+
+- `atomic::new::i64(value)` and `atomic::new::f64(value)` make a cell with a
+  number in it.
+- `atomic::load::i64(cell)` and `atomic::load::f64(cell)` read the number the
+  cell holds.
+- `atomic::store::i64(cell value)` and `atomic::store::f64(cell value)` write
+  a number into the cell. The write is indivisible: a thread that reads the
+  cell while the write is going on reads the number that was there before or
+  the number that is there after, never a half of either.
+- A cell is a **handle**, and it is shared: the program may hold the same cell
+  in more than one place, and the cell counts its holders. The last holder to
+  let go of it is the one that frees it.
+- A cell that a thread uses has to outlive the thread: **join the thread
+  before the scope of the cell ends**.
+
+---
+
 ## Syntax Topic Index
 
 For a modularized, topic-by-topic reference with examples, rules and error
@@ -1609,3 +2430,4 @@ topic has its own sub-directory:
 | Error Handling | `docs/syntax/error-handling/` |
 | Testing | `docs/syntax/testing/` |
 | Builtins I/O | `docs/syntax/builtins-io/` |
+| Threads & Shared Cells | `docs/syntax/concurrency/` |

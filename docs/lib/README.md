@@ -73,11 +73,11 @@ my-lib/
 
 ## Library Root (`code/mod.mire`)
 
-```mire
+```mire no-check
 @[no_main]
 module mylib
 
-# Load submodules
+// Load submodules
 load mylib::strings
 load mylib::fs
 load mylib::math
@@ -99,19 +99,21 @@ package exposes what it wants through the `[exports]` section of its
 ```mire
 module strings
 
-# C runtime externs
+// C runtime externs
 extern fn rt_strings_len: (s :&str) :i64 lib "c"
 extern fn rt_strings_to_upper: (s :&str) :str lib "c"
 
-# Public API
+// Public API
 pub fn len: (s :&str) :i64 { return rt_strings_len(s) }
 pub fn upper: (s :&str) :str { return rt_strings_to_upper(s) }
 
-# Nested namespaces
-pub fn starts: () {
-    pub fn with: (s :&str, prefix :&str) :bool { ... }
-}
+// A nested namespace is a name with a `::` in it
+pub fn starts::with: (s :&str, prefix :&str) :bool { return true }
 ```
+
+- A function declaration inside the body of another function is not part of
+  the language: a nested namespace is spelled with a `::` in the name of the
+  function, and it is called as `strings::starts::with(...)`
 
 ---
 
@@ -142,13 +144,13 @@ mylib = { path = "../my-lib" }
 
 ### Loading Dependencies
 
-```mire
-# Package load (from [dependencies]) - direct calls
+```mire no-check
+// Package load (from [dependencies]) - direct calls
 load kioto::strings
 load mire::vec
 load mylib::strings
 
-# All calls are direct (no use! needed):
+// All calls are direct (no use! needed):
 set x = strings::upper("hello")
 ```
 
@@ -156,9 +158,9 @@ set x = strings::upper("hello")
 
 `load!` loads a local file of the project:
 
-```mire
-load! /utils/string    # From the root of the project
-load! math             # From the directory of this file
+```mire no-check
+load! /utils/string    // From the root of the project
+load! math             // From the directory of this file
 ```
 
 The path is written with `/` between bare identifiers. A leading `/` resolves
@@ -201,7 +203,7 @@ mire build code/mod.mire --artifact shared --release -O3
 mylib = { path = "../my-lib" }
 ```
 
-```mire
+```mire no-check
 load mylib::strings
 
 pub fn main: () {

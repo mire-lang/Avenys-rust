@@ -17,6 +17,11 @@ set s = "hello" :str
 ```mire
 load mire::str
 
+set s = "hello"
+set parts = str::split(s, " ")
+set s1 = "a"
+set s2 = "b"
+
 // Case
 str::upper(s)           // "HELLO"
 str::lower(s)           // "hello"
@@ -62,8 +67,8 @@ str::len(s)                    // 5
 
 // Low-level
 str::concat(s1, s2)            // s1 + s2
-str::concat_literal_i64("n=", 42) // "n=42"
-str::push_str(s, "!")          // Appends to a string the caller owns
+str::concat::literal::i64("n=", 42) // "n=42"
+str::push::str(str::copy(s), "!")   // Appends to a string the caller owns
 str::copy(s)                   // Deep copy
 str::is::empty(s)              // Whether it has no bytes
 ```
@@ -82,8 +87,10 @@ occurrence under another name — carries them in `kioto::strings`:
 ```mire
 load kioto::strings
 
+set s = "hello"
+
 set n = strings::len(s)              // The length in bytes
-set c = strings::char_at(s, 1)       // The byte at an index, 0 to 255
+set c = strings::char::at(s, 1)       // The byte at an index, 0 to 255
 set r = strings::replace::all(s, "l", "L")
 set p = strings::pad::left(s, 8, "-")
 ```
@@ -123,10 +130,12 @@ s + " world"           // str::concat(s, " world")
 ## Concatenation
 
 ```mire
+load mire::str
+
 set a = "hello"
 set b = "world"
 set c = a + " " + b      // "hello world"
-set c = str::concat(a " " b)
+set d = str::concat(a b)
 ```
 
 - `+` operator for string concatenation
@@ -149,12 +158,12 @@ dasu("Hello {name}, you are {age}")  // Prints: Hello Alice, you are 30
 ## Literals
 
 ```mire
-"hello"              // Regular string
-"line1\nline2"       // Escape sequences
-"tab\there"          // \t, \n, \r, \\, \", \'
-"unicode: \u{1F600}" // Unicode escape (hex codepoint)
-r"raw\nstring"       // Raw string (no escapes)
-r#"raw with "quotes"//  // Raw with custom delimiter
+set a = "hello"              // Regular string
+set b = "line1\nline2"       // Escape sequences
+set c = "tab\there"          // \t, \n, \r, \\, \", \'
+set d = "unicode: \u{1F600}" // Unicode escape (hex codepoint)
+set e = r"raw\nstring"       // Raw string (no escapes)
+set f = r#"raw with "quotes""#  // Raw with custom delimiter
 ```
 
 ### Escape Sequences
@@ -172,6 +181,8 @@ r#"raw with "quotes"//  // Raw with custom delimiter
 ## Conversions
 
 ```mire
+load mire::str
+
 // To string
 str::from::i64(42)     // "42"
 str::from::f64(3.5)    // "3.5"
@@ -184,6 +195,8 @@ str::to::i64("42")     // 42
 ## Length and Indexing
 
 ```mire
+load mire::str
+
 set s = "hello"
 
 str::len(s)        // 5 (byte length = codepoint length for ASCII)
@@ -191,7 +204,7 @@ str::len(s)        // 5 (byte length = codepoint length for ASCII)
 
 The length is the number of bytes. A string of Unicode carries more bytes
 than codepoints, so a package that counts characters reads them one by one —
-`kioto::strings::char_at` is the helper that does it.
+`kioto::strings::char::at` is the helper that does it.
 
 ## C FFI
 
@@ -199,7 +212,7 @@ than codepoints, so a package that counts characters reads them one by one —
 load mire::pal::host
 
 set p = host::cstr("hello")     // A str as a C pointer
-set s = host::from_cstr(p)      // A C pointer as a str
+set s = host::from::cstr(p)      // A C pointer as a str
 ```
 
 - Mire `str` is a fat pointer, C expects `char*`

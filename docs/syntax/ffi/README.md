@@ -6,7 +6,7 @@ Mire supports calling C functions from dynamic libraries and the standard C runt
 
 ## Declaration
 
-```mire
+```mire no-check
 // Library declaration
 extern lib "SDL2"
 extern lib "mylib" "/usr/lib/libmylib.so"
@@ -108,6 +108,99 @@ A program that declares its own `extern fn ... lib "c"` still has to allowlist
 those symbols, and the symbols the platform layer reaches, when its manifest
 says `mode = "strict"`.
 
+## Structs by value
+
+A struct whose fields are all numbers or raw pointers crosses the boundary by
+value: the struct of C and the struct of Mire have the same shape, so the
+compiler hands the fields over one by one instead of passing the address of the
+object.
+
+```mire no-check
+struct Pair {
+    first :i64
+    second :i64
+}
+
+extern fn rt_ffi_pair_sum: (pair :Pair) :i64 lib "c"
+
+pub fn main: () {
+    set pair = Pair(40 2)
+    return rt_ffi_pair_sum(pair) == 42
+}
+```
+
+A struct that C answers with comes back by value as well: the value is copied
+into a block of its own, and the program reads the fields out of it.
+
+```mire
+struct Division {
+    quot :i64
+    rem :i64
+}
+
+extern fn ldiv: (numer :i64, denom :i64) :Division lib "c"
+
+pub fn main: () {
+    set result = ldiv(17 5)
+    return result.quot == 3 && result.rem == 2
+}
+```
+
+A struct whose fields C has no shape for — a string, a vector, a `maybe` —
+crosses as a pointer instead. It still reaches C; only the way it crosses
+changes. The checker refuses the struct only when it is not a pointer at all.
+
+The fields have to be numbers or raw pointers. A `char` and an `i128` are
+numbers too, but their layout is not the one C has, so they are not allowed in
+a struct that crosses by value.
+
+## Callbacks
+
+C can call back into the program. The callback is written as a function type
+in the declaration of the function of C:
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+fn compare_i64: (left :ptr, right :ptr) :i32 {
+    // ...
+    return 0 :i32
+}
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, compare_i64)
+}
+```
+
+C holds a plain function pointer, and a function pointer carries no
+environment. The compiler writes a trampoline with the signature C expects and
+hands over its address; the trampoline calls the function of Mire behind it
+with an empty environment, which is what a function of the program has.
+
+A closure that captures nothing crosses the same way:
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, (left :ptr, right :ptr) => 0 :i32)
+}
+```
+
+A closure that captures something cannot cross: the function pointer of C has
+nowhere to keep what it captured, so the compiler refuses it. A callback held
+in a variable is refused for the same reason — the variable could be a
+closure, and the pointer of C cannot carry one.
+
+The answer of a function of C cannot be a callback: C calls a callback, it
+does not hand one back.
+
 ## How It Works
 
 1. **Parser**: `extern fn` -> `Statement::ExternFunction` with `lib_name`
@@ -115,13 +208,17 @@ says `mode = "strict"`.
 3. **Codegen**: `MirExternFunction` -> LLVM `declare`
 4. **Linking**: `toolchain.rs` adds `-L/path -lname` for linker
 
+A struct that crosses by value is reached through a wrapper: the wrapper is
+what reads the fields of the struct and hands them over one by one. A callback
+is reached through a trampoline, written per call site.
+
 ## Limitations
 
-1. **No struct passing by value** between Mire and C
-2. **No callbacks** - a C function cannot call back into a Mire function
-3. **Scalar types only** - exact-width C counterparts, plus the pointers
-4. **A closure is not a C function pointer** - it is a pair of a function
-   pointer and an environment pointer
+1. **Scalar types only** - exact-width C counterparts, plus the pointers
+2. **A callback carries no environment** - it has to be a function of the
+   program, or a closure that captures nothing
+3. **A struct that crosses by value has the fields of numbers** - a struct
+   with any other field crosses as a pointer
 
 ## C ABI vs Mire ABI
 

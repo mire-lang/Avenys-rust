@@ -33,15 +33,35 @@ pub enum Event {
 ## Construction
 
 ```mire
-// Simple variant
-set c = Color.Red
+pub enum Color {
+    Red
+    Green
+    Blue
+}
 
-// Payload variant
-set level = Reading.Level(42)
-set event = Event.MouseMove(10 20)
+pub enum Reading {
+    Empty
+    Level(number :i64)
+}
 
-// With type ascription
-set sized = Event.Resize(800 600) :Event
+pub enum Event {
+    KeyPress(key :i64)
+    MouseMove(x :i64, y :i64)
+    Resize(width :i64, height :i64)
+    Quit
+}
+
+pub fn main: () {
+    // Simple variant
+    set c = Color.Red
+
+    // Payload variant
+    set level = Reading.Level(42)
+    set event = Event.MouseMove(10 20)
+
+    // With type ascription
+    set sized = Event.Resize(800 600) :Event
+}
 ```
 
 - `Enum.Variant` for a simple variant
@@ -60,16 +80,35 @@ set sized = Event.Resize(800 600) :Event
 An arm is written `pattern => body`:
 
 ```mire
-match (reading) {
-    Reading.Empty => dasu("nothing"),
-    Reading.Level(n) => dasu(str::from::i64(n))
+load mire::str
+
+enum Reading {
+    Empty
+    Level(number :i64)
 }
 
-match (event) {
-    Event.KeyPress(k) => dasu(str::from::i64(k)),
-    Event.MouseMove(x, y) => dasu("{x},{y}"),
-    Event.Resize(w, h) => dasu("{w}x{h}"),
-    Event.Quit => return
+enum Event {
+    KeyPress(key :i64)
+    MouseMove(x :i64, y :i64)
+    Resize(width :i64, height :i64)
+    Quit
+}
+
+pub fn main: () {
+    set reading = Reading.Level(3)
+    set event = Event.MouseMove(10, 20)
+
+    match (reading) {
+        Reading.Empty => dasu("nothing"),
+        Reading.Level(n) => dasu(str::from::i64(n))
+    }
+
+    match (event) {
+        Event.KeyPress(k) => dasu(str::from::i64(k)),
+        Event.MouseMove(x, y) => dasu("move"),
+        Event.Resize(w, h) => dasu("resize"),
+        Event.Quit => return
+    }
 }
 ```
 
@@ -95,6 +134,13 @@ match (event) {
 An `impl` block gives an enum its own functions:
 
 ```mire
+load mire::str
+
+enum Reading {
+    Empty
+    Level(number :i64)
+}
+
 impl Reading {
     pub fn is::empty: (self) :bool {
         match self {
@@ -113,9 +159,11 @@ impl Reading {
     }
 }
 
-set r = Reading.Level(42)
-if !r.is::empty() {
-    dasu(str::from::i64(r.value()))
+pub fn main: () {
+    set r = Reading.Level(42)
+    if !r.is::empty() {
+        dasu(str::from::i64(r.value()))
+    }
 }
 ```
 
@@ -135,6 +183,7 @@ them:
 ```mire
 load mire::maybe
 load mire::result
+load mire::str
 
 // Option
 set m = maybe::some::i64(42)
@@ -176,18 +225,20 @@ function — see [error handling](../error-handling/README.md).
 
 ```mire
 pub enum PublicEnum {  // Exported
-    pub Variant1       // Exported variant
-    Variant2           // Module-internal variant
+    Variant1
+    Variant2
 }
 
 enum PrivateEnum {     // Module-internal
-    ...
+    First
+    Second
 }
 ```
 
 - `pub enum` = exported
-- `pub Variant` = exported variant
 - No `pub` = module-private
+- A variant has no visibility of its own: the enum is exported as a whole,
+  and `pub Variant1` is a syntax error (`Expected identifier`)
 
 ## Layout
 
@@ -202,5 +253,7 @@ Enum representation:
 ## Limitations
 
 1. **No associated data on simple variants** - use payload variants
-2. **No method overriding** - all methods in a single `impl` block
+2. **No method overriding** - an enum does not extend another type, so its
+   methods are not inherited; the methods of an enum live in its own `impl`
+   block
 3. **Recursive enums** - use a `box` field for self-referential payloads

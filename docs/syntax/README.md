@@ -16,7 +16,7 @@ Use the table below to navigate to the specific area you need.
 |-------|-------------|
 | [Program Structure](program-structure/README.md) | Entry point, comments, attributes, modules |
 | [Variables](variables/README.md) | Declaration, mutability, constants, scope |
-| [Types](types/README.md) | Primitive, composite, type ascription, conversion |
+| [Types](types/README.md) | Primitive, composite, type ascription, casts, conversion |
 | [Memory Ownership](memory-ownership/README.md) | Move semantics, borrow checker |
 
 ### Functions & Closures
@@ -40,9 +40,9 @@ Use the table below to navigate to the specific area you need.
 |-------|-------------|
 | [Structs & Inheritance](poo/README.md) | Structs, methods, `extends`, `impl` |
 | [Enums](enums/README.md) | Enum declarations, payloads, matching |
-| [Skills](skills/README.md) | Traits, `super` inheritance, generic bounds |
+| [Skills](skills/README.md) | Traits, `super` inheritance, generic bounds, `dyn` trait objects |
 | [Generics](generics/README.md) | Generic functions, structs, trait bounds |
-| [Collections](collections/README.md) | vec, map, array, Box |
+| [Collections](collections/README.md) | vec, map, array, tuple, Box |
 | [Strings](strings/README.md) | String operations and methods |
 
 ### Operators & Expressions
@@ -51,6 +51,7 @@ Use the table below to navigate to the specific area you need.
 |-------|-------------|
 | [Operators](operators/README.md) | Arithmetic, comparison, bitwise, pipeline, precedence |
 | [Error Handling](error-handling/README.md) | Result, Maybe, panic, `?` operator |
+| [Threads & Shared Cells](concurrency/README.md) | `thread::spawn`, `thread::join`, `atomic[T]` |
 
 ### Module System & FFI
 
@@ -129,8 +130,8 @@ extern fn puts: (msg :*const i8) :i32 lib "c"
 ## Related
 
 - [Avenys Documentation Index](../README.md)
-- [Avenys 4.0.0 Release Notes](../../avenys/docs/RELEASE-4.0.0.md)
-- [Mire Language Reference](../../avenys/SYNTAX.md)
+- [Avenys Changelog](../../CHANGELOG.md)
+- [Mire Language Reference](../../SYNTAX.md)
 
 ---
 

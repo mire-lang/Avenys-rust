@@ -458,6 +458,11 @@ the compiler's `round`, `floor` and `ceil` builtins reach.
 | `rt_random_fill(buffer, length)` | `bool` | Fill a buffer with entropy |
 | `rt_capture_startup_cwd()` | void | Capture the working directory |
 | `rt_startup_cwd()` | `*mut` | The captured working directory |
+| `rt_alloc(size)` | `*mut` | Allocate on the heap of the boxes |
+| `rt_free(ptr)` | void | Release a block of that heap |
+| `rt_box_alloc_count()` | `i64` | Blocks allocated on the heap of the boxes |
+| `rt_box_free_count()` | `i64` | Blocks released on the heap of the boxes |
+| `rt_box_live_count()` | `i64` | Blocks of that heap that are still alive |
 
 ### Bytes
 
@@ -537,7 +542,7 @@ the compiler's `round`, `floor` and `ceil` builtins reach.
 | `rt_thread_*` | `thread.c` |
 | `rt_crypto_byte_at`, `rt_read_*`, `rt_write_*`, `rt_alloc_raw` | `bytes.c` |
 | `rt_font_*`, `rt_read_cstr`, `rt_blend_u32` | `font.c` / `bytes.c` |
-| `rt_cpu_*`, `rt_mem_*`, `rt_random_fill`, `rt_alloc`, `rt_free` | `machine.c` |
+| `rt_cpu_*`, `rt_mem_*`, `rt_random_fill`, `rt_alloc`, `rt_free`, `rt_box_*` | `machine.c` |
 | `rt_time_*` | `time.c` |
 | `rt_capture_startup_cwd`, `rt_startup_cwd` | `startup.c` |
 | `rt_websocket_*`, `rt_web_log_append` | `websocket.c` |

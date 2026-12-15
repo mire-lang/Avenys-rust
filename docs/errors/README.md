@@ -148,6 +148,22 @@ error[E0013] Ownership Error
 **Fix**: A reference cannot outlive the value it points at. Move the owner
 into the same scope as the reference.
 
+The same code is used when the body of a thread may not run: a thread has a
+stack of its own, so it may not keep a reference into the stack of the
+function that started it, nor use a raw pointer.
+
+```
+error[E0013] Type Error
+  at source-file:line:col
+  thread::spawn: the body of a thread may not use a raw pointer. A thread runs
+  on a stack of its own, so it may not keep a reference into the stack of the
+  function that started it nor a raw pointer; share a value with a cell
+  (`atomic[T]`) instead.
+```
+
+**Fix**: Share the value with a cell (`atomic[T]`) instead of a reference or a
+raw pointer.
+
 ---
 
 ### E0014 - Backend Limitation
@@ -398,6 +414,7 @@ into an error with `-W <code>`.
 | W0049 | `empty_match_body` | A `match` arm has an empty body |
 | W0050 | `duplicate_namespace` | Two modules answer to the same short name |
 | W0069 | `static_bundle_fallback` | Only the shared object of a library was found |
+| W0070 | `panicking_public_api` | A public function can panic |
 
 ### W0010 - Deprecated Syntax
 
@@ -458,6 +475,35 @@ it rather than failing; `--bundle static-strict` turns this into `E0404`.
 
 **Fix**: Install the static archive, or choose the bundle mode you actually
 want.
+
+---
+
+### W0070 - Panicking Public API
+
+```
+warning[W0070::panicking_public_api] ── Panicking Public API
+╭─[ source-file:line:col ]
+│ ...
+╰─ public function 'average' can panic: an integer division by zero
+   ─┬─ help: return a `maybe` or a `result` instead, or tell the caller that the panic has to be recovered with `catch`
+```
+
+A public function is a promise to its callers. When the promise includes a
+panic, the caller has to recover it with a `catch` — and a caller that does not
+know cannot. The warning is raised on the declaration of the function, with
+the place that can panic as a second label.
+
+The lint reads the body, not the guard around it: a division under a check
+that proves the divisor is not zero is still reported. A function that cannot
+panic says so with the attribute `@[allow(panicking_public_api)]`.
+
+The warning is raised for the public API of the program and of the packages it
+loads, so the surface of the standard library is audited as well. A test, the
+entry point (`main`) and a function whose name carries the panic in it
+(`unwrap`, `panic`, `assert`) are not reported.
+
+**Fix**: Return a `maybe` or a `result` instead of panicking, or mark the
+function with `@[allow(panicking_public_api)]` when the panic cannot happen.
 
 ---
 
