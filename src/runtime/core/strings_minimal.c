@@ -102,11 +102,19 @@ char *rt_bool_to_string(int64_t value) {
 }
 
 char *rt_f64_to_string(double value) {
-    return rt_managed_printf_f64("%g", value);
+    // The text of a number keeps every digit of the number: `%g` has six
+    // significant digits, and the rest of the number was lost.
+    char buf[64];
+    int length = rt_format_f64(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_f32_to_string(float value) {
-    return rt_managed_printf_f64("%g", (double)value);
+    char buf[64];
+    int length = rt_format_f32(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_i128_to_string(i128_t value) {
@@ -193,39 +201,41 @@ char *rt_strings_replace(const char *input, const char *from, const char *to) {
     if (!input || !from || !to || strlen(from) == 0) return rt_string_copy(input);
     size_t from_len = strlen(from);
     size_t to_len = strlen(to);
-    const char *p = input;
-    size_t result_cap = strlen(input) + 1;
-    char *result = (char *)minimal_allocate(result_cap);
-    if (!result) return NULL;
-    size_t result_len = 0;
-    while (*p) {
-        if (strncmp(p, from, from_len) == 0) {
-            if (result_len + to_len + 1 >= result_cap) {
-                result_cap *= 2;
-                char *new_result = (char *)minimal_reallocate(result, result_cap);
-                if (!new_result) {
-                    minimal_release(result);
-                    return NULL;
-                }
-                result = new_result;
-            }
-            memcpy(result + result_len, to, to_len);
-            result_len += to_len;
-            p += from_len;
-        } else {
-            if (result_len + 1 >= result_cap) {
-                result_cap *= 2;
-                char *new_result = (char *)minimal_reallocate(result, result_cap);
-                if (!new_result) {
-                    minimal_release(result);
-                    return NULL;
-                }
-                result = new_result;
-            }
-            result[result_len++] = *p++;
-        }
+    size_t in_len = strlen(input);
+
+    // Count the matches first, so the result is one allocation of the exact
+    // size. The buffer used to grow by doubling itself, and a replacement
+    // that was longer than the buffer was copied past the end of it: the
+    // replacement of "a" with a hundred bytes wrote a hundred bytes into a
+    // four byte allocation.
+    size_t count = 0;
+    const char *scan = input;
+    while ((scan = strstr(scan, from)) != NULL) {
+        count++;
+        scan += from_len;
     }
-    result[result_len] = '\0';
+    if (count == 0) return rt_string_copy(input);
+
+    if (to_len > 0 && count > ((size_t)-1 - in_len) / to_len) return NULL;
+    size_t out_len = in_len + count * to_len - count * from_len;
+    char *result = (char *)minimal_allocate(out_len + 1);
+    if (!result) return NULL;
+
+    // The cursor only advances past the matches of the original string, so an
+    // inserted replacement is never scanned again: the replacement of "a"
+    // with "aa" terminates.
+    const char *cursor = input;
+    char *dst = result;
+    const char *pos = NULL;
+    while ((pos = strstr(cursor, from)) != NULL) {
+        size_t chunk = (size_t)(pos - cursor);
+        memcpy(dst, cursor, chunk);
+        dst += chunk;
+        memcpy(dst, to, to_len);
+        dst += to_len;
+        cursor = pos + from_len;
+    }
+    memcpy(dst, cursor, strlen(cursor) + 1);
     return result;
 }
 

@@ -116,10 +116,28 @@ bool rt_random_fill(void *buffer, int64_t length) {
 
 #endif
 
+// ── The heap of the boxes ──────────────────────────────────────────────────
+// A box of the language is a block of the runtime heap: `own::(x) :T`
+// allocates there and the release of the box frees there. The counts are
+// what let a test see a box leave the heap — a box that is released once is
+// released once, not twice and not never.
+static int64_t box_alloc_count = 0;
+static int64_t box_free_count = 0;
+
 void *rt_alloc(int64_t size) {
-    return rt_malloc(size);
+    void *ptr = rt_malloc(size);
+    if (ptr) box_alloc_count++;
+    return ptr;
 }
 
 void rt_free(void *ptr) {
+    if (!ptr) return;
+    box_free_count++;
     free(ptr);
 }
+
+int64_t rt_box_alloc_count(void) { return box_alloc_count; }
+
+int64_t rt_box_free_count(void) { return box_free_count; }
+
+int64_t rt_box_live_count(void) { return box_alloc_count - box_free_count; }

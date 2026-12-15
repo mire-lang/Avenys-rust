@@ -120,7 +120,11 @@ void *rt_list_push_ptr(void *list_ptr, void *value) {
 
 // Append a pointer whose ownership has already been transferred or retained.
 // The string-specific wrapper applies the right policy for each allocator.
-static void *rt_list_push_ptr_owned(void *list_ptr, void *value) {
+//
+// A value that is pushed this way belongs to the list: the list gives it back
+// when it dies. A value that somebody else owns is pushed with
+// `rt_list_push_ptr`, which counts a reference for the list.
+void *rt_list_push_ptr_owned(void *list_ptr, void *value) {
     if (!list_ptr) {
         list_ptr = rt_list_create(4, 8);
         if (!list_ptr) return NULL;
@@ -180,11 +184,16 @@ void *rt_list_pop_ptr(void *list_ptr) {
     int64_t len = header[0];
     if (len <= 0) return NULL;
     header[0] = len - 1;
-    void *value = ((void **)list_ptr)[len];
-    if (value && rt_managed_is_managed(value)) {
-        rt_managed_free(value);
-    }
-    return value;
+    // The element leaves the list, and the caller owns it now. The list gave
+    // up its reference to it: the string stays alive, and the caller is the
+    // one that releases it.
+    //
+    // Releasing it here and handing the pointer back gave the caller a
+    // pointer to a block that was already on the free list: the free list
+    // link is written over the first bytes of the string, so the caller read
+    // "hell@" where it expected "hello", and the next allocation could take
+    // the block and write over it.
+    return ((void **)list_ptr)[len];
 }
 
 void *rt_list_concat(void *left_ptr, void *right_ptr) {
@@ -396,6 +405,20 @@ void *rt_vecs_with_capacity_i64(int64_t capacity) {
     if (capacity < 4) capacity = 4;
     return rt_list_create(capacity, 8);
 }
+
+// A vector of strings with the given capacity.
+//
+// The layout is the one of every list — the capacity, the length and the
+// elements — so the two kinds of vector are interchangeable. `rt_list_create`
+// checks the size of the block it asks for: a capacity whose size does not
+// fit answers a null pointer, and a null vector has length zero. Building
+// the header by hand instead would store a capacity the block does not hold,
+// and the first push would write past the end of the allocation.
+void *rt_vecs_with_capacity_str(int64_t capacity) {
+    if (capacity < 0) capacity = 0;
+    if (capacity < 4) capacity = 4;
+    return rt_list_create(capacity, 8);
+}
 int64_t rt_vecs_get_i64(void *vec, int64_t index) { return rt_list_get_i64(vec, index); }
 // `vec::get::str` is declared in mire as returning an owned `:str`, so the
 // compiler treats the result as the caller's property and releases it when the
@@ -447,6 +470,28 @@ void   *rt_vecs_push_str(void *vec, const char *value) {
     return result;
 }
 void   *rt_vecs_pop_ptr(void *vec) { return rt_list_pop_ptr(vec); }
+
+// Release a vector of strings.
+//
+// The vector owns the strings it holds: `rt_vecs_push_str` copies the string
+// into the vector, and the copy belongs to the vector until the vector dies.
+// The list itself does not know what its elements are — a list of integers
+// and a list of strings have the same shape — so the owner of the vector says
+// what the elements are, and this is the release of a `vec[str]`.
+//
+// Without it the copies were never released: the vector gave back its block
+// and the strings it held stayed in the arena until the program ended.
+void rt_vecs_free_strings(void *vec) {
+    if (!vec) return;
+    int64_t len = rt_list_len(vec);
+    for (int64_t i = 0; i < len; i++) {
+        char *value = (char *)rt_list_get_ptr(vec, i);
+        // A string that is not in the managed arena is a constant of the
+        // program, and the program does not own it.
+        if (value && rt_managed_is_managed(value)) rt_managed_free(value);
+    }
+    rt_list_free(vec);
+}
 void    rt_vecs_set_i64(void *vec, int64_t index, int64_t value) { rt_list_set_i64(vec, index, value); }
 int64_t rt_vecs_pop(void *vec) { return rt_list_pop_i64(vec); }
 void   *rt_vecs_slice(void *vec, int64_t start, int64_t end) { return rt_list_slice(vec, start, end); }
