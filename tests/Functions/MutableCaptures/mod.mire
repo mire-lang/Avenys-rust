@@ -1,0 +1,60 @@
+// A closure may name the bindings it takes in a `with` clause. The clause
+// comes after the parameters and before the arrow:
+//
+//     (a :i64) with (&mut counter) => { ... }
+//
+// `&mut` lends the binding out, so the closure mutates the original instead
+// of a copy; `&` shares it; `move` takes it.
+
+@[test]
+pub fn mutable_capture_updates_the_outer_binding: () :bool {
+    set counter = 0 mut
+    set bump = () with (&mut counter) => {
+        set counter += 1
+    }
+    bump()
+    bump()
+    return counter == 2
+}
+
+@[test]
+pub fn mutable_capture_reads_the_live_value: () :bool {
+    set counter = 0 mut
+    set bump = () with (&mut counter) => {
+        set counter += 1
+        return counter
+    }
+    set first = bump()
+    set second = bump()
+    return first == 1 && second == 2
+}
+
+@[test]
+pub fn shared_capture_reads_the_original: () :bool {
+    set value = 7
+    set read = () with (&value) => {
+        return value
+    }
+    return read() == 7
+}
+
+@[test]
+pub fn move_capture_takes_the_value: () :bool {
+    set value = 41
+    set read = () with (move value) => {
+        return value
+    }
+    return read() == 41
+}
+
+@[test]
+pub fn mutable_capture_keeps_the_parameters_working: () :bool {
+    set counter = 0 mut
+    set add = (amount :i64) with (&mut counter) => {
+        set counter += amount
+        return counter
+    }
+    set first = add(3)
+    set second = add(4)
+    return first == 3 && second == 7 && counter == 7
+}

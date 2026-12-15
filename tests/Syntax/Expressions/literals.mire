@@ -13,16 +13,22 @@ pub fn literal_float: () :bool {
 }
 
 @[test]
-pub fn literal_bool: () :bool { set value = true
-    return value }
+pub fn literal_bool: () :bool {
+    set value = true
+    return value == true
+}
 
 @[test]
-pub fn literal_char: () :bool { set value = 'x'
-    return value == 'x' }
+pub fn literal_char: () :bool {
+    set value = 'x'
+    return value == 'x'
+}
 
 @[test]
-pub fn literal_string: () :bool { set value = "syntax"
-    return value == "syntax" }
+pub fn literal_string: () :bool {
+    set value = "syntax"
+    return value == "syntax"
+}
 
 @[test]
 pub fn grouped_expression: () :bool { return (2 + 3) * 4 == 20 }

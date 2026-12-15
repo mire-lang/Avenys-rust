@@ -1,0 +1,60 @@
+// FFI: callbacks that C calls back into.
+//
+// C holds a plain function pointer, and a function pointer carries no
+// environment: the callback has to be a function of the program, or a closure
+// that captures nothing. The compiler writes a trampoline with the signature
+// C expects and hands over its address.
+//
+// A closure that captures something cannot cross this way: the function
+// pointer of C has nowhere to keep what it captured, so the compiler refuses
+// it.
+
+extern fn rt_alloc_raw: (size :i64) :ptr lib "c"
+extern fn rt_free_raw: (ptr :ptr) lib "c"
+extern fn rt_ptr_add: (ptr :ptr, delta :i64) :ptr lib "c"
+extern fn rt_read_u64: (ptr :ptr) :i64 lib "c"
+extern fn rt_write_u64: (ptr :ptr, value :i64) lib "c"
+
+// `qsort` asks its callback which of two elements comes first.
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+fn compare_i64: (left :ptr, right :ptr) :i32 {
+    set a = rt_read_u64(left)
+    set b = rt_read_u64(right)
+    if a < b { return -1 :i32 }
+    if a > b { return 1 :i32 }
+    return 0 :i32
+}
+
+@[test]
+pub fn c_calls_back_into_the_program: () :bool {
+    set buffer = rt_alloc_raw(24)
+    if buffer == 0 { return false }
+    rt_write_u64(rt_ptr_add(buffer 0), 30)
+    rt_write_u64(rt_ptr_add(buffer 8), 10)
+    rt_write_u64(rt_ptr_add(buffer 16), 20)
+    // The callback is what C calls to compare two elements.
+    qsort(buffer, 3, 8, compare_i64)
+    set first = rt_read_u64(rt_ptr_add(buffer 0))
+    set second = rt_read_u64(rt_ptr_add(buffer 8))
+    set third = rt_read_u64(rt_ptr_add(buffer 16))
+    rt_free_raw(buffer)
+    return first == 10 && second == 20 && third == 30
+}
+
+@[test]
+pub fn a_closure_that_captures_nothing_crosses_as_a_callback: () :bool {
+    set buffer = rt_alloc_raw(24)
+    if buffer == 0 { return false }
+    rt_write_u64(rt_ptr_add(buffer 0), 30)
+    rt_write_u64(rt_ptr_add(buffer 8), 10)
+    rt_write_u64(rt_ptr_add(buffer 16), 20)
+    // The callback is written inline. It captures nothing, so the function
+    // pointer of C can carry it.
+    qsort(buffer, 3, 8, (left :ptr, right :ptr) => 0 :i32)
+    set first = rt_read_u64(rt_ptr_add(buffer 0))
+    rt_free_raw(buffer)
+    // The callback answered "equal" every time, so the order is the one the
+    // program wrote: the sort did nothing.
+    return first == 30
+}

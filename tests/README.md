@@ -60,14 +60,14 @@ The corresponding native checks are:
 These checks are discovered by the main suite and included in its global
 count.
 
-## Known documented mismatch
+## The heap box
 
-The language documentation currently shows `box(value)` as an allocator
-builtin. The active compiler does not register a `box` builtin, so the Box
-family tests the supported `Box[T]` generic record construction and field
-access instead of hiding the missing allocator behind a constant return. A
-compiler regression for registering the documented allocator must be added
-before changing that fixture to dereference a heap box.
+The `Box` family (`tests/Collections/Box/mod.mire`) exercises the heap
+allocator: `own::(x) :T` moves a value to the heap, `*b` reads the payload
+back, the scope exit releases the box and `drop::(b)` releases it early.
+The fixture used to exercise the generic `Box[T]` record instead, because the
+allocator did not exist yet; both are still valid Mire, and the record form
+is covered by the generics family.
 
 The server is pinned to these fixture libraries through explicit `extern lib`
 paths in `tests/log/web/src/server.mire`. Rebuild the Kioto and Mire fixtures

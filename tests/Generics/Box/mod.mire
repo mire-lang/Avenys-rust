@@ -1,0 +1,59 @@
+// A generic function may take and return a heap box. The type parameter is
+// inferred from the payload, so `hold(41)` is `box[i64]` and `hold("mire")`
+// is `box[str]` without an annotation at the call site.
+
+fn hold[T]: (value :T) :box[T] {
+    return own::(value) :T
+}
+
+fn release[T]: (handle :box[T]) :T {
+    return *handle
+}
+
+fn overwrite[T]: (handle :box[T], value :T) :T {
+    set *handle = value
+    return *handle
+}
+
+fn unwrap_or[T]: (handle :box[T], fallback :T) :T {
+    if *handle == fallback {
+        return fallback
+    }
+    return *handle
+}
+
+@[test]
+pub fn generic_box_round_trips_an_integer: () :bool {
+    set handle = hold(41)
+    return release(handle) == 41
+}
+
+@[test]
+pub fn generic_box_round_trips_a_string: () :bool {
+    set handle = hold("mire")
+    return release(handle) == "mire"
+}
+
+@[test]
+pub fn generic_box_payload_is_writable: () :bool {
+    set handle = hold(1)
+    return overwrite(handle, 2) == 2
+}
+
+@[test]
+pub fn generic_box_infers_each_use_independently: () :bool {
+    set number = hold(7)
+    set word = hold("seven")
+    return release(number) == 7 && release(word) == "seven"
+}
+
+@[test]
+pub fn generic_box_accepts_a_bound_annotation: () :bool {
+    set handle = hold[i64](5)
+    return release(handle) == 5
+}
+
+@[test]
+pub fn generic_box_payload_matches_the_parameter_type: () :bool {
+    return unwrap_or(hold(3), 3) == 3
+}

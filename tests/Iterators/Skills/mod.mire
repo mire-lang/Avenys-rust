@@ -1,0 +1,35 @@
+// The skills of iteration: `Iterator` advances a cursor and `Iterable` hands
+// one out. The compiler knows both, so a program implements them without
+// declaring them first.
+
+load mire::alloc::vec
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) {
+            return mu
+        }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub fn make: (items :vec[i64]) :Cursor {
+    return Cursor(items 0)
+}
+
+@[test]
+pub fn the_cursor_advances: () :bool {
+    set c = make([1 2 3])
+    set first = c.next()
+    if !first.is::some() { return false }
+    set second = c.next()
+    if !second.is::some() { return false }
+    return first.unwrap() == 1 && second.unwrap() == 2
+}

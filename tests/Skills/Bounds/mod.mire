@@ -1,0 +1,23 @@
+pub skill Printable {
+    fn render: (self) :str
+}
+
+pub struct Point {
+    x :i64
+    y :i64
+}
+
+impl Printable for Point {
+    fn render: (self) :str {
+        return "point"
+    }
+}
+
+pub fn print_it[T: Printable]: (x :T) :str {
+    return x.render()
+}
+
+@[test]
+pub fn bound_method_is_reachable: () :bool {
+    return print_it(Point(1 2)) == "point"
+}

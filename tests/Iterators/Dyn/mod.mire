@@ -1,0 +1,58 @@
+// The loop over an iterable whose cursor is a trait object.
+//
+// The collection may hand out a trait object of `Iterator` instead of a
+// concrete cursor, and the collection itself may be a trait object of
+// `Iterable`. The loop then reaches the cursor through the vtable of the
+// object.
+
+load mire::alloc::vec
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) {
+            return mu
+        }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :dyn Iterator[i64] {
+        return own::(Cursor(self.items 0)) :dyn Iterator[i64]
+    }
+}
+
+pub fn make: (items :vec[i64]) :Numbers {
+    return Numbers(items)
+}
+
+@[test]
+pub fn the_loop_reaches_the_cursor_behind_the_object: () :bool {
+    set numbers = make([1 2 3])
+    set total = 0 mut
+    for value in numbers {
+        set total = total + value
+    }
+    return total == 6
+}
+
+@[test]
+pub fn the_loop_reaches_an_object_of_the_skill: () :bool {
+    set numbers = own::(make([1 2 3 4])) :dyn Iterable[i64]
+    set total = 0 mut
+    for value in numbers {
+        set total = total + value
+    }
+    return total == 10
+}

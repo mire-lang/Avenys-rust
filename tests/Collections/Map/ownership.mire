@@ -1,0 +1,199 @@
+// The ownership of a map: one owner at a time.
+//
+// A map owns the storage it holds, and there is no count of the holders the
+// way a string has one. Handing the map over is therefore a move: the binding
+// that held it does not own it any more, and the new owner releases it once.
+//
+// The parameter decides whether a call moves the value, and not the argument.
+// A function that takes a map by value takes it over. A function that takes a
+// raw pointer -- `ptr` -- only reads the storage through it, and the program
+// keeps the ownership. A test that used the map after such a call used to
+// read a slot that the compiler had emptied, and the map came back empty.
+load mire::map
+load mire::vec
+load mire::str
+
+// A function that takes the map by value and hands it back.
+fn identity: (values :map[str i64]) :map[str i64] { return values }
+
+// A function that takes the map by value and does nothing with it.
+fn consume: (values :map[str i64]) { }
+
+// A function that takes the map by value and releases it.
+fn consume_and_drop: (values :map[str i64]) { drop::(values) }
+
+// A function that reads the map through a raw pointer. The pointer does not
+// take the ownership over: the caller keeps it.
+fn count_through_a_pointer: (values :ptr) :i64 { return map::len(values) }
+
+// A function that reads the map through a borrow. The borrow does not take
+// the ownership over either.
+fn count_through_a_borrow: (values :&map[str i64]) :i64 { return map::len(values) }
+
+@[test]
+pub fn map_moved_into_a_call_is_released_once: () :bool {
+    // The call takes the map by value and answers the same storage. The
+    // answer is bound to another name, and both names used to release it.
+    set values = {} :map[str i64] mut
+    set answer = map::set::i64(values "answer" 42)
+    return map::len(answer) == 1 && map::get::i64(answer "answer") == 42
+}
+
+@[test]
+pub fn map_moved_into_a_call_that_ignores_it_is_released_once: () :bool {
+    // The callee owns the map from the call on, and releases it when it
+    // returns. The caller must not release it as well.
+    //
+    // The map is not empty when it is handed over: a release of a block that
+    // holds the storage of the entries is a release of something real, and
+    // the second release of it would land on storage the allocator has
+    // handed out again.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    consume(values)
+    return true
+}
+
+@[test]
+pub fn map_dropped_inside_a_function_is_released_once: () :bool {
+    // The callee releases the map itself. The caller does not own it any
+    // more, so it must not release it a second time.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    consume_and_drop(values)
+    return true
+}
+
+@[test]
+pub fn map_returned_by_a_function_belongs_to_the_caller: () :bool {
+    // The map goes into the function and comes back out of it. The caller
+    // owns the answer and releases it once, when its own scope ends.
+    set values = {} :map[str i64] mut
+    set answer = identity(values)
+    return map::len(answer) == 0
+}
+
+@[test]
+pub fn map_bound_to_another_name_is_moved: () :bool {
+    // Two names for one map would be two owners, and the map would be
+    // released twice. The second name takes the map over.
+    set values = {} :map[str i64] mut
+    set answer = values
+    return map::len(answer) == 0
+}
+
+@[test]
+pub fn map_read_through_a_raw_pointer_stays_owned_by_the_caller: () :bool {
+    // The parameter is a raw pointer: the callee reads the storage through
+    // it, and the caller keeps the ownership. The map has to be usable
+    // afterwards, and it has to hold the entries it had.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    set count = count_through_a_pointer(values)
+    return count == 2 && map::len(values) == 2 && map::get::i64(values "beta") == 20
+}
+
+@[test]
+pub fn map_read_through_a_borrow_stays_owned_by_the_caller: () :bool {
+    // The same with a borrow.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set count = count_through_a_borrow(values)
+    return count == 1 && map::len(values) == 1 && map::get::i64(values "alpha") == 10
+}
+
+@[test]
+pub fn map_keys_and_values_keep_the_map_usable: () :bool {
+    // `map::keys` and `map::values` take a raw pointer. The map is still
+    // owned by the caller afterwards, and the answers are the entries the
+    // map holds.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    set keys = map::keys(values)
+    set stored = map::values::i64(values)
+    return vec::len(keys) == 2 && vec::len(stored) == 2 && map::len(values) == 2
+}
+
+@[test]
+pub fn map_keys_are_the_keys_that_went_in: () :bool {
+    // The keys are the keys that were written, and not two empty strings:
+    // a map that lost the names of its entries on the way out would still
+    // have the right number of them.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    set keys = map::keys(values)
+    // The order of the keys is the order the map holds them in, and the map
+    // keeps the order the entries were written in.
+    set first = vec::get::str(keys 0)
+    set second = vec::get::str(keys 1)
+    return first == "alpha" && second == "beta"
+}
+
+@[test]
+pub fn map_values_are_the_values_that_went_in: () :bool {
+    // The same for the values: the numbers of the map are the numbers that
+    // were written, and not zeros.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    set stored = map::values::i64(values)
+    set first = vec::get::i64(stored 0)
+    set second = vec::get::i64(stored 1)
+    return first == 10 && second == 20
+}
+
+@[test]
+pub fn map_get_answers_the_value_of_the_key: () :bool {
+    // The lookup is the answer the map gives: a key that is not there has
+    // no value, and a key that is there has the one it was given.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    return map::get::i64(values "alpha") == 10
+        && map::get::i64(values "beta") == 20
+        && map::get::i64(values "gamma") == 0
+        && map::has(values "alpha")
+        && !map::has(values "gamma")
+}
+
+@[test]
+pub fn map_moved_into_a_call_in_a_loop_is_released_once: () :bool {
+    // A loop is where a release that runs twice shows: the second release
+    // lands on storage the allocator has handed out again.
+    set index = 0 :i64 mut
+    while index < 64 {
+        set values = {} :map[str i64] mut
+        set values = map::set::i64(values "alpha" index)
+        consume(values)
+        set index += 1
+    }
+    return true
+}
+
+@[test]
+pub fn a_map_that_goes_through_a_call_keeps_its_entries: () :bool {
+    // The call hands back the same storage, and the storage still holds
+    // what it held before: a move that emptied the map would leave a map
+    // that answers "no entries" for every key.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set values = map::set::i64(values "beta" 20)
+    set answer = identity(values)
+    return map::len(answer) == 2
+        && map::get::i64(answer "alpha") == 10
+        && map::get::i64(answer "beta") == 20
+}
+
+@[test]
+pub fn a_map_bound_to_another_name_keeps_its_entries: () :bool {
+    // The second name takes the map over, and the map that comes with it
+    // still holds what it held.
+    set values = {} :map[str i64] mut
+    set values = map::set::i64(values "alpha" 10)
+    set answer = values
+    return map::len(answer) == 1 && map::get::i64(answer "alpha") == 10
+}

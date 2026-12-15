@@ -6,8 +6,8 @@ struct StockItem { quantity :i64 }
 pub fn struct_constructs_with_value: () :bool {
     set item = StockItem(8)
 
-    // Tests struct can be constructed with payload value
-    return true
+    // The construction puts the value in the field the declaration named.
+    return item.quantity == 8
 }
 
 @[test]

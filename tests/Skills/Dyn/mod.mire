@@ -1,0 +1,82 @@
+// A trait object dispatches dynamically: the implementation that runs is the
+// one the payload carries, not the one the call site names.
+
+pub skill Printable {
+    fn render: (self) :str
+    fn size: (self) :i64
+}
+
+pub skill Scaled {
+    fn scale: (self factor :i64) :i64
+}
+
+pub struct Point {
+    x :i64
+    y :i64
+}
+
+impl Printable for Point {
+    fn render: (self) :str {
+        return "point"
+    }
+
+    fn size: (self) :i64 {
+        return 2
+    }
+}
+
+impl Scaled for Point {
+    fn scale: (self factor :i64) :i64 {
+        return self.x * factor
+    }
+}
+
+pub struct Label {
+    text :str
+}
+
+impl Printable for Label {
+    fn render: (self) :str {
+        return self.text
+    }
+
+    fn size: (self) :i64 {
+        return 1
+    }
+}
+
+@[test]
+pub fn dyn_object_dispatches: () :bool {
+    set p = Point(1 2)
+    set obj = own::(p) :dyn Printable
+    return obj.render() == "point"
+}
+
+@[test]
+pub fn dyn_object_reaches_every_method_of_the_skill: () :bool {
+    set obj = own::(Point(1 2)) :dyn Printable
+    return obj.render() == "point" && obj.size() == 2
+}
+
+@[test]
+pub fn two_objects_reach_different_implementations: () :bool {
+    set point = own::(Point(1 2)) :dyn Printable
+    set label = own::(Label("tag")) :dyn Printable
+    return point.render() == "point" && label.render() == "tag"
+}
+
+@[test]
+pub fn a_dyn_method_takes_its_arguments: () :bool {
+    set obj = own::(Point(3 4)) :dyn Scaled
+    return obj.scale(5) == 15
+}
+
+pub fn describe: (obj :dyn Printable) :str {
+    return obj.render()
+}
+
+@[test]
+pub fn a_dyn_parameter_dispatches: () :bool {
+    set obj = own::(Point(3 4)) :dyn Printable
+    return describe(obj) == "point"
+}

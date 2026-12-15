@@ -1,0 +1,17 @@
+// The type declares a public field and a private one.
+//
+// The public field is seen from every module; the private one only from the
+// module that declares the type.
+
+pub struct Point {
+    pub x :i64
+    y :i64
+}
+
+pub fn public_x: (p :Point) :i64 {
+    return p.x
+}
+
+pub fn private_y: (p :Point) :i64 {
+    return p.y
+}
