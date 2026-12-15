@@ -173,6 +173,7 @@ impl Parser {
                 | TokenType::Use
                 | TokenType::If
                 | TokenType::Match
+                | TokenType::Catch
                 | TokenType::Lparen
                 | TokenType::Lbracket
                 | TokenType::Lbrace
@@ -447,8 +448,34 @@ pub(super) fn data_type_name(data_type: &DataType) -> String {
         DataType::Maybe { inner } => {
             format!("maybe[{}]", data_type_name(inner))
         }
+        DataType::Box { inner } => match inner.as_ref() {
+            DataType::Unknown => "box".to_string(),
+            other => format!("box[{}]", data_type_name(other)),
+        },
+        DataType::Atomic { inner } => match inner.as_ref() {
+            DataType::Unknown => "atomic".to_string(),
+            other => format!("atomic[{}]", data_type_name(other)),
+        },
         DataType::StructNamed(name) | DataType::EnumNamed(name) | DataType::Generic(name) => {
             name.clone()
+        }
+        DataType::DynTrait {
+            trait_name,
+            type_args,
+        } => {
+            if type_args.is_empty() {
+                format!("dyn {}", trait_name)
+            } else {
+                format!(
+                    "dyn {}[{}]",
+                    trait_name,
+                    type_args
+                        .iter()
+                        .map(data_type_name)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            }
         }
         _ => "unknown".to_string(),
     }

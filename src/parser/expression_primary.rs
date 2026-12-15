@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::lexer::TokenType;
-use crate::parser::ast::{DataType, Expression, Literal, Statement};
+use crate::parser::ast::{CaptureMode, DataType, Expression, Literal, Statement};
 
 use super::Parser;
 use super::helpers::{data_type_name, identifier_expr_with_pos};
@@ -150,6 +150,24 @@ impl Parser {
                 self.advance();
                 self.parse_match_expression()
             }
+            TokenType::Catch => {
+                self.advance();
+                self.parse_catch_expression()
+            }
+            TokenType::Super => {
+                // `super.method()` reaches the method of the parent of the
+                // type the implementation belongs to. The name arrives as an
+                // ordinary identifier and the postfix builds the call.
+                let token = self.advance();
+                if !self.check(TokenType::Dot) {
+                    return Err(self.error_at(
+                        token.line,
+                        token.column,
+                        "'super' must be followed by a method name: super.method()",
+                    ));
+                }
+                Ok(identifier_expr_with_pos("super", token.line, token.column))
+            }
             TokenType::IntLit => {
                 let token = self.advance();
                 let value = token.value.unwrap_or_default();
@@ -232,22 +250,21 @@ impl Parser {
             TokenType::Ident => {
                 let token = self.peek();
                 let base_name = self.advance().value.unwrap_or_default();
-                let name = if self.check(TokenType::Lbracket)
-                    && self.bracket_followed_by_variant_sep()
-                {
-                    let type_args = self.parse_type_args()?;
-                    format!(
-                        "{}[{}]",
-                        base_name,
-                        type_args
-                            .iter()
-                            .map(data_type_name)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                } else {
-                    base_name
-                };
+                let name =
+                    if self.check(TokenType::Lbracket) && self.bracket_followed_by_variant_sep() {
+                        let type_args = self.parse_type_args()?;
+                        format!(
+                            "{}[{}]",
+                            base_name,
+                            type_args
+                                .iter()
+                                .map(data_type_name)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    } else {
+                        base_name
+                    };
                 if name == "type" && self.is_expression_start(self.peek().ttype) {
                     let expr = self.parse_expression()?;
                     return Ok(Expression::Call {
@@ -498,10 +515,33 @@ impl Parser {
                         body,
                         return_type: DataType::Unknown,
                         capture: Vec::new(),
+                        capture_modes: Vec::new(),
                     });
                 }
 
                 let expr = self.parse_expression()?;
+                // A parenthesised expression with more than one element is a
+                // structural tuple: `(1 "two")`. The elements are separated by
+                // whitespace, as arguments are, and a comma is accepted too.
+                if !self.check(TokenType::Rparen) {
+                    let mut elements = vec![expr];
+                    loop {
+                        self.skip_newlines();
+                        while self.check(TokenType::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        }
+                        if self.check(TokenType::Rparen) || self.is_at_end() {
+                            break;
+                        }
+                        elements.push(self.parse_expression()?);
+                    }
+                    self.expect(TokenType::Rparen)?;
+                    return Ok(Expression::Tuple {
+                        elements,
+                        data_type: DataType::Unknown,
+                    });
+                }
                 self.expect(TokenType::Rparen)?;
                 Ok(expr)
             }
@@ -580,8 +620,9 @@ impl Parser {
         matches!(
             self.peek().ttype,
             TokenType::NewKw | TokenType::OwnKw | TokenType::MoveKw | TokenType::DropKw
-        ) && self.check_double_colon()
-            && self.peek_n(2).ttype == TokenType::Lparen
+        ) && self.peek_n(1).ttype == TokenType::Colon
+            && self.peek_n(2).ttype == TokenType::Colon
+            && self.peek_n(3).ttype == TokenType::Lparen
     }
 
     fn parse_lifecycle_expression(&mut self) -> Result<Expression> {
@@ -615,6 +656,25 @@ impl Parser {
         };
 
         if !self.check(TokenType::Rparen) || self.peek_n(1).ttype != TokenType::Pipeline {
+            // The only other shape that starts like a parameter list is one
+            // followed by a `with (...)` capture clause and then `=>`.
+            if self.check(TokenType::Rparen)
+                && self.peek_n(1).ttype == TokenType::Ident
+                && self.peek_n(1).value.as_deref() == Some("with")
+            {
+                self.advance();
+                self.advance();
+                let capture_modes = self.parse_capture_specs()?;
+                self.expect(TokenType::Pipeline)?;
+                let body = self.parse_closure_body()?;
+                return Ok(Some(Expression::Closure {
+                    params,
+                    body,
+                    return_type: DataType::Unknown,
+                    capture: Vec::new(),
+                    capture_modes,
+                }));
+            }
             self.pos = start;
             return Ok(None);
         }
@@ -628,7 +688,44 @@ impl Parser {
             body,
             return_type: DataType::Unknown,
             capture: Vec::new(),
+            capture_modes: Vec::new(),
         }))
+    }
+
+    /// Parses `(&mut counter move data shared)` after a closure's parameter
+    /// list. The modes are the same ones a binding has: `move` takes the value,
+    /// `&` shares it, and `&mut` lends it out mutably.
+    fn parse_capture_specs(&mut self) -> Result<Vec<(String, CaptureMode)>> {
+        self.expect(TokenType::Lparen)?;
+        let mut specs = Vec::new();
+        loop {
+            self.skip_newlines();
+            while self.check(TokenType::Comma) {
+                self.advance();
+                self.skip_newlines();
+            }
+            if self.check(TokenType::Rparen) || self.is_at_end() {
+                break;
+            }
+            let mode = if self.check(TokenType::MoveKw) {
+                self.advance();
+                CaptureMode::Move
+            } else if self.check(TokenType::Amp) {
+                self.advance();
+                if self.check(TokenType::Mut) {
+                    self.advance();
+                    CaptureMode::RefMut
+                } else {
+                    CaptureMode::Ref
+                }
+            } else {
+                CaptureMode::Move
+            };
+            let name = self.expect_ident()?;
+            specs.push((name, mode));
+        }
+        self.expect(TokenType::Rparen)?;
+        Ok(specs)
     }
 
     fn parse_closure_body(&mut self) -> Result<Vec<Statement>> {
@@ -646,6 +743,22 @@ impl Parser {
             let body_expr = self.parse_or()?;
             Ok(vec![Statement::Return(Some(body_expr))])
         }
+    }
+
+    /// Parses `catch { ... }`.
+    ///
+    /// The body is a block of the enclosing function. It is not a closure of
+    /// its own: a panic has to unwind through the frames that hold the values
+    /// the body owns, and the catcher has to come back to the frame that
+    /// opened it — which is the frame the body runs in.
+    fn parse_catch_expression(&mut self) -> Result<Expression> {
+        self.expect_block_open()?;
+        let body = self.parse_block()?;
+        self.expect_block_close()?;
+        Ok(Expression::Catch {
+            body,
+            data_type: DataType::Unknown,
+        })
     }
 
     fn parse_if_expression(&mut self) -> Result<Expression> {
@@ -668,12 +781,14 @@ impl Parser {
                     body: vec![Statement::Return(Some(then_expr))],
                     return_type: DataType::Unknown,
                     capture: Vec::new(),
+                    capture_modes: Vec::new(),
                 },
                 Expression::Closure {
                     params: Vec::new(),
                     body: vec![Statement::Return(Some(else_expr))],
                     return_type: DataType::Unknown,
                     capture: Vec::new(),
+                    capture_modes: Vec::new(),
                 },
             ],
             type_args: Vec::new(),

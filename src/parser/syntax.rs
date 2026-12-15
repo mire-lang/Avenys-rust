@@ -51,12 +51,14 @@ pub(super) fn contains_self_placeholder(expr: &Expression) -> bool {
         | Expression::Some { value, .. } => contains_self_placeholder(value),
         Expression::UseMacro { inner } => contains_self_placeholder(inner),
         Expression::MacroCall { inner } => contains_self_placeholder(inner),
+        Expression::Catch { body, .. } => body.iter().any(statement_contains_self_placeholder),
     }
 }
 
 fn statement_contains_self_placeholder(statement: &Statement) -> bool {
     match statement {
         Statement::Let { value, .. } => value.as_ref().is_some_and(contains_self_placeholder),
+        Statement::LetTuple { value, .. } => contains_self_placeholder(value),
         Statement::Assignment { target, value, .. } => {
             contains_self_placeholder(&target.as_expression()) || contains_self_placeholder(value)
         }
@@ -117,6 +119,159 @@ fn statement_contains_self_placeholder(statement: &Statement) -> bool {
         | Statement::Enum { .. }
         | Statement::Module { .. } => false,
     }
+}
+
+/// Replaces the `self` placeholder in a statement.
+///
+/// The body of a `catch` is a block of the enclosing function, so the `self`
+/// it names is the `self` of the function — the same one the statements
+/// around it name.
+fn replace_self_placeholder_in_statement(
+    statement: Statement,
+    replacement: &Expression,
+) -> Statement {
+    match statement {
+        Statement::Let {
+            name,
+            data_type,
+            value,
+            is_constant,
+            is_mutable,
+            is_static,
+            visibility,
+            name_line,
+            name_column,
+        } => Statement::Let {
+            name,
+            data_type,
+            value: value.map(|value| replace_self_placeholder(value, replacement)),
+            is_constant,
+            is_mutable,
+            is_static,
+            visibility,
+            name_line,
+            name_column,
+        },
+        Statement::LetTuple {
+            names,
+            value,
+            is_mutable,
+            line,
+            column,
+        } => Statement::LetTuple {
+            names,
+            value: replace_self_placeholder(value, replacement),
+            is_mutable,
+            line,
+            column,
+        },
+        Statement::Assignment {
+            target,
+            value,
+            is_mutable,
+            line,
+            column,
+        } => Statement::Assignment {
+            target: replace_self_placeholder_in_target(target, replacement),
+            value: replace_self_placeholder(value, replacement),
+            is_mutable,
+            line,
+            column,
+        },
+        Statement::Return(value) => {
+            Statement::Return(value.map(|value| replace_self_placeholder(value, replacement)))
+        }
+        Statement::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => Statement::If {
+            condition: replace_self_placeholder(condition, replacement),
+            then_branch: replace_self_placeholder_in_statements(then_branch, replacement),
+            else_branch: else_branch
+                .map(|body| replace_self_placeholder_in_statements(body, replacement)),
+        },
+        Statement::While { condition, body } => Statement::While {
+            condition: replace_self_placeholder(condition, replacement),
+            body: replace_self_placeholder_in_statements(body, replacement),
+        },
+        Statement::For {
+            variable,
+            index,
+            iterable,
+            body,
+        } => Statement::For {
+            variable,
+            index,
+            iterable: replace_self_placeholder(iterable, replacement),
+            body: replace_self_placeholder_in_statements(body, replacement),
+        },
+        Statement::Find {
+            variable,
+            iterable,
+            body,
+        } => Statement::Find {
+            variable,
+            iterable: replace_self_placeholder(iterable, replacement),
+            body: replace_self_placeholder_in_statements(body, replacement),
+        },
+        Statement::Match {
+            value,
+            cases,
+            default,
+        } => Statement::Match {
+            value: replace_self_placeholder(value, replacement),
+            cases: cases
+                .into_iter()
+                .map(|(pattern, body)| {
+                    (
+                        replace_self_placeholder(pattern, replacement),
+                        replace_self_placeholder_in_statements(body, replacement),
+                    )
+                })
+                .collect(),
+            default: replace_self_placeholder_in_statements(default, replacement),
+        },
+        Statement::Expression(expr) => {
+            Statement::Expression(replace_self_placeholder(expr, replacement))
+        }
+        Statement::Unsafe { line, column, body } => Statement::Unsafe {
+            line,
+            column,
+            body: replace_self_placeholder_in_statements(body, replacement),
+        },
+        other => other,
+    }
+}
+
+/// Replaces the `self` placeholder in the target of an assignment.
+fn replace_self_placeholder_in_target(
+    target: crate::parser::ast::AssignmentTarget,
+    replacement: &Expression,
+) -> crate::parser::ast::AssignmentTarget {
+    use crate::parser::ast::AssignmentTarget;
+    match target {
+        AssignmentTarget::Variable(name) => AssignmentTarget::Variable(name),
+        AssignmentTarget::Field(path) => AssignmentTarget::Field(path),
+        AssignmentTarget::Index { target, index } => AssignmentTarget::Index {
+            target: Box::new(replace_self_placeholder(*target, replacement)),
+            index: Box::new(replace_self_placeholder(*index, replacement)),
+        },
+        AssignmentTarget::Dereference { target } => AssignmentTarget::Dereference {
+            target: Box::new(replace_self_placeholder(*target, replacement)),
+        },
+    }
+}
+
+/// Replaces the `self` placeholder in a list of statements.
+fn replace_self_placeholder_in_statements(
+    statements: Vec<Statement>,
+    replacement: &Expression,
+) -> Vec<Statement> {
+    statements
+        .into_iter()
+        .map(|statement| replace_self_placeholder_in_statement(statement, replacement))
+        .collect()
 }
 
 pub(super) fn replace_self_placeholder(expr: Expression, replacement: &Expression) -> Expression {
@@ -309,6 +464,13 @@ pub(super) fn replace_self_placeholder(expr: Expression, replacement: &Expressio
             data_type,
             line: 0,
             column: 0,
+        },
+        Expression::Catch { body, data_type } => Expression::Catch {
+            body: body
+                .into_iter()
+                .map(|stmt| replace_self_placeholder_in_statement(stmt, replacement))
+                .collect(),
+            data_type,
         },
         other => other,
     }
@@ -650,32 +812,52 @@ impl Parser {
             TokenType::Lparen => {
                 self.advance();
                 self.skip_newlines();
-                let pattern = self.parse_match_pattern()?;
+                let first = self.parse_match_pattern()?;
                 self.skip_newlines();
+                if !self.check(TokenType::Rparen) {
+                    // A tuple pattern: `(a b)` takes the elements of the
+                    // matched tuple in order.
+                    let mut elements = vec![first];
+                    loop {
+                        self.skip_newlines();
+                        while self.check(TokenType::Comma) {
+                            self.advance();
+                            self.skip_newlines();
+                        }
+                        if self.check(TokenType::Rparen) || self.is_at_end() {
+                            break;
+                        }
+                        elements.push(self.parse_match_pattern()?);
+                    }
+                    self.expect(TokenType::Rparen)?;
+                    return Ok(Expression::Tuple {
+                        elements,
+                        data_type: DataType::Unknown,
+                    });
+                }
                 self.expect(TokenType::Rparen)?;
-                Ok(pattern)
+                Ok(first)
             }
             TokenType::Ident => {
                 let base_name = self.advance().value.unwrap_or_default();
                 // A generic enum names its instantiation in the pattern:
                 // `Opt[i64].Some(n)`. The arguments are folded into the enum
                 // name, the same way the construction form records them.
-                let name = if self.check(TokenType::Lbracket)
-                    && self.bracket_followed_by_variant_sep()
-                {
-                    let type_args = self.parse_type_args()?;
-                    format!(
-                        "{}[{}]",
-                        base_name,
-                        type_args
-                            .iter()
-                            .map(data_type_name)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                } else {
-                    base_name
-                };
+                let name =
+                    if self.check(TokenType::Lbracket) && self.bracket_followed_by_variant_sep() {
+                        let type_args = self.parse_type_args()?;
+                        format!(
+                            "{}[{}]",
+                            base_name,
+                            type_args
+                                .iter()
+                                .map(data_type_name)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    } else {
+                        base_name
+                    };
                 // A variant path joins the enum and the variant with `.` or
                 // with the double colon `::`. The double colon is the spelling
                 // encouraged in patterns; the dot stays valid for method calls.
@@ -884,6 +1066,11 @@ impl Parser {
 
     fn declare_match_pattern_bindings(&mut self, pattern: &Expression) {
         match pattern {
+            Expression::Tuple { elements, .. } | Expression::List { elements, .. } => {
+                for element in elements {
+                    self.declare_match_pattern_bindings(element);
+                }
+            }
             Expression::EnumVariant { payloads, .. } => {
                 for payload in payloads {
                     if let Expression::Identifier(Identifier { name, .. }) = payload {

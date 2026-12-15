@@ -65,6 +65,19 @@ impl Parser {
         mut expr: Expression,
         data_type: DataType,
     ) -> Result<Expression> {
+        // A value ascribed to a box type is put in a box: `x :box[T]`
+        // allocates the cell that holds the value. The ascription has to be an
+        // expression of its own, because the step that puts the value on the
+        // heap belongs to the ascription -- a plain identifier carries no
+        // such step, and the value would be read as a box without being one.
+        if matches!(data_type, DataType::Box { .. }) {
+            return Ok(Expression::Ascription {
+                expr: Box::new(expr),
+                target: data_type.clone(),
+                data_type,
+                explicit: false,
+            });
+        }
         match &mut expr {
             Expression::Identifier(ident) => ident.data_type = data_type.clone(),
             Expression::BinaryOp {
@@ -128,6 +141,7 @@ impl Parser {
                     expr: Box::new(expr),
                     target: data_type.clone(),
                     data_type: data_type.clone(),
+                    explicit: false,
                 });
             }
             _ => {}
@@ -191,7 +205,9 @@ impl Parser {
                             );
                         };
                         let (line, column) = match target.as_ref() {
-                            Expression::Identifier(Identifier { line, column, .. }) => (*line, *column),
+                            Expression::Identifier(Identifier { line, column, .. }) => {
+                                (*line, *column)
+                            }
                             _ => (0, 0),
                         };
                         (name, line, column)
@@ -249,12 +265,27 @@ impl Parser {
 
             if self.check(TokenType::Dot) {
                 self.advance();
-                let member = self.expect_member_name()?;
-                expr = Expression::MemberAccess {
-                    target: Box::new(expr),
-                    member,
-                    data_type: DataType::Unknown,
+                // A tuple field is positional: `pair.0`, `pair.1`. The lexer
+                // reads `0.1` after a dot as a float literal, so a chain of
+                // positional fields arrives as one `0.1` and is split here.
+                let member = match self.peek().ttype {
+                    TokenType::IntLit | TokenType::FloatLit => {
+                        self.advance().value.unwrap_or_default()
+                    }
+                    _ => self.expect_member_name()?,
                 };
+                let segments: Vec<String> = if member.contains('.') {
+                    member.split('.').map(ToString::to_string).collect()
+                } else {
+                    vec![member]
+                };
+                for segment in segments {
+                    expr = Expression::MemberAccess {
+                        target: Box::new(expr),
+                        member: segment,
+                        data_type: DataType::Unknown,
+                    };
+                }
                 continue;
             }
 
@@ -287,9 +318,7 @@ impl Parser {
             if self.check(TokenType::Lbracket)
                 && !matches!(
                     expr,
-                    Expression::List { .. }
-                        | Expression::Dict { .. }
-                        | Expression::Literal { .. }
+                    Expression::List { .. } | Expression::Dict { .. } | Expression::Literal { .. }
                 )
             {
                 self.advance();
@@ -300,6 +329,21 @@ impl Parser {
                     target: Box::new(expr),
                     index: Box::new(index),
                     data_type: DataType::Unknown,
+                };
+                continue;
+            }
+
+            // An explicit cast: `value as T`. It is a postfix form, so it
+            // binds to the operand the way a type ascription does:
+            // `a + b as i64` casts `b`, not the sum.
+            if self.check(TokenType::As) {
+                self.advance();
+                let target = self.parse_type()?;
+                expr = Expression::Ascription {
+                    expr: Box::new(expr),
+                    data_type: target.clone(),
+                    target,
+                    explicit: true,
                 };
                 continue;
             }
@@ -830,15 +874,32 @@ impl Parser {
                 self.expect_ident()?
             };
 
+            let mut is_mutable = false;
             let data_type = if self.check(TokenType::Colon) {
                 self.advance();
                 let data_type = self.parse_type()?;
                 if self.check(TokenType::Mut) {
                     self.advance();
+                    is_mutable = true;
                 }
                 data_type
             } else {
                 DataType::Unknown
+            };
+            // `self mut` names a receiver the method may write to. The
+            // receiver is a pointer to the object, so the marker says what the
+            // method is allowed to do with it, not how it is passed.
+            if !is_mutable && self.check(TokenType::Mut) {
+                self.advance();
+                is_mutable = true;
+            }
+
+            let data_type = if is_mutable && name == "self" {
+                DataType::RefMut {
+                    inner: Box::new(DataType::Unknown),
+                }
+            } else {
+                data_type
             };
 
             params.push((name, data_type));
@@ -997,7 +1058,12 @@ impl Parser {
         while self.check(TokenType::Dot) {
             self.advance();
             target.push('.');
-            target.push_str(&self.expect_ident()?);
+            match self.peek().ttype {
+                TokenType::IntLit | TokenType::FloatLit => {
+                    target.push_str(&self.advance().value.unwrap_or_default());
+                }
+                _ => target.push_str(&self.expect_ident()?),
+            }
         }
 
         let base = if target.contains('.') {

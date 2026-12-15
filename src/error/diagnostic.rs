@@ -24,6 +24,8 @@ pub enum WarningCategory {
     Logic,
     Memory,
     Deprecated,
+    /// A public API that can panic.
+    Panic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,6 +100,7 @@ pub enum DiagnosticCode {
     W0049,
     W0050,
     W0069,
+    W0070,
 }
 
 impl DiagnosticCode {
@@ -173,6 +176,7 @@ impl DiagnosticCode {
             DiagnosticCode::W0049 => "W0049",
             DiagnosticCode::W0050 => "W0050",
             DiagnosticCode::W0069 => "W0069",
+            DiagnosticCode::W0070 => "W0070",
         }
     }
 
@@ -207,6 +211,7 @@ impl DiagnosticCode {
             DiagnosticCode::W0049 => Some(WarningCategory::Logic),
             DiagnosticCode::W0050 => Some(WarningCategory::Logic),
             DiagnosticCode::W0069 => Some(WarningCategory::Deprecated),
+            DiagnosticCode::W0070 => Some(WarningCategory::Panic),
             DiagnosticCode::W0025 => Some(WarningCategory::Memory),
             DiagnosticCode::W0010 => Some(WarningCategory::Deprecated),
             DiagnosticCode::W0034 | DiagnosticCode::W0035 | DiagnosticCode::W0037 => {
@@ -260,6 +265,7 @@ impl DiagnosticCode {
             DiagnosticCode::W0049 => "empty_match_body",
             DiagnosticCode::W0050 => "duplicate_namespace",
             DiagnosticCode::W0069 => "static_bundle_fallback",
+            DiagnosticCode::W0070 => "panicking_public_api",
             DiagnosticCode::E0403 => "library_hash_mismatch",
             DiagnosticCode::E0404 => "native_dependency_missing",
             DiagnosticCode::E0100 => "precision_loss",

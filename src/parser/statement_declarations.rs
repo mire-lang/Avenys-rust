@@ -28,6 +28,18 @@ impl Parser {
     }
 
     pub(super) fn parse_fn_statement(&mut self, visibility: Visibility) -> Result<Statement> {
+        // `override fn` says that the method replaces the method of the same
+        // name of the parent. The marker only makes sense inside an `impl`:
+        // a free function has no parent to replace.
+        let is_override = if self.check(TokenType::Override) {
+            self.advance();
+            if self.method_context == 0 {
+                return Err(self.error("'override' is only allowed inside an impl block"));
+            }
+            true
+        } else {
+            false
+        };
         self.expect(TokenType::Fn)?;
         let name_token = self.peek();
         let name_line = name_token.line;
@@ -78,6 +90,7 @@ impl Parser {
             return_type,
             visibility,
             is_method: self.method_context > 0,
+            is_override,
             name_line,
             name_column,
         })
@@ -111,6 +124,18 @@ impl Parser {
             if self.check_block_close() {
                 break;
             }
+            // A field may say who sees it: `pub name :str` is visible from
+            // every module, `priv name :str` only from the one that declares
+            // it. A field that says nothing is private.
+            let field_visibility = if self.check(TokenType::Pub) {
+                self.advance();
+                Visibility::Public
+            } else if self.check(TokenType::Priv) {
+                self.advance();
+                Visibility::Private
+            } else {
+                Visibility::Private
+            };
             if self.peek().ttype == TokenType::Ident {
                 let field_token = self.peek();
                 let field_name = self.expect_ident()?;
@@ -133,7 +158,7 @@ impl Parser {
                     is_constant: false,
                     is_mutable,
                     is_static: false,
-                    visibility: Visibility::Private,
+                    visibility: field_visibility,
                     name_line: field_token.line,
                     name_column: field_token.column,
                 });
@@ -185,6 +210,10 @@ impl Parser {
     pub(super) fn parse_skill_statement(&mut self, visibility: Visibility) -> Result<Statement> {
         self.expect(TokenType::Skill)?;
         let name = self.expect_ident()?;
+        // A skill may take type arguments: `skill Iterator[Item]`. The
+        // arguments name what the methods of the skill talk about.
+        let (type_params, _) = self.parse_optional_type_params_with_bounds()?;
+        self.push_type_param_scope(type_params.clone());
         let parent = if self.check(TokenType::Super) {
             self.advance();
             Some(self.expect_ident()?)
@@ -222,10 +251,12 @@ impl Parser {
         }
 
         self.expect_block_close()?;
+        self.pop_type_param_scope();
         Ok(Statement::Skill {
             name,
             visibility,
             parent,
+            type_params,
             methods,
         })
     }
