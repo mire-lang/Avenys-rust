@@ -32,10 +32,7 @@ pub struct GenericInstantiations {
 }
 
 impl GenericInstantiations {
-    fn record(
-        table: &mut HashMap<String, Vec<TypeInstantiation>>,
-        full_name: &str,
-    ) {
+    fn record(table: &mut HashMap<String, Vec<TypeInstantiation>>, full_name: &str) {
         let canonical = canonical_instantiation_name(full_name);
         let (base, args) = split_nominal(&canonical);
         // A parameter that is still generic has no concrete layout to build.
@@ -165,7 +162,16 @@ pub fn substitute(data_type: &DataType, bindings: &HashMap<String, DataType>) ->
         DataType::Maybe { inner } => DataType::Maybe {
             inner: Box::new(substitute(inner, bindings)),
         },
-        DataType::Closure { params, return_type } => DataType::Closure {
+        DataType::Box { inner } => DataType::Box {
+            inner: Box::new(substitute(inner, bindings)),
+        },
+        DataType::Atomic { inner } => DataType::Atomic {
+            inner: Box::new(substitute(inner, bindings)),
+        },
+        DataType::Closure {
+            params,
+            return_type,
+        } => DataType::Closure {
             params: params.iter().map(|p| substitute(p, bindings)).collect(),
             return_type: Box::new(substitute(return_type, bindings)),
         },
@@ -174,10 +180,7 @@ pub fn substitute(data_type: &DataType, bindings: &HashMap<String, DataType>) ->
 }
 
 /// Pairs a declaration's type parameters with one instantiation's arguments.
-pub fn bindings_for(
-    type_params: &[String],
-    args: &[DataType],
-) -> HashMap<String, DataType> {
+pub fn bindings_for(type_params: &[String], args: &[DataType]) -> HashMap<String, DataType> {
     type_params
         .iter()
         .cloned()
@@ -231,6 +234,8 @@ pub fn data_type_arg_name(data_type: &DataType) -> String {
         DataType::RefMut { inner } => format!("&mut {}", data_type_arg_name(inner)),
         DataType::Pointer(inner) => format!("*{}", data_type_arg_name(inner)),
         DataType::Maybe { inner } => format!("maybe[{}]", data_type_arg_name(inner)),
+        DataType::Box { inner } => format!("box[{}]", data_type_arg_name(inner)),
+        DataType::Atomic { inner } => format!("atomic[{}]", data_type_arg_name(inner)),
         DataType::Result { ok, err } => format!(
             "result[{} {}]",
             data_type_arg_name(ok),
@@ -303,6 +308,7 @@ fn scan_statement(statement: &Statement, instantiations: &mut GenericInstantiati
                 scan_expression(value, instantiations);
             }
         }
+        Statement::LetTuple { value, .. } => scan_expression(value, instantiations),
         Statement::Assignment { value, .. } => scan_expression(value, instantiations),
         Statement::Function {
             params,
@@ -563,6 +569,7 @@ fn scan_expression(expression: &Expression, instantiations: &mut GenericInstanti
             body,
             return_type,
             capture,
+            ..
         } => {
             for (_, param_type) in params {
                 scan_type(param_type, instantiations);
@@ -651,6 +658,7 @@ fn scan_expression(expression: &Expression, instantiations: &mut GenericInstanti
             expr,
             target,
             data_type,
+            ..
         } => {
             scan_type(target, instantiations);
             scan_type(data_type, instantiations);
@@ -658,6 +666,12 @@ fn scan_expression(expression: &Expression, instantiations: &mut GenericInstanti
         }
         Expression::UseMacro { inner } | Expression::MacroCall { inner } => {
             scan_expression(inner, instantiations);
+        }
+        Expression::Catch { body, data_type } => {
+            scan_type(data_type, instantiations);
+            for statement in body {
+                scan_statement(statement, instantiations);
+            }
         }
     }
 }
@@ -684,7 +698,12 @@ fn scan_type(data_type: &DataType, instantiations: &mut GenericInstantiations) {
             scan_type(err, instantiations);
         }
         DataType::Maybe { inner } => scan_type(inner, instantiations),
-        DataType::Closure { params, return_type } => {
+        DataType::Box { inner } => scan_type(inner, instantiations),
+        DataType::Atomic { inner } => scan_type(inner, instantiations),
+        DataType::Closure {
+            params,
+            return_type,
+        } => {
             for param in params {
                 scan_type(param, instantiations);
             }
