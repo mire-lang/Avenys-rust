@@ -6,7 +6,7 @@ The `set` keyword handles both declaration and reassignment:
 
 ```mire
 // Declaration (new binding)
-set name = "Mire"
+set name = "Mire" mut
 
 // Reassignment (the binding already exists)
 set name = "Avenys"

@@ -9,6 +9,8 @@ The arrow form follows the convention shared with other languages: the pattern
 and the body are separated by `=>`.
 
 ```mire
+set value = 2
+
 match (value) {
     1 => dasu("one"),
     (2) => dasu("two"),
@@ -31,6 +33,8 @@ match (value) {
 The original form writes the body of every arm as a brace block:
 
 ```mire
+set value = 2
+
 match value {
     1 { dasu("one") }
     2 { dasu("two") }
@@ -48,6 +52,8 @@ An arrow arm can also carry a value, which makes the whole `match` an
 expression:
 
 ```mire
+set value = 2
+
 set result = match (value) {
     1 => "one",
     (2) => "two",
@@ -65,20 +71,36 @@ set result = match (value) {
 ### Literal Patterns
 
 ```mire
+set x = 42
+
 match x {
     0 { dasu("zero") }
     42 { dasu("answer") }
+}
+
+set text = "hello"
+
+match text {
     "hello" { dasu("greeting") }
+}
+
+set flag = true
+
+match flag {
     true { dasu("yes") }
 }
 ```
 
 - Integers, floats, strings and booleans
 - Exact value match
+- Every arm of one `match` compares against the same type, so the arms of a
+  `match` on a number, a string and a boolean live in three different matches
 
 ### Wildcard
 
 ```mire
+set x = 2
+
 match (x) {
     1 => dasu("one"),
     _ => dasu("everything else")
@@ -94,10 +116,14 @@ match (x) {
 ### Enum Variant Patterns
 
 ```mire
+load mire::str
+
 enum Reading {
     Empty
     Level(number :i64)
 }
+
+set reading = Reading.Level(3)
 
 match (reading) {
     Reading.Empty => dasu("empty"),
@@ -114,6 +140,8 @@ match (reading) {
 - For a generic enum, the arm names the variant of the instantiation:
 
 ```mire
+load mire::str
+
 enum Boxed[T] {
     Full(value :T)
     Empty
@@ -137,6 +165,10 @@ match (sized) {
 A bare name accepts every value and introduces the name in the body of the arm:
 
 ```mire
+load mire::str
+
+set value = 42
+
 match (value) {
     bound => dasu(str::from::i64(bound))
 }
@@ -147,11 +179,42 @@ match (value) {
 - A binding pattern makes the `match` exhaustive, so no `_` arm is needed
 - The name is scoped to the arm and does not leak into the other arms
 
+### Tuple Patterns
+
+A parenthesised list of patterns matches a tuple of the same length, element by
+element:
+
+```mire
+set pair = (1, "two")
+
+match (pair) {
+    (1, label) => dasu(label),
+    (n, label) => dasu(label)
+}
+```
+
+- The pattern must have as many elements as the tuple has fields
+- Each element is itself a pattern: a literal, a binding, a nested tuple, and
+  so on
+- A tuple pattern with a binding element is a catch-all for its tuple type
+- The same form destructures a tuple in a `set`:
+
+```mire
+set pair = (1, 2)
+set (a, b) = pair
+dasu("split")
+```
+
+- The names are bound to the tuple elements in order
+- The tuple is consumed by the destructuring `set`
+
 ### Or-Patterns
 
 `|` joins alternatives. The arm runs when either alternative matches:
 
 ```mire
+set value = 3
+
 match (value) {
     1 | 2 => dasu("small"),
     3 | 4 => dasu("medium"),
@@ -169,6 +232,8 @@ match (value) {
 `start..end` matches every value between its bounds, inclusive on both ends:
 
 ```mire
+set value = 42
+
 match (value) {
     1..10 => dasu("units"),
     11..100 => dasu("tens"),
@@ -186,6 +251,8 @@ match (value) {
 *and* the guard is true:
 
 ```mire
+set value = 42
+
 match (value) {
     bound when bound > 40 => dasu("large"),
     bound when bound > 10 => dasu("medium"),

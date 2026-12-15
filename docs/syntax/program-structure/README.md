@@ -40,19 +40,19 @@ Attributes annotate declarations and are placed before them:
 
 ```mire
 @[test]
-pub fn test_add: () :bool { ... }
+pub fn test_add: () :bool { return true }
 
 @[test][section("math")]
-pub fn test_mul: () :bool { ... }
+pub fn test_mul: () :bool { return true }
 
 @[deprecated("use new_fn instead")]
-pub fn old_fn: () { ... }
+pub fn old_fn: () { dasu("old") }
 
 @[allow(dead_code)]
-pub fn helper: () { ... }
+pub fn helper: () { dasu("helper") }
 
 @[deny(unsafe)]
-pub fn safe_only: () { ... }
+pub fn safe_only: () { dasu("safe") }
 ```
 
 - **Simple**: `@[test]`
@@ -67,7 +67,7 @@ pub fn safe_only: () { ... }
 module my_module
 
 // Declarations here belong to my_module
-pub fn foo: () { ... }
+pub fn foo: () { dasu("foo") }
 ```
 
 - `module name` declares a module namespace

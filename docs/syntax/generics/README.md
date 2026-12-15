@@ -75,12 +75,21 @@ A payload-less variant still needs an instantiation to be constructed. Write it
 explicitly when nothing in the expression determines the type argument:
 
 ```mire
+pub enum Opt[T] {
+    None
+    Some(value :T)
+}
+
 set empty = Opt[i64].None
 ```
 
 ## Impl Blocks for Generics
 
 ```mire
+pub struct Box[T] {
+    value :T
+}
+
 impl[T] Box[T] {
     pub fn get: (self) :T {
         return self.value
@@ -120,18 +129,28 @@ pub fn show::it[T: Printable + Comparable]: (x :T) {
 - Several bounds: `T: Skill1 + Skill2`
 - The bound is checked at the call site: `print::it(42)` is rejected with
   `Function 'print::it' requires 'T' to implement trait 'Printable'`
-- A method of the skill is **not** reachable through the bound yet:
-  `x.render()` is rejected with `undefined function 'x.render'`. Call the
-  method on a concrete type instead
+- The methods of the skill are reachable through the bound: `x.render()` in the
+  body resolves against the skill, and the call is monomorphized for the type
+  the caller passes
 
 ## Impl Bounds
 
 ```mire
+pub skill Printable {
+    fn render: (self) :str
+}
+
+pub struct Basket[T] {
+    value :T
+}
+
 impl[T: Printable] Printable for Basket[T] {
     fn render: (self) :str {
         return "basket"
     }
 }
+
+pub fn main: () {}
 ```
 
 - `impl[Bounds] Skill for Type { ... }`
@@ -142,6 +161,16 @@ impl[T: Printable] Printable for Basket[T] {
 ## Generic Method Calls
 
 ```mire
+pub struct Box[T] {
+    value :T
+}
+
+impl[T] Box[T] {
+    pub fn get: (self) :T {
+        return self.value
+    }
+}
+
 set box = Box[i64](42)
 set val = box.get()  // Returns i64
 ```
@@ -178,6 +207,30 @@ set text = Box[str]("mire")  // The field is a string pointer
 - A generic enum has one payload layout per instantiation, and its variant
   resolves against the instantiation it is written with
 
+## Generic Heap Boxes
+
+A generic function may take and return a heap box. The type parameter is
+inferred from the payload:
+
+```mire
+fn hold[T]: (value :T) :box[T] {
+    return own::(value) :T
+}
+
+fn release[T]: (handle :box[T]) :T {
+    return *handle
+}
+
+set number = hold(41)         // a box[i64]
+set word = hold("mire")        // a box[str]
+```
+
+- `box[T]` is a real heap cell: the payload lives on the heap and the box is
+  a pointer-sized handle
+- The parameter type of a generic function is substituted with the concrete
+  type of the instantiation, so `release(hold(41))` releases a `box[i64]`
+- The payload may be written through the box: `set *handle = value`
+
 ## Limitations
 
 1. **No `where` clause** - the bounds go after the type parameter
@@ -187,6 +240,5 @@ set text = Box[str]("mire")  // The field is a string pointer
    parameter written `Box[T]` does not match the `Box[i64]` that the caller
    passes: the call is rejected with
    `expects StructNamed("Box[T]"), got StructNamed("Box[i64]")`. A generic
-   function over a builtin aggregate such as `vec[T]` works
-4. **A skill bound does not reach the methods of the skill** - the bound is
-   checked at the call site, but `x.render()` is not resolved
+   function over a builtin aggregate such as `vec[T]` works, and so does one
+   over the heap box `box[T]`

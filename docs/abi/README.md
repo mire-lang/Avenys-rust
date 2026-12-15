@@ -38,8 +38,12 @@ The following are **language semantics**, not ABI concerns:
 Mire provides **full C ABI compatibility** at the FFI boundary. When you declare:
 
 ```mire
-extern fn printf: (fmt :*const i8, ...) :i32 lib "c"
+extern fn printf: (fmt :*const i8, value :i64) :i32 lib "c"
 ```
+
+- A variadic C function is declared with the arguments the program passes:
+  the `...` spelling is not part of the language, so `printf` above is declared
+  for one `i64` argument
 
 The call uses the **target platform's C calling convention** (System V AMD64, AArch64, Windows x64). No Mire ABI conventions apply at this boundary.
 
@@ -48,9 +52,12 @@ The call uses the **target platform's C calling convention** (System V AMD64, AA
 - `extern fn ... lib "c"` emits LLVM `declare` with C calling convention
 - Scalar types map to exact-width C counterparts (`i64` <-> `int64_t`, `f64` <-> `double`, `bool` <-> `int`)
 - A `str` reaches C as the pointer to its bytes
-- Structs are not passed by value across the boundary
-- A C function cannot call back into a Mire function: there is no callback
-  form of the FFI
+- A struct whose fields are all numbers or raw pointers crosses the boundary
+  by value, with the same shape on both sides
+- A C function can call back into the program: the callback is written as a
+  function type in the declaration, and the compiler writes a trampoline with
+  the signature C expects. A callback carries no environment, so it has to be
+  a function of the program or a closure that captures nothing
 
 ---
 

@@ -86,7 +86,7 @@ the layer's own surface is one file.
 | `mire::pal::hash` | the digests: `sha256::bytes`, `sha512::bytes`, `sha256`, `sha512`, `sha256::hex`, `sha512::hex`, `sha256::file::hex`, `sha512::file::hex` |
 | `mire::pal::encode` | the encodings: `base64`, `base64::decode`, `hex`, `hex::decode` |
 | `mire::pal::random` | the entropy: `fill`, `byte` |
-| `mire::pal::thread` | the threads: `join` |
+| `mire::pal::thread` | the shared cells: `atomic::new::i64`, `atomic::new::f64`, `atomic::load::i64`, `atomic::load::f64`, `atomic::store::i64`, `atomic::store::f64` |
 | `mire::pal::time` | the clock: `now::ms`, `now::ns`, `monotonic::ns`, `mark`, `unix::ms`, `unix::ns`, `process::ns` |
 | `mire::pal::cpu` | the processors: `count`, `time::ms`, `snapshot` |
 
@@ -177,6 +177,8 @@ was started in and not the directory the program happens to be in when it asks.
 ```mire
 load mire::pal::sbx
 
+set path = "."
+
 sbx::set::root(path)        // NULL denies every absolute path
 sbx::root()                // the current root
 sbx::set::tool::home(path) // NULL revokes; the default is no grant
@@ -207,7 +209,7 @@ load mire::pal::root
 load mire::pal::file
 
 set root = root::open("src")
-set file = file::open(root "main.mire" 0)
+set file = file::open(root "main.mire" 0 :i32)
 ```
 
 Each component is opened with `openat` and `O_NOFOLLOW|O_DIRECTORY`, so a

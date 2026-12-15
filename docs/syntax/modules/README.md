@@ -22,7 +22,7 @@ set h = hash::sha256("hello")
 
 ## Local Modules (load!)
 
-```mire
+```mire no-check
 // Relative to the file that holds the load!
 load! utils
 load! common/helpers
@@ -53,8 +53,13 @@ set other = use! deep::value()
 // In a loaded module
 module mymodule
 
-pub fn public_fn: () { ... }
-fn private_fn: () { ... }
+pub fn public_fn: () {
+    dasu("public")
+}
+
+fn private_fn: () {
+    dasu("private")
+}
 ```
 
 - `pub` on a function, a type or an `impl` block is what a package module
@@ -92,12 +97,15 @@ mylib = { path = "../my-lib" }
 ## Module Namespaces
 
 ```mire
-// Package module
 load mire::vec
+load kioto::crypto::hash
+
+// Package module
+set v = [] :vec[i64] mut
 vec::push::i64(v, 1)
 
 // Nested module
-load kioto::crypto::hash
+set data = "hello"
 hash::sha256(data)
 ```
 

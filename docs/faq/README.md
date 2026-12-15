@@ -96,7 +96,7 @@ pub fn add: (a :i64, b :i64) :i64 { return a + b }
 
 ### How do I use external C functions?
 
-```mire
+```mire no-check
 extern fn myfunc: (arg :i64) :i64 lib "c"
 set result = myfunc(42)
 ```
@@ -122,6 +122,7 @@ library carries it as a handle:
 
 ```mire
 load mire::result
+load mire::str
 
 set r = result::ok::i64(42)
 if result::is::ok(r) {
@@ -139,6 +140,8 @@ Both arm forms are supported and they may be mixed. The arrow form is the
 convention shared with other languages:
 
 ```mire
+set value = 2
+
 match (value) {
     1 => "one",
     (2) => "two",
@@ -169,9 +172,9 @@ set result = apply(increment, 41)   // 42
 ```
 
 - The type goes after the `:` of a parameter
-- A plain function name is not a first-class value: `set f = add` compiles,
-  but `f(2 3)` is rejected with `Unknown function 'f'`. Write a closure
-  literal instead
+- A plain function name is a function value too: `set f = add` compiles and
+  `f(2 3)` calls it. The value is a closure with an empty environment, and it
+  carries the signature the declaration wrote
 
 See [closures](../syntax/closures/README.md).
 

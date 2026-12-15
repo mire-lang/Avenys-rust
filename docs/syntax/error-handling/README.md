@@ -7,7 +7,7 @@ A value that carries either a success or a failure has the type
 
 ```mire
 pub fn read_config: () :result[i64 str] {
-    ...
+    return ok(42)
 }
 ```
 
@@ -163,11 +163,13 @@ statement: they are scoped from the manifest of the project, so they are
 available in a project that depends on the `mire` package.
 
 ```mire
+set condition = false
+
 // Explicit panic
 panic!("Something went wrong")
 
 // Assertion
-assert!(condition "Message if false")
+assert!(condition, "Message if false")
 
 // Unreachable
 unreachable!("This code should never execute")
@@ -180,6 +182,83 @@ unreachable!("This code should never execute")
 - `unreachable!(msg)` aborts; it is the "this cannot happen" marker
 - The macro is invoked with a `!`: `panic!(...)`, not `panic(...)`
 
+## Recovering a panic
+
+A build that unwinds lets a panic travel: the values the frames own are
+released on the way out, and a `catch` may take the panic back.
+
+```mire panic=unwind
+load mire::maybe
+
+pub fn main: () {
+    set answer = catch {
+        dasu("before the panic")
+        10 / 0
+    }
+    if answer.is::some() {
+        dasu("caught: " + answer.unwrap())
+    }
+}
+```
+
+The `catch` block is an expression of the type `maybe[str]`: `none` when the
+body finished on its own, and `some(message)` when a panic was caught on the
+way. The message is the one the panic carried.
+
+The body is a block of the enclosing function, not a closure of its own: a
+panic has to unwind through the frames that hold the values the body owns, and
+the catcher has to come back to the frame that opened it. A `return`, a `break`
+or a `continue` that leaves the body closes the catcher on the way out.
+
+The build decides whether a panic can be caught at all. The default is
+`panic = "abort"`: the process stops where the panic happened. A build that
+unwinds says so:
+
+```
+mire run program.mire --panic unwind
+```
+
+or in the `[build]` section of the project:
+
+```toml
+[build]
+panic = "unwind"
+```
+
+A build that aborts and a program that catches is a build error, not a
+runtime surprise: the compiler says that the `catch` needs a build that
+unwinds.
+
+## A public API that can panic
+
+A public function is a promise to its callers, and a panic in the promise is
+one the caller has to recover. The compiler says so on the declaration of the
+function (`W0070`, `panicking_public_api`):
+
+```mire
+pub fn average: (a :i64, b :i64) :i64 {
+    return a / b     // the compiler warns: this public API can panic
+}
+```
+
+The warning names the place that can panic: an integer division by zero, an
+index outside the bounds of a collection, an `unwrap` of a `none` or of a
+failed `result`, the first or the last element of an empty collection, or an
+explicit panic. A function whose name carries the panic in it (`unwrap`,
+`panic`, `assert`) is not reported, and neither is a test.
+
+A function that cannot panic but looks like it can — because the guard is
+around the division, and the compiler reads the body and not the guard around
+it — says so with the attribute:
+
+```mire
+@[allow(panicking_public_api)]
+pub fn gcd: (a :i64, b :i64) :i64 {
+    if b == 0 { return a }
+    return gcd(b a % b)
+}
+```
+
 ## Error Codes
 
 Mire uses structured error codes:
@@ -191,7 +270,7 @@ Mire uses structured error codes:
 | E0005 | Type Error | The types do not fit together |
 | E0007 | Ownership Error | Use after move |
 | E0008 | Ownership Error | More than one mutable reference |
-| E0009 | Ownership Error | Mutation while a shared borrow is alive |
+| E0009 | Ownership Error | Mutat borrow is alive |
 | E0010 | Ownership Error | Move while borrowed |
 | E0011 | Ownership Error | Drop while borrowed |
 | E0013 | Ownership Error | Borrow out of scope, or an unsafe violation |
@@ -212,6 +291,7 @@ Mire uses structured error codes:
 | W0010 | Warning | Deprecated syntax (`?=>`) |
 | W0034 | Warning | A deprecated function was called |
 | W0050 | Warning | Duplicate namespace |
+| W0070 | Warning | A public function can panic |
 
 The full list of error and warning codes is in [the error reference](../../errors/README.md).
 

@@ -5,6 +5,8 @@
 ### if / else
 
 ```mire
+set condition = true :bool
+
 if condition {
     // then branch
 } else {
@@ -18,6 +20,8 @@ if condition {
 ### if as Expression
 
 ```mire
+set a = 10 :i64
+set b = 20 :i64
 set max = if a > b { a } else { b }
 ```
 
@@ -30,6 +34,8 @@ set max = if a > b { a } else { b }
 ### while
 
 ```mire
+load mire::str
+
 set i = 0 :i64 mut
 while i < 10 {
     dasu(str::from::i64(i))
@@ -43,6 +49,8 @@ while i < 10 {
 ### do / while
 
 ```mire
+load mire::str
+
 set i = 0 :i64 mut
 do {
     dasu(str::from::i64(i))
@@ -56,33 +64,43 @@ do {
 ### for (Iteration)
 
 ```mire
+load mire::str
+
 // Over range
 for i in range(0 10) {
     dasu(str::from::i64(i))
 }
 
 // Over vector
-for item in vec {
+set values = [1 2 3] :vec[i64]
+for item in values {
     dasu(str::from::i64(item))
 }
 
 // With index
-for item, idx in vec {
+for item, idx in values {
     dasu("index {idx}: {item}")
 }
 ```
 
-- `range(start end)` produces sequence `[start, end)`
-- `range(start end step)` with custom step
-- Iterates over vectors, arrays, ranges
-- Optional index variable: `for item, idx in collection`
+- `range(start end)` produces the sequence `[start, end)`
+- `range(start end step)` produces a sequence with a custom step
+- The built-in iterables are vectors, arrays, and ranges
+- A type that implements the `Iterable` skill may also be iterated; see
+  [Skills](../skills/README.md)
+- The optional index variable starts at `0`: `for item, idx in collection`
 
 ### find
 
 ```mire
+set collection = [1 2 3]
+set seen = 0 :i64 mut
+
 find item in collection {
-    dasu(item)
+    set seen += item
 }
+
+return seen == 6
 ```
 
 - Iterates the collection and runs the body for every element
@@ -94,16 +112,19 @@ find item in collection {
 ## Loop Control
 
 ```mire
-while true {
-    set x = ireru("Number: ")
-    if x == "0" {
+set processed = 0 :i64 mut
+
+for item in [1 2 3] {
+    if item == 0 {
         break      // Exit loop immediately
     }
-    if x == "" {
+    if item == 2 {
         continue   // Skip to next iteration
     }
-    process(x)
+    set processed += item
 }
+
+return processed == 4
 ```
 
 - `break` exits innermost loop
@@ -112,9 +133,11 @@ while true {
 
 ## Match Expressions
 
-An arm is written `pattern => value`:
+An arm is written `pattern => value`. See
+[Pattern Matching](../pattern-matching/README.md) for the available patterns:
 
 ```mire
+set value = 2 :i64
 set result = match (value) {
     1 => "one",
     2 => "two",
@@ -133,6 +156,8 @@ set result = match (value) {
 ## Match Statements
 
 ```mire
+set value = 2 :i64
+
 match (value) {
     1 => dasu("one"),
     2 => dasu("two"),
@@ -147,13 +172,18 @@ match (value) {
 ## Break / Continue in Match
 
 ```mire
-while true {
-    match ireru("Number: ") {
-        "0" { break }      // Exit loop
-        "" { continue }    // Next iteration
-        _ { process(1) }
+set processed = 0 :i64 mut
+
+for item in [1 2 0 3] {
+    match item {
+        1 { continue }     // Next iteration
+        2 { set processed += 2 }
+        0 { break }        // Exit loop
+        _ { set processed += 1 }
     }
 }
+
+return processed == 2
 ```
 
 - `break`/`continue` allowed in match arms inside loops

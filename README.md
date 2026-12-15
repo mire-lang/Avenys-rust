@@ -238,6 +238,26 @@ The official registry is at `mire-lang/libs`. Multi-version support:
 - `owl@1.6.12` (default: 1.6.12)
 - `sdl@1.3.1`, `sdl@1.3.2` (default: 1.3.2), `sqlite@0.1.0`, `sqlite@0.1.1` (default: 0.1.1), `wasm@0.3.1`, `wasm@0.3.2` (default: 0.3.2), `ilogical@0.1.0`, `ilogical@0.1.1` (default: 0.1.1)
 
+## Documentation checks
+
+The documentation of the compiler lives in `docs/`, and the reference of the
+language in `SYNTAX.md`. Two scripts keep it honest:
+
+```bash
+# Every ```mire block of SYNTAX.md and of docs/ is compiled on its own.
+MIRE_LIB_DIR=<workspace> python3 scripts/check-doc-examples.py --jobs 2
+
+# Every relative link and every anchor of the markdown files is resolved.
+python3 scripts/check-doc-links.py
+```
+
+A block tagged ```` ```mire no-check ```` is pseudo-code and is skipped; a
+block tagged ```` ```mire panic=unwind ```` is built with `--panic unwind`, for
+the blocks that show a `catch`. Every other block has to compile on its own:
+a block that carries a placeholder (`...`) is reported as the fragment it is.
+The example checker prints the file, the line and the diagnostic of the
+compiler when a block does not build.
+
 ## Version History
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.

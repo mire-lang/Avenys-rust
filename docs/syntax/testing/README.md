@@ -3,6 +3,9 @@
 ## Test Declaration
 
 ```mire
+fn add: (a :i64, b :i64) :i64 { return a + b }
+fn mul: (a :i64, b :i64) :i64 { return a * b }
+
 @[test]
 pub fn test_add: () :bool {
     set result = add(2, 3)
@@ -31,7 +34,7 @@ pub fn test_pending: () :bool {
 
 ## Test Structure
 
-```mire
+```mire no-check
 // tests/my_test.mire
 load mylib::math
 
@@ -101,6 +104,8 @@ With `--verbose`, every test is named:
 ## Assertions
 
 ```mire
+fn add: (a :i64, b :i64) :i64 { return a + b }
+
 @[test]
 pub fn test_assertions: () :bool {
     // Manual check
