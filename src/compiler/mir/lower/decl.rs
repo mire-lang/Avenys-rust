@@ -1,7 +1,15 @@
 use super::MirLower;
 use crate::compiler::mir::*;
-use crate::parser::ast::{DataType, Statement};
-use std::collections::HashMap;
+use crate::parser::ast::{CaptureMode, DataType, Statement};
+use std::collections::{HashMap, HashSet};
+
+fn capture_mode_of(modes: &[(String, CaptureMode)], name: &str) -> CaptureMode {
+    modes
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, mode)| *mode)
+        .unwrap_or(CaptureMode::Move)
+}
 
 impl MirLower {
     pub(crate) fn lower_function_body(&mut self, body: &[Statement]) {
@@ -43,6 +51,16 @@ impl MirLower {
         }
 
         self.begin_scope();
+        // A parameter of a type with a single owner -- a vector, a map, a
+        // box -- is owned by the callee: the caller moved it into the call.
+        // The scope releases it when the function ends, unless the body moved
+        // it on: a return, a global, another call by value, or an explicit
+        // `drop::` each mark the parameter as escaped.
+        for (pname, ptype, ptr) in &param_list {
+            if super::stmt::is_unique_owner_type(ptype) {
+                self.track_owned_local(pname, *ptr, ptype.clone());
+            }
+        }
         for stmt in body {
             self.lower_statement(stmt);
         }
@@ -50,9 +68,14 @@ impl MirLower {
         // that ends in `return` has already terminated and already released,
         // and its `Ret` terminator is preserved because the release only
         // appends.
+        //
+        // A block with no terminator of its own falls through — the backend
+        // gives it a default return — so the values the scope owns are
+        // released there. This is the same reading of `Unreachable` the body
+        // of a `catch` uses: the block did not terminate, it ran out.
         let ends_with_terminator = matches!(
             self.func.blocks[self.current_block].terminator,
-            MirTerminator::Ret(_) | MirTerminator::Unreachable
+            MirTerminator::Ret(_)
         );
         if !ends_with_terminator {
             self.end_scope_and_release();
@@ -65,6 +88,7 @@ impl MirLower {
         body: &[Statement],
         return_type: &DataType,
         captures: &[(String, DataType)],
+        capture_modes: &[(String, CaptureMode)],
         env_struct_name: &str,
     ) -> String {
         let name = format!("closure_{}", self.closure_counter);
@@ -82,6 +106,7 @@ impl MirLower {
             vars: HashMap::new(),
             var_types: HashMap::new(),
             runtime_tier: self.runtime_tier,
+            panic_strategy: self.panic_strategy,
             globals: self.globals.clone(),
             struct_types: self.struct_types.clone(),
             enum_types: self.enum_types.clone(),
@@ -89,7 +114,14 @@ impl MirLower {
             bare_to_qualified: self.bare_to_qualified.clone(),
             function_names: self.function_names.clone(),
             extern_fn_names: self.extern_fn_names.clone(),
+            extern_signatures: self.extern_signatures.clone(),
+            function_signatures: self.function_signatures.clone(),
             method_map: self.method_map.clone(),
+            struct_parents: self.struct_parents.clone(),
+            current_impl_type: self.current_impl_type.clone(),
+            current_impl_trait: self.current_impl_trait.clone(),
+            skill_methods: self.skill_methods.clone(),
+            trait_methods: self.trait_methods.clone(),
             current_block: 0,
             loop_stack: Vec::new(),
             closure_functions: Vec::new(),
@@ -99,8 +131,15 @@ impl MirLower {
             // both were emitted as `closure_0`, and llc rejected the module
             // with "invalid redefinition of function".
             closure_counter: self.closure_counter,
+            c_trampolines: Vec::new(),
+            c_trampoline_counter: self.c_trampoline_counter,
             filename: self.filename.clone(),
             scope_stack: Vec::new(),
+            moved_slots: HashSet::new(),
+                    kept_slots: HashSet::new(),
+            unwind_scopes: Vec::new(),
+            next_unwind_scope: 0,
+            catch_depth: 0,
         };
         lower.func.noinline = true;
         let entry_id = lower.entry_block_id();
@@ -118,13 +157,34 @@ impl MirLower {
                 ),
                 (0, 0),
             );
-            lower.vars.insert(cap_name.clone(), gep);
+            let mode = capture_mode_of(capture_modes, cap_name);
+            if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
+                // The env slot holds a pointer to the outer binding, so the
+                // body reads and writes the original rather than a copy.
+                let slot_ptr = lower.new_temp();
+                lower.func.blocks[entry_id].push(
+                    Some(slot_ptr),
+                    MirOp::Load(
+                        MirValue::temp(gep),
+                        MirType {
+                            data_type: DataType::Pointer(Box::new(cap_type.clone())),
+                        },
+                    ),
+                    (0, 0),
+                );
+                lower.vars.insert(cap_name.clone(), slot_ptr);
+            } else {
+                lower.vars.insert(cap_name.clone(), gep);
+            }
             lower.var_types.insert(cap_name.clone(), cap_type.clone());
         }
         lower.lower_function_body(body);
         // Whatever the body consumed is spent, so the next closure lowered here
         // has to continue past it rather than reuse one of its names.
         self.closure_counter = self.closure_counter.max(lower.closure_counter);
+        self.c_trampoline_counter = self.c_trampoline_counter.max(lower.c_trampoline_counter);
+        self.c_trampolines.extend(lower.c_trampolines.drain(..));
+        lower.func.unwind_scopes = lower.unwind_scopes.clone();
         lower.func.body_hash = lower.func.compute_hash();
         self.struct_types.extend(lower.struct_types.drain());
         self.closure_functions.extend(lower.closure_functions);
@@ -138,18 +198,33 @@ impl MirLower {
         body: &[Statement],
         return_type: &DataType,
         captures: &[(String, DataType)],
+        capture_modes: &[(String, CaptureMode)],
     ) -> MirValue {
         let loc = (0, 0);
         let env_struct_name = format!("closure_env_{}", self.closure_counter);
         let env_fields: Vec<(String, DataType)> = captures
             .iter()
-            .map(|(n, t)| (format!("capture_{}", n), t.clone()))
+            .map(|(n, t)| {
+                let mode = capture_mode_of(capture_modes, n);
+                let field_type = if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
+                    DataType::Pointer(Box::new(t.clone()))
+                } else {
+                    t.clone()
+                };
+                (format!("capture_{}", n), field_type)
+            })
             .collect();
         self.struct_types
             .insert(env_struct_name.clone(), env_fields);
 
-        let name =
-            self.lower_closure_function(params, body, return_type, captures, &env_struct_name);
+        let name = self.lower_closure_function(
+            params,
+            body,
+            return_type,
+            captures,
+            capture_modes,
+            &env_struct_name,
+        );
 
         let env_size = (captures.len() as i64) * 8;
         let env_ptr = self.new_temp();
@@ -166,7 +241,19 @@ impl MirLower {
         );
 
         for (idx, (cap_name, cap_type)) in captures.iter().enumerate() {
-            let cap_val = self.load_variable(cap_name, cap_type);
+            let mode = capture_mode_of(capture_modes, cap_name);
+            let cap_val = if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
+                // Store the address of the outer binding, so the closure sees
+                // the live value rather than a snapshot.
+                let ptr = self
+                    .vars
+                    .get(cap_name)
+                    .copied()
+                    .unwrap_or_else(|| panic!("unknown captured variable '{}'", cap_name));
+                MirValue::temp(ptr)
+            } else {
+                self.load_variable(cap_name, cap_type)
+            };
             let gep = self.new_temp();
             self.func.blocks[self.current_block].push(
                 Some(gep),

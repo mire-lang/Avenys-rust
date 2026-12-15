@@ -374,7 +374,7 @@ impl TypeChecker {
         }
     }
 
-    fn resolve_function_call(
+    pub(super) fn resolve_function_call(
         &self,
         display_name: &str,
         sig: &FunctionSig,
@@ -464,21 +464,60 @@ impl TypeChecker {
         }
 
         if name == "own::" {
-            if args.is_empty() {
-                if *data_type == DataType::Unknown {
+            // The type written after the call is the payload type:
+            // `own::(42) :i64` builds a `box[i64]`; `own::(p) :dyn Printable`
+            // keeps the dyn target (Fase E). Without an annotation the payload
+            // type is inferred from the single argument.
+            let declared = data_type.clone();
+            let payload = if args.is_empty() {
+                if declared == DataType::Unknown {
                     return Err(type_error_at_span(
                         self.current_span,
                         "own::() requires a type annotation (:T)".to_string(),
                     ));
                 }
-                *data_type = DataType::Box;
-                return Ok(Some(DataType::Box));
-            }
-            if args.len() == 1 {
-                *data_type = DataType::Box;
-                return Ok(Some(DataType::Box));
-            }
-            return Ok(None);
+                declared
+            } else if args.len() == 1 {
+                let value_ty = arg_types[0].clone();
+                if declared == DataType::Unknown {
+                    value_ty
+                } else if let DataType::DynTrait { trait_name, .. } = &declared {
+                    // Explicit construction of a trait object: the payload has
+                    // to implement the skill, and the conversion is never
+                    // implicit.
+                    if !self.type_implements_skill(&value_ty, trait_name) {
+                        return Err(type_error_at_span(
+                            self.current_span,
+                            format!(
+                                "Type {:?} does not implement skill '{}'",
+                                value_ty, trait_name
+                            ),
+                        ));
+                    }
+                    let result = declared;
+                    *data_type = result.clone();
+                    return Ok(Some(result));
+                } else {
+                    if !self.is_assignable(&declared, &value_ty) {
+                        return Err(type_error_at_span(
+                            self.current_span,
+                            format!(
+                                "own:: value type mismatch: declared {:?}, got {:?}",
+                                declared, value_ty
+                            ),
+                        ));
+                    }
+                    declared
+                }
+            } else {
+                return Ok(None);
+            };
+            self.validate_own_target_type(&payload)?;
+            let result = DataType::Box {
+                inner: Box::new(payload),
+            };
+            *data_type = result.clone();
+            return Ok(Some(result));
         }
 
         if name == "move::"
@@ -513,8 +552,23 @@ impl TypeChecker {
         ))
     }
 
-    pub(super) fn validate_own_target_type(&self, inner_type: &DataType) -> Result<()> {
-        if matches!(
+    /// Whether a type implements a skill.
+    ///
+    /// The trait object is explicit: a value is never turned into a `dyn`
+    /// skill on its own, so the check is what `own::(x) :dyn Skill` relies on.
+    pub(super) fn type_implements_skill(&self, data_type: &DataType, skill_name: &str) -> bool {
+        let base = match data_type {
+            DataType::StructNamed(name) | DataType::EnumNamed(name) => {
+                Self::split_nominal_type_args(name).0.to_string()
+            }
+            _ => return false,
+        };
+        self.impl_traits
+            .get(&base)
+            .is_some_and(|skills| skills.contains(skill_name))
+    }
+
+    pub(super) fn validate_own_target_type(&self, inner_type: &DataType) -> Result<()> {        if matches!(
             inner_type,
             DataType::I8
                 | DataType::I16
@@ -538,6 +592,10 @@ impl TypeChecker {
                 | DataType::Array { .. }
                 | DataType::Vector { .. }
                 | DataType::Map { .. }
+                // Inside a generic function the payload is still a type
+                // parameter. It becomes concrete when the function is
+                // monomorphized, so the allocation is validated then.
+                | DataType::Generic(_)
         ) {
             return Ok(());
         }

@@ -200,6 +200,42 @@ impl TypeChecker {
                 }
                 Self::unify_types(&start_ty, &end_ty)
             }
+            // A tuple pattern takes the matched tuple apart: each element
+            // pattern is checked against the element of the same position.
+            Expression::Tuple { elements, data_type } => {
+                let DataType::Tuple {
+                    elements: value_elements,
+                } = value_type
+                else {
+                    return Err(type_error_at_span(
+                        self.current_span,
+                        format!(
+                            "Tuple pattern cannot match a value of type {:?}",
+                            value_type
+                        ),
+                    ));
+                };
+                if elements.len() != value_elements.len() {
+                    return Err(type_error_at_span(
+                        self.current_span,
+                        format!(
+                            "Tuple pattern has {} element(s) but the value has {}",
+                            elements.len(),
+                            value_elements.len()
+                        ),
+                    ));
+                }
+                let mut checked = Vec::with_capacity(elements.len());
+                for (element_pattern, element_type) in
+                    elements.iter_mut().zip(value_elements.iter())
+                {
+                    checked.push(self.check_match_pattern(element_pattern, element_type)?);
+                }
+                *data_type = DataType::Tuple {
+                    elements: checked,
+                };
+                Ok(value_type.clone())
+            }
             // A bare name is a binding pattern: it accepts the matched value
             // and introduces the name. It is not a variable read, so it must
             // not be resolved against the enclosing scope.
@@ -295,10 +331,8 @@ impl TypeChecker {
                     &arg_types,
                 )?;
                 if !call_type_args.is_empty() {
-                    *enum_name = crate::types::generics::instantiation_name(
-                        &enum_base,
-                        &call_type_args,
-                    );
+                    *enum_name =
+                        crate::types::generics::instantiation_name(&enum_base, &call_type_args);
                 }
                 *data_type = DataType::EnumNamed(enum_name.clone());
                 Ok(DataType::EnumNamed(enum_name.clone()))
@@ -353,11 +387,20 @@ impl TypeChecker {
             // binds nothing.
             Expression::Identifier(identifier) => {
                 if identifier.name != "_" {
-                    self.insert_var(
-                        identifier.name.clone(),
-                        value_type.clone(),
-                        true,
-                    );
+                    self.insert_var(identifier.name.clone(), value_type.clone(), true);
+                }
+            }
+            Expression::Tuple { elements, .. } => {
+                let element_types = match value_type {
+                    DataType::Tuple { elements } => elements.clone(),
+                    _ => vec![DataType::Unknown; elements.len()],
+                };
+                for (index, element) in elements.iter().enumerate() {
+                    let element_type = element_types
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(DataType::Unknown);
+                    self.insert_match_pattern_bindings(element, &element_type);
                 }
             }
             Expression::EnumVariant {
@@ -369,7 +412,24 @@ impl TypeChecker {
                 let full_name =
                     Self::canonical_enum_variant_name(&format!("{}.{}", enum_name, variant_name));
                 if let Some(variant_sig) = self.enum_variants.get(&full_name).cloned() {
-                    let (_, call_type_args) = Self::split_nominal_type_args(enum_name);
+                    let (enum_base, mut call_type_args) =
+                        Self::split_nominal_type_args(enum_name);
+                    // A pattern that leaves the instantiation out inherits it
+                    // from the matched value: `Opt.Some(value)` against an
+                    // `Opt[str]` scrutinee binds a string, not the type
+                    // parameter. The bindings are inserted before the pattern
+                    // is checked, so the instantiation has to be resolved
+                    // here as well — otherwise the payload keeps the type
+                    // parameter, and a payload of `str` is compared as an
+                    // address instead of as a string.
+                    if call_type_args.is_empty()
+                        && let DataType::EnumNamed(value_name) = value_type
+                    {
+                        let (value_base, value_args) = Self::split_nominal_type_args(value_name);
+                        if !value_args.is_empty() && value_base == enum_base {
+                            call_type_args = value_args;
+                        }
+                    }
                     let bindings = self
                         .bindings_for_nominal_type_args(&variant_sig.type_params, &call_type_args)
                         .unwrap_or_default();

@@ -658,16 +658,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 extra.push("call i32 @fflush(ptr null)".to_string());
                 String::new()
             } else if name_opt == Some("env.args") {
-                // env::args() builtin — delegate to runtime
+                // env::args() builtin — the command line the program was
+                // started with, from the capture the entry point made. The
+                // runtime holds it, so the answer is the program's own
+                // arguments even when /proc is not mounted and even when the
+                // program was started by another program.
                 let result = tmp_result(ctx, "ptr", inst.result);
-                let argc = tmp_extra(ctx, "i32");
-                let argv = tmp_extra(ctx, "ptr");
-                extra.push(format!("{} = load i32, ptr @.argc", argc));
-                extra.push(format!("{} = load ptr, ptr @.argv", argv));
-                format!(
-                    "%t{} = call ptr @rt_get_args(i32 {}, ptr {})",
-                    result, argc, argv
-                )
+                format!("%t{} = call ptr @rt_process_args()", result)
             } else if name_opt == Some("thread.spawn") {
                 if args.is_empty() {
                     String::new()
@@ -724,9 +721,12 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                         _ => String::new(),
                     }
                 }
-            } else if name_opt == Some("thread.join")
-                && !ctx.defined_fn_names.contains("thread.join")
-            {
+            } else if name_opt == Some("thread.join") {
+                // The join of a thread is the compiler's own: it is the one
+                // that reads the value the thread returned. The platform
+                // layer has a join of its own for the threads it starts
+                // itself, and that one is reached through its canonical
+                // path — the short name `thread::join` is the language's.
                 if args.is_empty() {
                     let result = tmp_result(ctx, "i64", inst.result);
                     format!("%t{result} = call i64 @rt_thread_join(i64 0, ptr null)")
@@ -755,17 +755,49 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 } else {
                     Some(tmp_result(ctx, &ll_ret, inst.result))
                 };
-                let (fn_ptr, fn_ptr_ty) = resolve_typed(&args[0], ctx);
-                // Ensure fn_ptr is ptr-typed for the bitcast
-                let fn_ptr_final: String = if fn_ptr_ty != "ptr" {
-                    let tmp = tmp_extra(ctx, "ptr");
+                let (fn_ptr_value, fn_ptr_ty) = resolve_typed(&args[0], ctx);
+                // A function value is a `{ fn_ptr, env_ptr }` pair: the code
+                // pointer travels with the environment it captured. A bare
+                // pointer is a callback that carries no environment.
+                let (fn_ptr_final, env_arg) = if fn_ptr_ty == "{ ptr, ptr }" {
+                    let fn_ptr = tmp_extra(ctx, "ptr");
+                    let env_ptr = tmp_extra(ctx, "ptr");
                     extra.push(format!(
-                        "{} = inttoptr {} {} to ptr",
-                        tmp, fn_ptr_ty, fn_ptr
+                        "{fn_ptr} = extractvalue {{ ptr, ptr }} {fn_ptr_value}, 0"
                     ));
-                    tmp
+                    extra.push(format!(
+                        "{env_ptr} = extractvalue {{ ptr, ptr }} {fn_ptr_value}, 1"
+                    ));
+                    (fn_ptr, format!("ptr {env_ptr}"))
                 } else {
-                    fn_ptr.clone()
+                    // Ensure fn_ptr is ptr-typed for the bitcast
+                    let fn_ptr: String = if fn_ptr_ty != "ptr" {
+                        let tmp = tmp_extra(ctx, "ptr");
+                        extra.push(format!(
+                            "{} = inttoptr {} {} to ptr",
+                            tmp, fn_ptr_ty, fn_ptr_value
+                        ));
+                        tmp
+                    } else {
+                        fn_ptr_value.clone()
+                    };
+                    let env = match &args[0] {
+                        MirValue::FunctionRef { env, .. } => {
+                            let (env_str, env_ty) = resolve_typed(env, ctx);
+                            if env_ty == "ptr" {
+                                format!("ptr {}", env_str)
+                            } else {
+                                let tmp = tmp_extra(ctx, "ptr");
+                                extra.push(format!(
+                                    "{} = inttoptr {} {} to ptr",
+                                    tmp, env_ty, env_str
+                                ));
+                                format!("ptr {}", tmp)
+                            }
+                        }
+                        _ => "ptr null".to_string(),
+                    };
+                    (fn_ptr, env)
                 };
                 let mut arg_strs = Vec::new();
                 let mut param_tys = Vec::new();
@@ -773,19 +805,6 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 // so it always receives an implicit environment pointer as the first argument.
                 // If the callee value carries an environment (e.g. a capturing closure),
                 // pass it through; otherwise pass null.
-                let env_arg = match &args[0] {
-                    MirValue::FunctionRef { env, .. } => {
-                        let (env_str, env_ty) = resolve_typed(env, ctx);
-                        if env_ty == "ptr" {
-                            format!("ptr {}", env_str)
-                        } else {
-                            let tmp = tmp_extra(ctx, "ptr");
-                            extra.push(format!("{} = inttoptr {} {} to ptr", tmp, env_ty, env_str));
-                            format!("ptr {}", tmp)
-                        }
-                    }
-                    _ => "ptr null".to_string(),
-                };
                 arg_strs.push(env_arg);
                 param_tys.push("ptr".to_string());
                 for a in &args[1..] {
@@ -1134,11 +1153,31 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
             match ownership {
                 Ownership::ManagedString => format!("call void @rt_managed_free(ptr {})", v),
                 Ownership::List => format!("call void @rt_list_free(ptr {})", v),
+                Ownership::VectorOfStrings => {
+                    format!("call void @rt_vecs_free_strings(ptr {})", v)
+                }
                 Ownership::Dict => format!("call void @rt_dict_free(ptr {})", v),
+                Ownership::Box => format!("call void @rt_free(ptr {})", v),
+                Ownership::Atomic => format!("call void @rt_atomic_release(ptr {})", v),
                 Ownership::Borrowed | Ownership::None => String::new(),
             }
         }
         MirOp::Phi(_, _) => String::new(),
+        MirOp::UnwindPush { scope } => {
+            // The registration of a scope: the release of the scope and the
+            // table of the slots it keeps its values in.
+            let table = ctx
+                .unwind_table
+                .clone()
+                .unwrap_or_else(|| "ptr null".to_string());
+            let owner = ctx.current_func_name.clone().unwrap_or_default();
+            let thunk = format!("@fn_{}_unwind_{}", sanitize_fn_name(&owner), scope);
+            format!("call void @rt_unwind_push(ptr {thunk}, ptr {table})")
+        }
+        MirOp::UnwindPop => "call void @rt_unwind_pop()".to_string(),
+        MirOp::UnwindPopAll { count } => {
+            format!("call void @rt_unwind_pop_n(i64 {count})")
+        }
     };
     let mut result = Vec::with_capacity(extra.len() + 1);
     result.extend(extra);
@@ -1178,11 +1217,7 @@ fn compile_vec_len(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> Ins
     ])
 }
 
-fn compile_vec_get_i64(
-    _inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_vec_get_i64(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (vec_s, _) = resolve_typed(&args[0], ctx);
     let (idx_s, _) = resolve_typed(&args[1], ctx);
     let result = tmp_result(ctx, "i64", _inst.result);
@@ -1249,14 +1284,8 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let done_ref = format!("%{}", done_label);
 
     let is_null = tmp_extra(ctx, "i1");
-    let before = vec![format!(
-        "{} = icmp eq ptr {}, null",
-        is_null, vec_s
-    )];
-    let term = format!(
-        "br i1 {}, label {}, label {}",
-        is_null, null_ref, free_ref
-    );
+    let before = vec![format!("{} = icmp eq ptr {}, null", is_null, vec_s)];
+    let term = format!("br i1 {}, label {}, label {}", is_null, null_ref, free_ref);
 
     // A list pointer addresses the length word, so the block the PAL owns is
     // one word below it.
@@ -1271,8 +1300,16 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
         before,
         term,
         successors: vec![
-            (null_label, Vec::new(), Some(format!("br label {}", done_ref))),
-            (free_label, free_lines, Some(format!("br label {}", done_ref))),
+            (
+                null_label,
+                Vec::new(),
+                Some(format!("br label {}", done_ref)),
+            ),
+            (
+                free_label,
+                free_lines,
+                Some(format!("br label {}", done_ref)),
+            ),
             (done_label, Vec::new(), None),
         ],
     }
@@ -1280,11 +1317,7 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
 
 // Fast memory copy: lower to LLVM memcpy intrinsic for vectorized memcpy.
 // Args: dst ptr, src ptr, size in bytes (i64).
-fn compile_memcpy_fast(
-    _inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_memcpy_fast(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (dst_s, _) = resolve_typed(&args[0], ctx);
     let (src_s, _) = resolve_typed(&args[1], ctx);
     let (size_s, _) = resolve_typed(&args[2], ctx);
@@ -1297,7 +1330,13 @@ fn compile_memcpy_fast(
     );
     // The result is void; the instruction result is just a dummy if needed.
     if let Some(result) = _inst.result {
-        let dummy = format!("%t{} = call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)", tmp_result(ctx, "void", Some(result)), dst_s, src_s, size_s);
+        let dummy = format!(
+            "%t{} = call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
+            tmp_result(ctx, "void", Some(result)),
+            dst_s,
+            src_s,
+            size_s
+        );
         return InstCompile::Normal(vec![dummy]);
     } else {
         return InstCompile::Normal(vec![call]);
@@ -1321,11 +1360,7 @@ fn compile_memcpy_fast(
 // The alternative -- open-coding the realloc in IR -- multiplied basic blocks
 // per push site for no gain and made every program that pushes in a loop
 // carry the allocation path in its inner loop.
-fn compile_vec_push_i64(
-    inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_vec_push_i64(inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (vec_s, _) = resolve_typed(&args[0], ctx);
     let (val_s, _) = resolve_typed(&args[1], ctx);
     let result = format!("%t{}", tmp_result(ctx, "ptr", inst.result));
@@ -1403,10 +1438,7 @@ fn compile_vec_push_i64(
         full_tmp, len_tmp, cap_tmp
     ));
 
-    let term = format!(
-        "br i1 {}, label {}, label {}",
-        full_tmp, slow_ref, fast_ref
-    );
+    let term = format!("br i1 {}, label {}, label {}", full_tmp, slow_ref, fast_ref);
 
     // Fast path: capacity available. Append and return the same pointer.
     let data_tmp = tmp_extra(ctx, "ptr");

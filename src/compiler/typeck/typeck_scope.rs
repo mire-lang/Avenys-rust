@@ -178,14 +178,13 @@ impl TypeChecker {
     fn bind_function_alias(
         &mut self,
         name: &str,
-        data_type: &DataType,
+        _data_type: &DataType,
         value: Option<&Expression>,
     ) {
-        let resolved_alias = if *data_type == DataType::Function {
-            value.and_then(|expr| self.function_name_for_expr(expr))
-        } else {
-            None
-        };
+        // The alias follows the *value*, not the declared type. A function
+        // reference is a closure, so the binding keeps the name it points at
+        // whichever type the binding spells.
+        let resolved_alias = value.and_then(|expr| self.function_name_for_expr(expr));
         if let Some(scope) = self.function_alias_scopes.last_mut() {
             if let Some(alias) = resolved_alias {
                 scope.insert(name.to_string(), alias);
@@ -195,21 +194,73 @@ impl TypeChecker {
         }
     }
 
+    /// The name of the function a reference points at, if the program
+    /// declares one.
+    ///
+    /// The lookup mirrors the call resolution: the name is canonicalized
+    /// first (`::` becomes `.`), then the leading namespaces are stripped one
+    /// at a time, so a reference to `vec.push` finds `push` in a module that
+    /// brought it into scope.
+    pub(super) fn lookup_function_name(&self, name: &str) -> Option<String> {
+        let canonical = crate::canonical_fn_name(name);
+        if self.functions.contains_key(&canonical) {
+            return Some(canonical);
+        }
+        let mut stripped = canonical;
+        while let Some(next) = Self::strip_root_namespace(&stripped) {
+            if next == stripped {
+                break;
+            }
+            if self.functions.contains_key(&next) {
+                return Some(next);
+            }
+            stripped = next;
+        }
+        None
+    }
+
+    /// The signature of a named function, if the program declares one.
+    pub(super) fn lookup_function_signature(&self, name: &str) -> Option<FunctionSig> {
+        let canonical = crate::canonical_fn_name(name);
+        if let Some(sig) = self.functions.get(&canonical) {
+            return Some(sig.clone());
+        }
+        let mut stripped = canonical;
+        while let Some(next) = Self::strip_root_namespace(&stripped) {
+            if next == stripped {
+                break;
+            }
+            if let Some(sig) = self.functions.get(&next) {
+                return Some(sig.clone());
+            }
+            stripped = next;
+        }
+        None
+    }
+
+    /// The value type of a reference to a named function.
+    ///
+    /// A function used as a value is a closure with an empty environment: the
+    /// signature comes from the declaration, so the value can be stored in a
+    /// variable, handed to another function and called like any other closure.
+    /// A generic function has no single signature yet, so it keeps the opaque
+    /// `:function` type.
+    pub(super) fn function_value_type(&self, name: &str) -> Option<DataType> {
+        let sig = self.lookup_function_signature(name)?;
+        if !sig.type_params.is_empty() {
+            return None;
+        }
+        Some(DataType::Closure {
+            params: sig.params.clone(),
+            return_type: Box::new(sig.return_type.clone()),
+        })
+    }
+
     pub(super) fn function_name_for_expr(&self, expr: &Expression) -> Option<String> {
         match expr {
             Expression::Identifier(ident) => {
-                if self.functions.contains_key(&ident.name) {
-                    return Some(ident.name.clone());
-                }
-                let mut stripped = ident.name.clone();
-                while let Some(next) = Self::strip_root_namespace(&stripped) {
-                    if next == stripped {
-                        break;
-                    }
-                    if self.functions.contains_key(&next) {
-                        return Some(next);
-                    }
-                    stripped = next;
+                if let Some(name) = self.lookup_function_name(&ident.name) {
+                    return Some(name);
                 }
                 self.lookup_function_alias(&ident.name)
             }
@@ -229,14 +280,14 @@ impl TypeChecker {
     fn bind_function_value_signature(
         &mut self,
         name: &str,
-        data_type: &DataType,
+        _data_type: &DataType,
         value: Option<&Expression>,
     ) {
-        let resolved_sig = if *data_type == DataType::Function {
-            value.and_then(|expr| self.function_signature_for_expr(expr))
-        } else {
-            None
-        };
+        // The signature follows the value as well: a binding that holds a
+        // function keeps the signature of that function, so a call through the
+        // binding can be checked even when the binding spells the opaque
+        // `:function` type.
+        let resolved_sig = value.and_then(|expr| self.function_signature_for_expr(expr));
         if let Some(scope) = self.function_value_sig_scopes.last_mut() {
             if let Some(sig) = resolved_sig {
                 scope.insert(name.to_string(), sig);
@@ -249,18 +300,8 @@ impl TypeChecker {
     pub(super) fn function_signature_for_expr(&self, expr: &Expression) -> Option<FunctionSig> {
         match expr {
             Expression::Identifier(ident) => {
-                if let Some(sig) = self.functions.get(&ident.name).cloned() {
+                if let Some(sig) = self.lookup_function_signature(&ident.name) {
                     return Some(sig);
-                }
-                let mut stripped = ident.name.clone();
-                while let Some(next) = Self::strip_root_namespace(&stripped) {
-                    if next == stripped {
-                        break;
-                    }
-                    if let Some(sig) = self.functions.get(&next).cloned() {
-                        return Some(sig);
-                    }
-                    stripped = next;
                 }
                 self.lookup_function_value_signature(&ident.name)
             }
@@ -333,6 +374,7 @@ impl TypeChecker {
                 let inner = self.check_expression(&mut probe)?;
                 let pointee = match inner {
                     DataType::Ref { inner } | DataType::RefMut { inner } => *inner,
+                    DataType::Box { inner } => *inner,
                     other => {
                         return Err(type_error_at_span(
                             self.current_span,
@@ -355,6 +397,30 @@ impl TypeChecker {
                 })?;
 
                 for field_name in field_path.split('.') {
+                    if let DataType::Tuple { elements } = &current_type {
+                        let index: usize = field_name.parse().map_err(|_| {
+                            type_error(
+                                self.current_span.line,
+                                self.current_span.column,
+                                format!(
+                                    "Tuple field must be a number, got '{}'",
+                                    field_name
+                                ),
+                            )
+                        })?;
+                        current_type = elements.get(index).cloned().ok_or_else(|| {
+                            type_error(
+                                self.current_span.line,
+                                self.current_span.column,
+                                format!(
+                                    "Tuple of {} element(s) has no field '{}'",
+                                    elements.len(),
+                                    index
+                                ),
+                            )
+                        })?;
+                        continue;
+                    }
                     let struct_name = match &current_type {
                         DataType::StructNamed(name) => name.clone(),
                         other => {
@@ -467,7 +533,7 @@ impl TypeChecker {
                         }
                         *value_type
                     }
-                    DataType::List | DataType::Tuple | DataType::Dict => DataType::Anything,
+                    DataType::List | DataType::Tuple { .. } | DataType::Dict => DataType::Anything,
                     // A raw pointer stores into the slot it addresses, which
                     // is what makes it writable memory in a freestanding build.
                     DataType::Pointer(_) => DataType::I64,
@@ -616,7 +682,8 @@ impl TypeChecker {
             | Expression::Err { data_type, .. }
             | Expression::Some { data_type, .. }
             | Expression::EnumVariantPath { data_type, .. }
-            | Expression::EnumVariant { data_type, .. } => data_type.clone(),
+            | Expression::EnumVariant { data_type, .. }
+            | Expression::Catch { data_type, .. } => data_type.clone(),
             Expression::UseMacro { inner } => self.expression_type_hint(inner),
             Expression::MacroCall { inner } => self.expression_type_hint(inner),
             Expression::Literal {
@@ -653,7 +720,9 @@ impl TypeChecker {
             Expression::Literal {
                 lit: Literal::Tuple(_),
                 ..
-            } => DataType::Tuple,
+            } => DataType::Tuple {
+                elements: Vec::new(),
+            },
             Expression::Closure { return_type, .. } => return_type.clone(),
         }
     }

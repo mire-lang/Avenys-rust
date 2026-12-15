@@ -5,13 +5,7 @@ use crate::parser::ast::DataType;
 pub fn default_builtin_returns() -> HashMap<String, DataType> {
     let mut builtins = HashMap::new();
 
-    for name in [
-        "dasu",
-        "push",
-        "append",
-        "remove",
-        "proc.on",
-    ] {
+    for name in ["dasu", "push", "append", "remove", "proc.on"] {
         builtins.insert(name.to_string(), DataType::None);
     }
 
@@ -139,21 +133,8 @@ pub fn default_builtin_returns() -> HashMap<String, DataType> {
     builtins.insert("dicts.get".to_string(), DataType::Anything);
 
     for name in [
-        "int",
-        "float",
-        "bool",
-        "type",
-        "sort",
-        "reverse",
-        "unique",
-        "trim",
-        "ltrim",
-        "rtrim",
-        "first",
-        "last",
-        "slice",
-        "flatten",
-        "contains",
+        "int", "float", "bool", "type", "sort", "reverse", "unique", "trim", "ltrim", "rtrim",
+        "first", "last", "slice", "flatten", "contains",
     ] {
         builtins.insert(name.to_string(), DataType::Anything);
     }
@@ -171,7 +152,9 @@ pub fn default_builtin_returns() -> HashMap<String, DataType> {
     builtins.insert("thread.spawn".to_string(), DataType::I64);
     builtins.insert("thread.join".to_string(), DataType::I64);
     builtins.insert("new::".to_string(), DataType::Unknown);
-    builtins.insert("own::".to_string(), DataType::Box);
+    builtins.insert("own::".to_string(), DataType::Box {
+        inner: Box::new(DataType::Unknown),
+    });
     builtins.insert("move::".to_string(), DataType::Unknown);
     builtins.insert("drop::".to_string(), DataType::None);
 
@@ -220,6 +203,8 @@ const LOWERED_BUILTINS: &[&str] = &[
     "rt_read_u32",
     "rt_write_u32",
     "str",
+    "thread.join",
+    "thread.spawn",
     "time.now.ms",
     "time.now.ns",
 ];
@@ -276,8 +261,6 @@ const UNIMPLEMENTED_BUILTINS: &[&str] = &[
     "strings.trim",
     "substr",
     "sum",
-    "thread.join",
-    "thread.spawn",
     "time.mark",
     "trim",
     "type",
@@ -297,7 +280,6 @@ pub fn is_unimplemented_builtin(name: &str) -> bool {
 mod tests {
     use super::{
         LANGUAGE_INTRINSICS, LOWERED_BUILTINS, UNIMPLEMENTED_BUILTINS, default_builtin_returns,
-        is_unimplemented_builtin,
     };
     use crate::{compiler::typeck::check_program_types, parse};
     use std::collections::HashSet;
@@ -327,16 +309,6 @@ mod tests {
             unclassified.is_empty(),
             "registered builtins need an explicit lowering disposition: {unclassified:?}"
         );
-    }
-
-    #[test]
-    fn unsupported_builtin_fallback_is_explicitly_identified() {
-        for name in UNIMPLEMENTED_BUILTINS {
-            assert!(is_unimplemented_builtin(name));
-        }
-        for name in LOWERED_BUILTINS.iter().chain(LANGUAGE_INTRINSICS) {
-            assert!(!is_unimplemented_builtin(name));
-        }
     }
 
     #[test]

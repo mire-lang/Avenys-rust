@@ -106,8 +106,10 @@ impl TypeChecker {
                     return_type,
                     ..
                 } => {
+                    let key = canonical_fn_name(name);
+                    self.extern_declared_fns.insert(key.clone());
                     self.functions.insert(
-                        canonical_fn_name(name),
+                        key,
                         FunctionSig {
                             type_params: Vec::new(),
                             type_param_bounds: Vec::new(),
@@ -145,10 +147,21 @@ impl TypeChecker {
                                     .enum_variants
                                     .keys()
                                     .any(|k| k.starts_with(&format!("{}.", base)));
-                                *self_ty = if is_enum {
+                                let owner = if is_enum {
                                     DataType::EnumNamed(type_name.to_string())
                                 } else {
                                     DataType::StructNamed(type_name.to_string())
+                                };
+                                // `self mut` keeps the marker of the mutable
+                                // receiver and only fills in the type of the
+                                // object it points to.
+                                let is_mut_receiver = matches!(self_ty, DataType::RefMut { .. });
+                                *self_ty = if is_mut_receiver {
+                                    DataType::RefMut {
+                                        inner: Box::new(owner),
+                                    }
+                                } else {
+                                    owner
                                 };
                             }
                             // The method may be spelled with the hierarchical
@@ -175,11 +188,19 @@ impl TypeChecker {
                     self.collect_function_signatures(methods)?;
                 }
                 Statement::Module { .. } => {} // Module declarations don't contain functions
-                Statement::Skill { name, methods, .. } => {
+                Statement::Skill {
+                    name,
+                    methods,
+                    type_params,
+                    parent,
+                    ..
+                } => {
                     self.traits.insert(
                         name.clone(),
                         TraitSig {
+                            type_params: type_params.clone(),
                             methods: methods.clone(),
+                            parent: parent.clone(),
                         },
                     );
                 }
@@ -198,11 +219,13 @@ impl TypeChecker {
                                 name,
                                 data_type,
                                 value,
+                                visibility,
                                 ..
                             } => Some(ClassFieldSig {
                                 name: name.clone(),
                                 data_type: data_type.clone(),
                                 has_default: value.is_some(),
+                                visibility: *visibility,
                             }),
                             _ => None,
                         })
@@ -214,6 +237,7 @@ impl TypeChecker {
                             type_param_bounds: type_param_bounds.clone(),
                             parent: parent.clone(),
                             fields: type_fields,
+                            origin: self.statement_origins.get(index).cloned(),
                         },
                     );
                     self.collect_function_signatures(fields)?

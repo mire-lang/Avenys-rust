@@ -112,6 +112,7 @@ fn infers_function_call_return_type() {
                 return_type: DataType::Unknown,
                 visibility: Visibility::Public,
                 is_method: false,
+                is_override: false,
                 attributes: Vec::new(),
                 name_line: 0,
                 name_column: 0,
@@ -440,6 +441,7 @@ fn partial_typecheck_can_skip_unchanged_impl_methods() {
                     return_type: DataType::I64,
                     visibility: Visibility::Public,
                     is_method: true,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -460,6 +462,7 @@ fn partial_typecheck_can_skip_unchanged_impl_methods() {
                     return_type: DataType::I64,
                     visibility: Visibility::Public,
                     is_method: true,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -551,6 +554,7 @@ fn partial_typecheck_can_skip_nested_members_in_type_and_impl_members() {
                         return_type: DataType::I64,
                         visibility: Visibility::Public,
                         is_method: true,
+                        is_override: false,
                         attributes: Vec::new(),
                         name_line: 0,
                         name_column: 0,
@@ -571,6 +575,7 @@ fn partial_typecheck_can_skip_nested_members_in_type_and_impl_members() {
                         return_type: DataType::I64,
                         visibility: Visibility::Public,
                         is_method: true,
+                        is_override: false,
                         attributes: Vec::new(),
                         name_line: 0,
                         name_column: 0,
@@ -677,8 +682,7 @@ fn unimplemented_builtin_fallback_has_a_direct_type_error() {
 
 #[test]
 fn loaded_function_can_override_an_unimplemented_builtin_name() {
-    let source =
-        "pub fn strings::concat: () :i64 { return 1 }\npub fn main: () { set result = strings::concat() }\n";
+    let source = "pub fn strings::concat: () :i64 { return 1 }\npub fn main: () { set result = strings::concat() }\n";
     let mut program = parse(source).expect("source should parse");
 
     check_program_types(&mut program, source)
@@ -870,6 +874,7 @@ fn mutable_reference_expectation_rejects_shared_reference_argument() {
                 return_type: DataType::None,
                 visibility: Visibility::Public,
                 is_method: false,
+                is_override: false,
                 attributes: Vec::new(),
                 name_line: 0,
                 name_column: 0,
@@ -933,6 +938,7 @@ fn mutable_reference_expectation_rejects_shared_reference_argument() {
                 return_type: DataType::None,
                 visibility: Visibility::Public,
                 is_method: false,
+                is_override: false,
                 attributes: Vec::new(),
                 name_line: 0,
                 name_column: 0,
@@ -1134,4 +1140,433 @@ fn accepts_identical_extern_redeclaration() {
     let mut program = parse(source).expect("parse should succeed");
     check_program_types(&mut program, source)
         .expect("identical redeclarations are the same prototype and must pass");
+}
+
+// ── The boundary with C ─────────────────────────────────────────────────
+//
+// A struct of numbers crosses the boundary by value, and a callback crosses
+// as a plain function pointer. The checker refuses what cannot cross: a
+// struct with a field C has no shape for, and a callback that captures
+// something, because a function pointer of C has nowhere to keep it.
+
+#[test]
+fn accepts_a_struct_of_numbers_as_an_argument_of_c() {
+    let source = "struct Pair {\n    first :i64\n    second :i64\n}\n\nextern fn rt_pair_sum: (pair :Pair) :i64 lib \"c\"\n\npub fn main: () {\n    set p = Pair(1 2)\n    set total = rt_pair_sum(p)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    check_program_types(&mut program, source).expect("a struct of numbers crosses by value");
+}
+
+#[test]
+fn rejects_a_struct_with_a_field_that_c_has_no_shape_for() {
+    let source = "struct Pair {\n    first :i64\n    label :str\n}\n\nextern fn rt_pair_sum: (pair :Pair) :i64 lib \"c\"\n\npub fn main: () {\n    set p = Pair(1 \"x\")\n    set total = rt_pair_sum(p)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("a struct with a string field cannot cross by value");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("rt_pair_sum") && message.contains("label"),
+        "error should name the symbol and the field: {message}"
+    );
+}
+
+#[test]
+fn accepts_a_callback_that_c_can_call() {
+    let source = "extern fn rt_alloc_raw: (size :i64) :ptr lib \"c\"\nextern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib \"c\"\n\nfn compare: (left :ptr, right :ptr) :i32 {\n    return 0 :i32\n}\n\npub fn main: () {\n    set base = rt_alloc_raw(8)\n    qsort(base 0 8 compare)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    check_program_types(&mut program, source).expect("a function of the program is a callback");
+}
+
+#[test]
+fn rejects_a_callback_that_captures_something() {
+    let source = "extern fn rt_alloc_raw: (size :i64) :ptr lib \"c\"\nextern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib \"c\"\n\npub fn main: () {\n    set base = rt_alloc_raw(8)\n    set limit = 10\n    qsort(base, 0, 8, (left :ptr, right :ptr) => limit :i32)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("a callback that captures cannot cross the boundary");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("cannot capture"),
+        "error should say the callback cannot capture: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_callback_that_is_a_variable() {
+    let source = "extern fn rt_alloc_raw: (size :i64) :ptr lib \"c\"\nextern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib \"c\"\n\nfn compare: (left :ptr, right :ptr) :i32 {\n    return 0 :i32\n}\n\npub fn main: () {\n    set base = rt_alloc_raw(8)\n    set f = compare\n    qsort(base 0 8 f)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("a function pointer of C cannot carry a closure");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("must be a function of the program"),
+        "error should ask for a function of the program: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_callback_as_the_answer_of_c() {
+    let source = "extern fn rt_pick: (which :i64) :fn(i64) :i64 lib \"c\"\n\npub fn main: () {\n    set picked = rt_pick(0)\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("C calls a callback, it does not hand one back");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("rt_pick") && message.contains("answer"),
+        "error should name the symbol and the answer: {message}"
+    );
+}
+
+// ── Trait objects (`dyn Skill`) ─────────────────────────────────────────
+//
+// The construction of a trait object is explicit: `own::(x) :dyn Skill` is
+// the only way to build one, and the payload has to implement the skill. A
+// value is never turned into a trait object on its own.
+
+const DYN_SKILL_SOURCE: &str = "pub skill Printable {\n    fn render: (self) :str\n}\n\npub struct Point {\n    x :i64\n}\n\nimpl Printable for Point {\n    fn render: (self) :str { return \"point\" }\n}\n";
+
+#[test]
+fn accepts_a_trait_object_whose_payload_implements_the_skill() {
+    let source = format!(
+        "{DYN_SKILL_SOURCE}\npub fn make: () :dyn Printable {{\n    set p = Point(1)\n    return own::(p) :dyn Printable\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    check_program_types(&mut program, &source).expect("the payload implements the skill");
+}
+
+#[test]
+fn rejects_a_trait_object_whose_payload_does_not_implement_the_skill() {
+    let source = format!(
+        "{DYN_SKILL_SOURCE}\npub struct Other {{\n    y :i64\n}}\n\npub fn make: () :dyn Printable {{\n    set o = Other(1)\n    return own::(o) :dyn Printable\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("a payload that does not implement the skill must be rejected");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("Printable"),
+        "error should name the skill: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_call_to_a_method_the_skill_does_not_declare() {
+    let source = format!(
+        "{DYN_SKILL_SOURCE}\npub fn make: () :str {{\n    set p = Point(1)\n    set obj = own::(p) :dyn Printable\n    return obj.missing()\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("a method the skill does not declare must be rejected");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("missing") && message.contains("Printable"),
+        "error should name the method and the skill: {message}"
+    );
+}
+
+// ── The operators are language items ─────────────────────────────────────
+//
+// An operator is the call of a method of a skill: `a + b` is
+// `Add::add(a, b)`. The skill of an operator is known to the compiler, so a
+// program implements it for its own types without declaring it first.
+
+const LANG_ITEM_SOURCE: &str = "pub struct Money {\n    amount :i64\n}\n\nimpl Add for Money {\n    fn add: (self other :Money) :Money {\n        return Money(self.amount + other.amount)\n    }\n}\n";
+
+#[test]
+fn an_operator_reaches_the_implementation_of_its_skill() {
+    let source = format!(
+        "{LANG_ITEM_SOURCE}\npub fn add: (a :Money, b :Money) :Money {{\n    return a + b\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    check_program_types(&mut program, &source).expect("the type implements the skill of '+'");
+}
+
+#[test]
+fn rejects_an_operator_whose_other_operand_does_not_fit() {
+    let source = format!(
+        "{LANG_ITEM_SOURCE}\npub fn add: (a :Money, b :i64) :i64 {{\n    return a + b\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the other operand does not fit the implementation");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("Add") && message.contains("other operand"),
+        "error should name the skill and the operand: {message}"
+    );
+}
+
+// ── The skills of iteration ───────────────────────────────────────────────
+//
+// `Iterator` advances a cursor and `Iterable` hands one out. The compiler
+// knows both, so a program implements them for its own types without
+// declaring them first.
+
+const ITERATOR_SOURCE: &str = "pub struct Cursor {\n    index :i64\n}\n\nimpl Iterator for Cursor {\n    fn next: (self mut) :maybe[i64] {\n        return mu\n    }\n}\n";
+
+#[test]
+fn a_cursor_may_implement_the_skill_of_iteration() {
+    let mut program = parse(ITERATOR_SOURCE).expect("parse should succeed");
+    check_program_types(&mut program, ITERATOR_SOURCE)
+        .expect("the cursor implements the skill of the iteration");
+}
+
+#[test]
+fn rejects_an_implementation_that_uses_one_type_argument_in_two_ways() {
+    // The skill has one type argument, and the implementation uses it twice
+    // with two different types: there is no type that answers both.
+    let source = "pub skill Pair[Item] {\n    fn make: (self a :Item) :Item\n}\n\npub struct P {\n    count :i64\n}\n\nimpl Pair for P {\n    fn make: (self a :i64) :str {\n        return \"x\"\n    }\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("the type argument is used in two ways");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("Pair") && message.contains("make"),
+        "error should name the skill and the method: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_cursor_whose_receiver_is_not_mutable() {
+    // `next` advances the cursor, so the receiver has to be mutable.
+    let source = "pub struct Cursor {\n    index :i64\n}\n\nimpl Iterator for Cursor {\n    fn next: (self) :maybe[i64] {\n        return mu\n    }\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let err = check_program_types(&mut program, source)
+        .expect_err("the receiver of `next` has to be mutable");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("Iterator") && message.contains("next"),
+        "error should name the skill and the method: {message}"
+    );
+}
+
+/// The type the checker gave to the item of a loop.
+///
+/// The item is read out of the body: the checker writes the type it gave to
+/// the binding into the identifier of the body, so the type of the item is
+/// the type that was actually used.
+fn loop_item_type(program: &Program, variable: &str) -> Option<DataType> {
+    for statement in &program.statements {
+        let Statement::Function { body, .. } = statement else {
+            continue;
+        };
+        for statement in body {
+            let Statement::For {
+                variable: name,
+                body,
+                ..
+            } = statement
+            else {
+                continue;
+            };
+            if name != variable {
+                continue;
+            }
+            for statement in body {
+                let value = match statement {
+                    Statement::Let {
+                        value: Some(value), ..
+                    } => value,
+                    Statement::Assignment { value, .. } => value,
+                    _ => continue,
+                };
+                if let Expression::BinaryOp { right, .. } = value
+                    && let Expression::Identifier(ident) = right.as_ref()
+                {
+                    return Some(ident.data_type.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn the_loop_over_an_iterable_yields_the_item_of_the_cursor() {
+    let source = format!(
+        "{ITERATOR_SOURCE}\npub struct Numbers {{\n    count :i64\n}}\n\nimpl Iterable for Numbers {{\n    fn iter: (self) :Cursor {{\n        return Cursor(0)\n    }}\n}}\n\npub fn total: (numbers :Numbers) :i64 {{\n    set sum = 0 mut\n    for value in numbers {{\n        set sum = sum + value\n    }}\n    return sum\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    check_program_types(&mut program, &source).expect("the loop yields the item of the cursor");
+    // The item is the item of the cursor: an `i64`, because the `next` of the
+    // cursor answers `maybe[i64]`. Adding it up would also work with an
+    // item of no particular type, so the type is read out of the body.
+    assert_eq!(loop_item_type(&program, "value"), Some(DataType::I64));
+}
+
+#[test]
+fn rejects_a_loop_over_an_iterable_that_binds_another_item() {
+    // The cursor yields an `i64`, so the loop may not bind a string.
+    let source = format!(
+        "{ITERATOR_SOURCE}\npub struct Numbers {{\n    count :i64\n}}\n\nimpl Iterable for Numbers {{\n    fn iter: (self) :Cursor {{\n        return Cursor(0)\n    }}\n}}\n\npub fn total: (numbers :Numbers) :str {{\n    set label = \"\" mut\n    for value in numbers {{\n        set label = value\n    }}\n    return label\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the item of the loop does not fit the body");
+    let message = err.diagnostic().message.clone();
+    // The error has to name the two types that do not fit: an error about
+    // anything else would not say what is wrong with the item.
+    assert!(
+        message.contains("Str") && message.contains("I64"),
+        "the error must name the type of the item and the type of the binding: {message}"
+    );
+}
+
+// ── The replacement of a method of the parent ────────────────────────────
+//
+// A type that extends another inherits its methods. A method of the child
+// that has the same name as a method of the parent replaces it, and it has
+// to say so: `override fn`. The signature has to be the one of the parent.
+
+const INHERITANCE_SOURCE: &str = "pub struct Animal {\n    name :str\n}\n\nimpl Animal {\n    pub fn speak: (self) :str {\n        return \"...\"\n    }\n}\n\npub struct Dog extends Animal {\n    breed :str\n}\n";
+
+#[test]
+fn a_method_that_replaces_the_one_of_the_parent_has_to_say_so() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    fn speak: (self) :str {{\n        return \"woof\"\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the method replaces the one of the parent and has to say so");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("speak") && message.contains("override"),
+        "error should name the method and the marker: {message}"
+    );
+}
+
+#[test]
+fn a_method_that_replaces_the_one_of_the_parent_is_accepted_when_it_says_so() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    override fn speak: (self) :str {{\n        return \"woof\"\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    check_program_types(&mut program, &source)
+        .expect("the method says that it replaces the one of the parent");
+}
+
+#[test]
+fn rejects_a_replacement_whose_signature_is_not_the_one_of_the_parent() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    override fn speak: (self other :i64) :str {{\n        return \"woof\"\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the signature is not the one of the parent");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("speak") && message.contains("signature"),
+        "error should name the method and the signature: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_replacement_of_a_method_the_parent_does_not_have() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    override fn bark: (self) :str {{\n        return \"woof\"\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the parent has no method to replace");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("bark") && message.contains("Animal"),
+        "error should name the method and the parent: {message}"
+    );
+}
+
+#[test]
+fn the_child_inherits_the_method_of_the_parent_it_does_not_replace() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    pub fn kind: (self) :str {{\n        return \"dog\"\n    }}\n}}\n\npub fn kind: (dog :Dog) :str {{\n    return dog.kind()\n}}\n\npub fn speak: (dog :Dog) :str {{\n    return dog.speak()\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    // The child has a method of its own, and it keeps the one of the parent:
+    // the call to `speak` is the call to the method the child did not
+    // replace. A child that did not inherit anything would have no `speak`
+    // to call.
+    check_program_types(&mut program, &source)
+        .expect("the child has its own method and inherits the one of the parent");
+}
+
+#[test]
+fn the_call_to_the_method_of_the_parent_is_checked() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    override fn speak: (self) :str {{\n        return super.speak()\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    check_program_types(&mut program, &source).expect("the call reaches the method of the parent");
+}
+
+#[test]
+fn the_signature_of_the_method_of_the_parent_is_the_one_that_is_used() {
+    // The parent says that its method gives a string. A child that calls it
+    // where a number is wanted is told so: a method that was treated as
+    // "anything" would pass here.
+    let source = format!(
+        "{INHERITANCE_SOURCE}\npub fn count: (dog :Dog) :i64 {{\n    return dog.speak()\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the method of the parent gives a string");
+    let message = err.diagnostic().message.clone();
+    let lower = message.to_lowercase();
+    assert!(
+        lower.contains("speak") || (lower.contains("str") && lower.contains("i64")),
+        "error should name the method or the types: {message}"
+    );
+}
+
+#[test]
+fn rejects_a_call_to_a_method_the_parent_does_not_have() {
+    let source = format!(
+        "{INHERITANCE_SOURCE}\nimpl Dog {{\n    override fn speak: (self) :str {{\n        return super.bark()\n    }}\n}}\n"
+    );
+    let mut program = parse(&source).expect("parse should succeed");
+    let err = check_program_types(&mut program, &source)
+        .expect_err("the parent has no such method");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("bark") && message.contains("Animal"),
+        "error should name the method and the parent: {message}"
+    );
+}
+
+// ── The visibility of the fields ─────────────────────────────────────────
+//
+// A field may say who sees it: `pub name :str` is seen from every module,
+// `priv name :str` only from the one that declares the type. A field that
+// says nothing is private.
+
+#[test]
+fn a_public_field_is_seen_from_another_module() {
+    let source = "pub struct Point {\n    pub x :i64\n    y :i64\n}\n\npub fn read: (p :Point) :i64 {\n    return p.x\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let origins = vec![PathBuf::from("point.mire"), PathBuf::from("main.mire")];
+    let sources = HashMap::new();
+    check_program_types_with_origins(&mut program, source, &origins, &sources)
+        .expect("the field is public");
+}
+
+#[test]
+fn rejects_a_private_field_read_from_another_module() {
+    let source = "pub struct Point {\n    pub x :i64\n    y :i64\n}\n\npub fn read: (p :Point) :i64 {\n    return p.y\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let origins = vec![PathBuf::from("point.mire"), PathBuf::from("main.mire")];
+    let sources = HashMap::new();
+    let err = check_program_types_with_origins(&mut program, source, &origins, &sources)
+        .expect_err("the field is private to the module that declares it");
+    let message = err.diagnostic().message.clone();
+    assert!(
+        message.contains("y") && message.contains("private"),
+        "error should name the field and say it is private: {message}"
+    );
+}
+
+#[test]
+fn a_private_field_is_seen_from_the_module_that_declares_it() {
+    let source = "pub struct Point {\n    pub x :i64\n    y :i64\n}\n\npub fn read: (p :Point) :i64 {\n    return p.y\n}\n";
+    let mut program = parse(source).expect("parse should succeed");
+    let origins = vec![PathBuf::from("point.mire"), PathBuf::from("point.mire")];
+    let sources = HashMap::new();
+    check_program_types_with_origins(&mut program, source, &origins, &sources)
+        .expect("the field belongs to the module that reads it");
 }

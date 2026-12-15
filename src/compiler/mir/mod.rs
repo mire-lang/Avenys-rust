@@ -1,6 +1,7 @@
 pub mod codegen;
 pub mod inline;
 pub mod lower;
+pub mod monomorphize;
 pub mod optimize;
 
 use crate::parser::ast::DataType;
@@ -311,8 +312,11 @@ fn hash_op(op: &MirOp, buf: &mut Vec<u8>) {
                 Ownership::ManagedString => 0,
                 Ownership::List => 1,
                 Ownership::Dict => 2,
+                Ownership::Box => 5,
+                Ownership::Atomic => 6,
                 Ownership::Borrowed => 3,
                 Ownership::None => 4,
+                Ownership::VectorOfStrings => 7,
             });
         }
         MirOp::Concat(vals) => {
@@ -320,6 +324,17 @@ fn hash_op(op: &MirOp, buf: &mut Vec<u8>) {
             for v in vals {
                 hash_value(v, buf);
             }
+        }
+        MirOp::UnwindPush { scope } => {
+            buf.push(31);
+            buf.extend_from_slice(&scope.to_le_bytes());
+        }
+        MirOp::UnwindPop => {
+            buf.push(32);
+        }
+        MirOp::UnwindPopAll { count } => {
+            buf.push(33);
+            buf.extend_from_slice(&count.to_le_bytes());
         }
     }
 }
@@ -333,6 +348,25 @@ pub struct MirProgram {
     pub struct_types: HashMap<String, Vec<(String, DataType)>>,
     /// Module-level `set`/`let` bindings lowered as globals (name -> type).
     pub globals: HashMap<String, DataType>,
+    /// The callbacks that cross the boundary with C.
+    pub c_trampolines: Vec<MirCTrampoline>,
+}
+
+/// A callback that C calls back into.
+///
+/// C holds a plain function pointer, and a function pointer carries no
+/// environment: the trampoline is the bridge. It has the signature C expects
+/// and calls the function of Mire with an empty environment.
+#[derive(Debug, Clone)]
+pub struct MirCTrampoline {
+    /// The symbol of the trampoline, as C sees it.
+    pub symbol: String,
+    /// The function of Mire the trampoline calls.
+    pub target: String,
+    /// The arguments C calls the callback with.
+    pub params: Vec<DataType>,
+    /// The answer the callback gives back.
+    pub return_type: DataType,
 }
 
 #[derive(Debug, Clone)]
@@ -351,6 +385,26 @@ pub struct MirFunction {
     pub blocks: Vec<MirBlock>,
     pub body_hash: u64,
     pub noinline: bool,
+    /// The scopes of this function that own values, with what each one owns.
+    ///
+    /// The list is what the drop glue of an unwinding panic is made of: a
+    /// scope registers its values with the runtime when it opens, and the
+    /// runtime releases them if a panic travels through the scope.
+    pub unwind_scopes: Vec<MirUnwindScope>,
+}
+
+/// One scope of a function, and the values it owns.
+///
+/// The values are the slots they live in: the slot of a local is where the
+/// value is *now*, so a release that reads the slot releases what the scope
+/// holds at the moment the panic happens and not what it held when it
+/// opened.
+#[derive(Debug, Clone)]
+pub struct MirUnwindScope {
+    /// The scope's number, unique inside its function.
+    pub id: usize,
+    /// The locals the scope owns: the slot's temporary and its type.
+    pub locals: Vec<(usize, DataType)>,
 }
 
 #[derive(Debug, Clone)]
@@ -448,15 +502,88 @@ pub enum MirOp {
     InsertValue(MirValue, MirValue, Vec<usize>),
     Drop(MirValue, Ownership),
     Concat(Vec<MirValue>),
+    /// Register the scope's owned values with the runtime.
+    ///
+    /// The registration is what an unwinding panic releases: the scope says
+    /// what it owns when it opens, and the runtime gives it back when the
+    /// scope closes. A build that aborts on a panic emits none of these.
+    UnwindPush { scope: usize },
+    /// Give the scope's values back to the runtime.
+    UnwindPop,
+    /// Give back the values of the scopes that are still open.
+    ///
+    /// A `return` leaves every open scope at once, so it hands back all of
+    /// them in one go.
+    UnwindPopAll { count: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ownership {
     ManagedString,
     List,
+    /// A vector whose elements are strings.
+    ///
+    /// The vector owns the strings it holds — `vec::push::str` copies the
+    /// string into the vector — so its release gives the strings back before
+    /// it gives back its own block. A list of integers and a list of strings
+    /// have the same shape, so the destructor is told which one it is.
+    VectorOfStrings,
     Dict,
+    Box,
+    /// An atomic cell. The cell holds a lock and a payload, and the runtime
+    /// releases both when the cell goes away.
+    Atomic,
     Borrowed,
     None,
+}
+
+/// Classify ownership while the semantic type is still known.
+///
+/// The backend must not infer ownership from LLVM's undifferentiated `ptr`
+/// type: a string, a vector, a map and a box are all pointers, and they are
+/// released in four different ways.
+///
+/// INVARIANT: `Ownership` (the destructor) is a SUBSET of `is_owned_ptr_type`
+/// (the property). Today the delta is exactly `{Slice, Set, Box, Result}`:
+/// these are treated as owned and retained on alias, but have no destructor
+/// here yet. When one gets a heap representation, add an `Ownership` variant
+/// BEFORE wiring its free; never merge these functions.
+pub fn ownership_of(ty: &DataType) -> Ownership {
+    match ty {
+        DataType::Str => Ownership::ManagedString,
+        DataType::Vector { element_type, .. } => match element_type.as_ref() {
+            // A vector of strings owns the strings it holds, so its release
+            // walks them before it gives back the block of the vector.
+            DataType::Str => Ownership::VectorOfStrings,
+            _ => Ownership::List,
+        },
+        DataType::List => Ownership::List,
+        DataType::Map { .. } | DataType::Dict => Ownership::Dict,
+        DataType::Box { .. } => Ownership::Box,
+        DataType::Atomic { .. } => Ownership::Atomic,
+        DataType::Ref { inner } | DataType::RefMut { inner } => match inner.as_ref() {
+            DataType::Str => Ownership::ManagedString,
+            _ => Ownership::Borrowed,
+        },
+        _ => Ownership::None,
+    }
+}
+
+/// True for a value that has exactly one owner.
+///
+/// A string and an atomic cell count their holders, so two bindings may hold
+/// the same one and the last holder to let go is the one that frees it. A
+/// vector, a map and a box do not: the storage belongs to whoever holds the
+/// pointer, and handing it over is a move.
+///
+/// The borrow checker and the lowering have to agree on this. The checker
+/// reports the move, and the lowering makes it real: the owner that lets go
+/// of the value does not release it, and the new owner does.
+pub fn has_single_owner(ty: &DataType) -> bool {
+    matches!(
+        ownership_of(ty),
+        Ownership::List | Ownership::VectorOfStrings | Ownership::Dict | Ownership::Box
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -499,6 +626,7 @@ impl MirProgram {
             extern_libs: Vec::new(),
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         }
     }
 }
@@ -512,6 +640,7 @@ impl MirFunction {
             blocks: Vec::new(),
             body_hash: 0,
             noinline: false,
+            unwind_scopes: Vec::new(),
         }
     }
 
@@ -583,5 +712,48 @@ impl MirBlock {
 impl MirValue {
     pub fn temp(id: usize) -> Self {
         MirValue::Temp(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::ast::DataType;
+
+    fn vector_of(element: DataType) -> DataType {
+        DataType::Vector {
+            element_type: Box::new(element),
+            dynamic: false,
+        }
+    }
+
+    #[test]
+    fn a_vector_of_strings_is_released_as_a_vector_of_strings() {
+        // The vector owns the strings it holds, so its release walks them
+        // before it gives back the block of the vector. A vector released as
+        // a plain list gave the block back and kept the strings: every string
+        // a vector held stayed in the arena until the program ended.
+        assert_eq!(
+            ownership_of(&vector_of(DataType::Str)),
+            Ownership::VectorOfStrings
+        );
+    }
+
+    #[test]
+    fn a_vector_of_anything_else_is_released_as_a_plain_vector() {
+        // The elements of a vector of numbers are not owned values, so the
+        // release of the vector is the release of its block.
+        assert_eq!(ownership_of(&vector_of(DataType::I64)), Ownership::List);
+        assert_eq!(ownership_of(&vector_of(DataType::Unknown)), Ownership::List);
+        assert_eq!(ownership_of(&DataType::List), Ownership::List);
+    }
+
+    #[test]
+    fn a_vector_of_strings_has_one_owner() {
+        // The ownership of the vector does not change with the ownership of
+        // its elements: a vector is handed over, not shared.
+        assert!(has_single_owner(&vector_of(DataType::Str)));
+        assert!(has_single_owner(&vector_of(DataType::I64)));
+        assert!(!has_single_owner(&DataType::Str));
     }
 }

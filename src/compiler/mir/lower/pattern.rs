@@ -58,7 +58,9 @@ impl MirLower {
         match pattern {
             // A binding pattern accepts every value. The name itself is
             // materialized by `bind_match_pattern_vars`.
-            Expression::Identifier(_) => MirValue::Const(MirConst::Bool(true)),
+            Expression::Identifier(_) | Expression::Tuple { .. } => {
+                MirValue::Const(MirConst::Bool(true))
+            }
             Expression::Literal { lit, .. } => {
                 let literal = self.lower_literal(lit);
                 self.emit_pattern_equality(match_val, &literal, lit, loc)
@@ -77,8 +79,11 @@ impl MirLower {
                 let left = self.lower_match_pattern(&args[0], match_val, value_type, loc);
                 let right = self.lower_match_pattern(&args[1], match_val, value_type, loc);
                 let result = self.new_temp();
-                self.func.blocks[self.current_block]
-                    .push(Some(result), MirOp::Or(left, right), loc);
+                self.func.blocks[self.current_block].push(
+                    Some(result),
+                    MirOp::Or(left, right),
+                    loc,
+                );
                 MirValue::temp(result)
             }
             Expression::Call { name, args, .. } if name == "__match_range" && args.len() == 2 => {
@@ -88,8 +93,11 @@ impl MirLower {
                 let above = self.emit_comparison(MirCmp::Ge, match_val.clone(), start, loc);
                 let below = self.emit_comparison(MirCmp::Le, match_val.clone(), end, loc);
                 let result = self.new_temp();
-                self.func.blocks[self.current_block]
-                    .push(Some(result), MirOp::And(above, below), loc);
+                self.func.blocks[self.current_block].push(
+                    Some(result),
+                    MirOp::And(above, below),
+                    loc,
+                );
                 MirValue::temp(result)
             }
             Expression::Call { name, args, .. } if name == "__match_guard" && !args.is_empty() => {
@@ -138,6 +146,35 @@ impl MirLower {
                 );
                 self.vars.insert(name.clone(), slot);
                 self.var_types.insert(name.clone(), value_type.clone());
+            }
+            Expression::Tuple { elements, .. } => {
+                let element_types = match value_type {
+                    DataType::Tuple { elements } => elements.clone(),
+                    _ => vec![DataType::Unknown; elements.len()],
+                };
+                for (index, element) in elements.iter().enumerate() {
+                    let element_type = element_types
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(DataType::Unknown);
+                    let extracted = self.new_temp();
+                    self.func.blocks[self.current_block].push(
+                        Some(extracted),
+                        MirOp::ExtractValue(
+                            match_val.clone(),
+                            match_val.clone(),
+                            vec![index],
+                        ),
+                        loc,
+                    );
+                    self.bind_match_pattern_vars(
+                        element,
+                        &MirValue::temp(extracted),
+                        &element_type,
+                        loc,
+                        bound,
+                    );
+                }
             }
             Expression::EnumVariant {
                 enum_name,

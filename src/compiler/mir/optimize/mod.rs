@@ -54,6 +54,7 @@ mod tests {
             }],
             body_hash: 0,
             noinline: false,
+            unwind_scopes: Vec::new(),
         };
         f.body_hash = f.compute_hash();
         f
@@ -403,6 +404,59 @@ mod tests {
         assert_eq!(f.blocks[0].insts.len(), 1);
     }
 
+    #[test]
+    fn dce_keeps_the_value_a_call_is_made_through() {
+        // A function value is loaded into a temporary and called through it.
+        // Counting only the arguments made the temporary look unused, and the
+        // load was dropped: the call was left without its target.
+        let mut f = make_func(
+            "f",
+            vec![
+                inst(
+                    1,
+                    MirOp::Alloca(MirType {
+                        data_type: DataType::Closure {
+                            params: vec![],
+                            return_type: Box::new(DataType::Unknown),
+                        },
+                    }),
+                ),
+                void_inst(MirOp::Store(t(1), t(0))),
+                inst(
+                    2,
+                    MirOp::Load(
+                        t(1),
+                        MirType {
+                            data_type: DataType::Closure {
+                                params: vec![],
+                                return_type: Box::new(DataType::Unknown),
+                            },
+                        },
+                    ),
+                ),
+                inst(
+                    3,
+                    MirOp::Call(
+                        t(2),
+                        vec![i64(1)],
+                        MirType {
+                            data_type: DataType::I64,
+                        },
+                    ),
+                ),
+            ],
+            MirTerminator::Ret(Some(t(3))),
+        );
+        assert_eq!(dce_function(&mut f), 0);
+        assert!(
+            f.blocks[0]
+                .insts
+                .iter()
+                .any(|inst| matches!(inst.op, MirOp::Load(_, _))),
+            "the load that holds the call target must survive"
+        );
+    }
+
     // ── Constant branch folding ──
 
     #[test]
@@ -453,6 +507,7 @@ mod tests {
                 .collect(),
             body_hash: 0,
             noinline: false,
+            unwind_scopes: Vec::new(),
         };
         f.body_hash = f.compute_hash();
         f
@@ -613,6 +668,7 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
         let total = optimize(&mut prog);
         assert!(
@@ -645,6 +701,7 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
         let total = optimize(&mut prog);
         assert!(

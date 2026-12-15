@@ -792,10 +792,7 @@ impl WarningAnalyzer {
             }
             Expression::MemberAccess { target, .. } => self.scan_expr(target),
             Expression::Pipeline {
-                input,
-                stage,
-                safe,
-                ..
+                input, stage, safe, ..
             } => {
                 // `value ?=> stage` is the safe pipeline written with the try
                 // operator first: the try unwraps the value before the stage
