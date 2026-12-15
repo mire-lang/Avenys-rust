@@ -13,7 +13,10 @@ pub use crate::parser::ast::DataType;
 
 pub mod codegen;
 pub mod errors;
+pub mod ffi;
 pub mod generics;
+pub mod iteration;
+pub mod lang_items;
 #[cfg(test)]
 pub mod tests;
 pub mod unify;

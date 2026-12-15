@@ -82,13 +82,22 @@ pub fn llvm_type_str(dt: &DataType) -> String {
         // opaque pointer.
         DataType::Generic(_) => "ptr".to_string(),
         DataType::Closure { .. } => "{ ptr, ptr }".to_string(),
-        DataType::Function => "ptr".to_string(),
+        // A function value has the same shape as a closure: a code pointer
+        // together with the environment it captured (empty for a plain
+        // function).
+        DataType::Function => "{ ptr, ptr }".to_string(),
         DataType::Ref { .. } | DataType::RefMut { .. } => "ptr".to_string(),
         DataType::Maybe { inner } => {
             // Unboxed representation: { i1 tag, T value }
             // tag = 0 for None, 1 for Some
             let inner_ty = llvm_type_str(inner);
             format!("{{ i1, {} }}", inner_ty)
+        }
+        // A structural tuple is a literal aggregate. The bare `tuple` spelling
+        // carries no elements and stays an opaque pointer.
+        DataType::Tuple { elements } if !elements.is_empty() => {
+            let field_types: Vec<String> = elements.iter().map(llvm_type_str).collect();
+            format!("{{ {} }}", field_types.join(", "))
         }
         _ => "ptr".to_string(),
     }

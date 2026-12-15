@@ -178,7 +178,9 @@ pub fn literal_type(lit: &Literal) -> DataType {
             key_type: Box::new(DataType::Unknown),
             value_type: Box::new(DataType::Unknown),
         },
-        Literal::Tuple(_) => DataType::Tuple,
+        Literal::Tuple(_) => DataType::Tuple {
+            elements: Vec::new(),
+        },
     }
 }
 
@@ -290,6 +292,35 @@ pub fn unify_types(left: &DataType, right: &DataType) -> Result<DataType> {
                 value_type: Box::new(value_type),
             });
         }
+        (
+            DataType::Box {
+                inner: left_inner,
+            },
+            DataType::Box {
+                inner: right_inner,
+            },
+        ) => {
+            let inner = unify_types(left_inner, right_inner)?;
+            return Ok(DataType::Box {
+                inner: Box::new(inner),
+            });
+        }
+        // Two atomic cells are the same kind of cell when they hold the same
+        // kind of payload: the lock is the same, and the payload has to have
+        // the same width for a read and a write to mean the same thing.
+        (
+            DataType::Atomic {
+                inner: left_inner,
+            },
+            DataType::Atomic {
+                inner: right_inner,
+            },
+        ) => {
+            let inner = unify_types(left_inner, right_inner)?;
+            return Ok(DataType::Atomic {
+                inner: Box::new(inner),
+            });
+        }
         _ => {}
     }
 
@@ -369,17 +400,71 @@ pub fn unify_types(left: &DataType, right: &DataType) -> Result<DataType> {
         // can be assigned to a heap-allocated collection type (they are all
         // pointers at runtime). References/strings are coerced via is_assignable
         // and by peeling &/&mut in the unifier.
-        (DataType::Pointer(_), DataType::Map { .. } | DataType::Vector { .. }
-         | DataType::Dict | DataType::List | DataType::Box | DataType::Set
-         | DataType::Enum | DataType::EnumNamed { .. }) => Ok(right.clone()),
-        (DataType::Map { .. } | DataType::Vector { .. } | DataType::Dict
-         | DataType::List | DataType::Box | DataType::Set | DataType::Enum
-         | DataType::EnumNamed { .. }, DataType::Pointer(_)) => Ok(left.clone()),
-        _ => return Err(type_error(
-            0,
-            0,
-            format!("Cannot unify incompatible types {:?} and {:?}", left, right),
-        )),
+        (
+            DataType::Pointer(_),
+            DataType::Map { .. }
+            | DataType::Vector { .. }
+            | DataType::Dict
+            | DataType::List
+            | DataType::Box { .. }
+            | DataType::Atomic { .. }
+            | DataType::Set
+            | DataType::Enum
+            | DataType::EnumNamed { .. },
+        ) => Ok(right.clone()),
+        (
+            DataType::Map { .. }
+            | DataType::Vector { .. }
+            | DataType::Dict
+            | DataType::List
+            | DataType::Box { .. }
+            | DataType::Atomic { .. }
+            | DataType::Set
+            | DataType::Enum
+            | DataType::EnumNamed { .. },
+            DataType::Pointer(_),
+        ) => Ok(left.clone()),
+        // A function value is a closure. The opaque `:function` type does not
+        // write a signature down, so it unifies with any function value.
+        (DataType::Function, DataType::Closure { .. }) | (DataType::Closure { .. }, DataType::Function) => {
+            Ok(DataType::Function)
+        }
+        (
+            DataType::Closure {
+                params: left_params,
+                return_type: left_return,
+            },
+            DataType::Closure {
+                params: right_params,
+                return_type: right_return,
+            },
+        ) => {
+            if left_params.len() != right_params.len() {
+                return Err(type_error(
+                    0,
+                    0,
+                    format!(
+                        "Cannot unify incompatible function types {:?} and {:?}",
+                        left, right
+                    ),
+                ));
+            }
+            let mut params = Vec::with_capacity(left_params.len());
+            for (left_param, right_param) in left_params.iter().zip(right_params.iter()) {
+                params.push(unify_types(left_param, right_param)?);
+            }
+            return Ok(DataType::Closure {
+                params,
+                return_type: Box::new(unify_types(left_return, right_return)?),
+            });
+        }
+        _ => {
+            return Err(type_error(
+                0,
+                0,
+                format!("Cannot unify incompatible types {:?} and {:?}", left, right),
+            ));
+        }
     }
 }
 
@@ -474,9 +559,9 @@ fn is_reference_class(dtype: &DataType) -> bool {
             | DataType::Vector { .. }
             | DataType::Dict
             | DataType::Map { .. }
-            | DataType::Tuple
+            | DataType::Tuple { .. }
             | DataType::Set
-            | DataType::Box
+            | DataType::Box { .. }
             | DataType::Datetime
             | DataType::Result { .. }
             | DataType::Maybe { .. }
@@ -635,6 +720,26 @@ pub fn is_assignable(expected: &DataType, actual: &DataType) -> bool {
         ) => {
             return is_assignable(expected_inner, actual_inner);
         }
+        (
+            DataType::Box {
+                inner: expected_inner,
+            },
+            DataType::Box {
+                inner: actual_inner,
+            },
+        ) => {
+            return is_assignable(expected_inner, actual_inner);
+        }
+        (
+            DataType::Atomic {
+                inner: expected_inner,
+            },
+            DataType::Atomic {
+                inner: actual_inner,
+            },
+        ) => {
+            return is_assignable(expected_inner, actual_inner);
+        }
         (DataType::RefMut { .. }, DataType::Ref { .. }) => return false,
         (DataType::Ref { inner, .. } | DataType::RefMut { inner, .. }, _) => {
             return is_assignable(inner, actual);
@@ -665,7 +770,8 @@ pub fn is_assignable(expected: &DataType, actual: &DataType) -> bool {
                 | DataType::Vector { .. }
                 | DataType::Dict
                 | DataType::List
-                | DataType::Box
+                | DataType::Box { .. }
+                | DataType::Atomic { .. }
                 | DataType::Set
                 | DataType::Enum
                 | DataType::EnumNamed { .. }
@@ -687,7 +793,8 @@ pub fn is_assignable(expected: &DataType, actual: &DataType) -> bool {
                 | DataType::Vector { .. }
                 | DataType::Dict
                 | DataType::List
-                | DataType::Box
+                | DataType::Box { .. }
+                | DataType::Atomic { .. }
                 | DataType::Set
                 | DataType::Enum
                 | DataType::EnumNamed { .. }
@@ -755,6 +862,35 @@ pub fn is_assignable(expected: &DataType, actual: &DataType) -> bool {
             return is_assignable(expected_elem, actual_elem);
         }
         (DataType::Vector { .. }, DataType::List) => return true,
+        _ => {}
+    }
+
+    // A function value is a closure: a code pointer together with the
+    // environment it captured. Two closure types match when their parameters
+    // and their return type match. The parameters have to match exactly: the
+    // caller hands the arguments over as the expected type writes them, so a
+    // narrower parameter would read them wrong. The opaque `:function` type
+    // accepts any function value, because its signature is not written down.
+    match (expected, actual) {
+        (
+            DataType::Closure {
+                params: expected_params,
+                return_type: expected_return,
+            },
+            DataType::Closure {
+                params: actual_params,
+                return_type: actual_return,
+            },
+        ) => {
+            return expected_params.len() == actual_params.len()
+                && expected_params
+                    .iter()
+                    .zip(actual_params.iter())
+                    .all(|(expected, actual)| expected == actual)
+                && is_assignable(expected_return, actual_return);
+        }
+        (DataType::Function, DataType::Closure { .. } | DataType::Function) => return true,
+        (DataType::Closure { .. }, DataType::Function) => return true,
         _ => {}
     }
 
