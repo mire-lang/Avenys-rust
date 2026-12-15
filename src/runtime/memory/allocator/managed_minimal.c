@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(__wasm__)
+#include <pthread.h>
+#endif
+
 /*
  * Minimal ownership model.
  *
@@ -28,6 +32,28 @@
 static void **g_managed_allocations = NULL;
 static size_t g_managed_alloc_count = 0;
 static size_t g_managed_alloc_cap = 0;
+
+// The registry is shared state: two threads that allocate at the same time
+// grew the same table, and one of them wrote its pointer over the pointer
+// of the other one. The lock is held for the table and not for the copy of
+// the bytes of the string.
+//
+// A WebAssembly program in the WASI preview 1 profile has the one thread it
+// was given: there is nothing to lock there.
+
+#if defined(__wasm__)
+
+static void allocator_lock_take(void) {}
+static void allocator_lock_give(void) {}
+
+#else
+
+static pthread_mutex_t allocator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void allocator_lock_take(void) { pthread_mutex_lock(&allocator_lock); }
+static void allocator_lock_give(void) { pthread_mutex_unlock(&allocator_lock); }
+
+#endif
 
 static bool minimal_registry_add(void *ptr) {
     if (!ptr) return false;
@@ -101,7 +127,10 @@ char *rt_managed_alloc(size_t len) {
     char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     out[len] = '\0';
-    if (!minimal_registry_add(out)) {
+    allocator_lock_take();
+    int added = minimal_registry_add(out);
+    allocator_lock_give();
+    if (!added) {
         free(out);
         return NULL;
     }
@@ -146,12 +175,15 @@ char *rt_managed_printf_f64(const char *fmt, double value) {
 
 void rt_managed_free(char *value) {
     if (!value) return;
-    if (!minimal_registry_contains(value)) {
+    allocator_lock_take();
+    int known = minimal_registry_contains(value);
+    if (known) minimal_registry_remove(value);
+    allocator_lock_give();
+    if (!known) {
         /* Not our allocation — likely a static literal or externally managed.
          * Do not free to avoid undefined behavior. */
         return;
     }
-    minimal_registry_remove(value);
     free(value);
 }
 

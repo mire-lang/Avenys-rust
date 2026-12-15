@@ -6,6 +6,12 @@
 
 void rt_panic_loc(const char *msg, int64_t line, int64_t col, const char *file) {
     rt_runtime_write_panic_location(msg, line, col, file);
+    // A build that unwinds lets the panic travel: the values the frames own
+    // are released on the way out, and a catcher may take the panic back.
+    // A build that aborts ends here, as it always did.
+    if (rt_panic_unwinding()) {
+        rt_unwind_run(msg);
+    }
     exit(1);
 }
 
@@ -33,5 +39,8 @@ void rt_closure_env_free(void *env) { free(env); }
 
 void rt_panic(const char *message) {
     rt_runtime_write_panic_message(message, 1);
+    if (rt_panic_unwinding()) {
+        rt_unwind_run(message);
+    }
     exit(1);
 }

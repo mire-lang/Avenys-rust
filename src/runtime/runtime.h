@@ -94,6 +94,7 @@ static inline void *rt_realloc(void *ptr, int64_t size) {
 
 #define MIRE_STR_MANAGED     1  // allocated via managed allocator
 #define MIRE_STR_UTF8_KNOWN  2  // utf8_cp field is valid
+#define MIRE_STR_MAGIC 0x4D495245u  // the mark of a block of the allocator
 
 typedef struct {
     size_t len;       // byte length (excluding NUL)
@@ -101,6 +102,7 @@ typedef struct {
     uint32_t flags;   // MIRE_STR_* flags
     uint32_t utf8_cp; // cached codepoint count (valid when MIRE_STR_UTF8_KNOWN set)
     int32_t refs;     // reference count (0 = unmanaged, >=1 = managed)
+    uint32_t magic;   // MIRE_STR_MAGIC — only the allocator writes this word
     char data[];      // flexible array member — UTF-8 bytes + NUL
 } MireManagedString;
 
@@ -180,6 +182,12 @@ char *rt_i64_to_string(int64_t value);
 char *rt_bool_to_string(int64_t value);
 char *rt_f64_to_string(double value);
 char *rt_f32_to_string(float value);
+
+// The text of a number of floating point: the shortest text that reads back
+// as the same number. The length of the text is the answer, and a negative
+// length means the text does not fit in the buffer.
+int rt_format_f64(char *buffer, size_t size, double value);
+int rt_format_f32(char *buffer, size_t size, float value);
 char *rt_i128_to_string(i128_t value);
 char *rt_u128_to_string(u128_t value);
 
@@ -218,6 +226,12 @@ void *rt_list_create(int64_t initial_cap, int64_t elem_size);
 int64_t rt_list_len(void *list_ptr);
 void *rt_list_push_i64(void *list_ptr, int64_t value);
 void *rt_list_push_ptr(void *list_ptr, void *value);
+/// Append a pointer the list takes over.
+///
+/// The value belongs to the list from here on: the list gives it back when it
+/// dies. A value that somebody else owns is pushed with `rt_list_push_ptr`,
+/// which counts a reference for the list.
+void *rt_list_push_ptr_owned(void *list_ptr, void *value);
 void *rt_list_push_scalar(void *list_ptr, int64_t value, int64_t elem_size);
 int64_t rt_list_pop_i64(void *list_ptr);
 void *rt_list_pop_ptr(void *list_ptr);
@@ -253,6 +267,14 @@ void   *rt_vecs_grow_push_i64(void *vec, int64_t value);
 void   *rt_vecs_push_ptr(void *vec, void *value);
 void   *rt_vecs_push_str(void *vec, const char *value);
 void   *rt_vecs_pop_ptr(void *vec);
+/// Release a vector of strings.
+///
+/// The vector owns the strings it holds — `rt_vecs_push_str` copies the
+/// string into the vector — so the release of the vector releases the copies
+/// and then the block of the vector itself. A list does not know what its
+/// elements are, so the owner of the vector says what they are: this is the
+/// release of a `vec[str]`.
+void    rt_vecs_free_strings(void *vec);
 void    rt_vecs_set_i64(void *vec, int64_t index, int64_t value);
 int64_t rt_vecs_pop(void *vec);
 void   *rt_vecs_slice(void *vec, int64_t start, int64_t end);
@@ -289,6 +311,15 @@ void   rt_free_argv(char **argv, int64_t argc);
 void        rt_capture_startup_cwd(void);
 const char *rt_startup_cwd(void);
 
+// ── The command line the program was started with ─────────────────────────
+// The generated entry point hands the runtime its argc/argv before the user
+// code runs, so a program that asks for its arguments later gets the ones it
+// was actually started with — not the ones of the process that loaded it, and
+// not an empty list because /proc was not mounted.
+void   rt_capture_startup_args(int32_t argc, char **argv);
+int32_t rt_startup_argc(void);
+char **rt_startup_argv(void);
+
 //
 // ── Raw buffer allocation ──────────────────────────────────────────
 // Unmanaged malloc/free for opaque FFI buffers (SDL_Event, pixels, ...).
@@ -299,6 +330,17 @@ void    rt_free_raw(void *ptr);
 // NULL base yields NULL. Needed because Mire's `+` on a ptr operand means
 // string concatenation, so byte-at-a-time work has no spelling otherwise.
 void   *rt_ptr_add(void *ptr, int64_t delta);
+
+// ── Structs by value ────────────────────────────────────────────────
+// A struct of numbers crosses the boundary by value: the struct of C and
+// the struct of Mire have the same shape, so the compiler hands the fields
+// over one by one instead of passing the address of the object.
+typedef struct {
+    int64_t first;
+    int64_t second;
+} rt_ffi_pair;
+
+int64_t rt_ffi_pair_sum(rt_ffi_pair pair);
 
 // ── Raw memory readers (little-endian) ──────────────────────────────
 // Used by FFI bindings to decode C structs (SDL_Event, SDL_Rect, ...).
@@ -619,6 +661,45 @@ void rt_check_bounds_i64(int64_t index, int64_t len, int64_t line, int64_t col, 
 void *rt_closure_env_alloc(int64_t size);
 void  rt_closure_env_free(void *env);
 
+// ── The unwinding ─────────────────────────────────────────────────────
+//
+// A build that aborts on a panic uses none of this. A build that unwinds
+// registers every scope that owns values, so a panic releases them on the
+// way out, and a catcher may take the panic back instead of the process
+// ending.
+//
+// The strategy is what the entry point tells the runtime when the program
+// starts: 0 = abort, 1 = unwind.
+void   rt_set_panic_strategy(int64_t unwind);
+int64_t rt_panic_unwinding(void);
+
+// The frames of the scopes that own values. `cleanup` releases what the
+// scope holds; `ctx` is the table of slots those values live in.
+void   rt_unwind_push(void (*cleanup)(void *), void *ctx);
+void   rt_unwind_pop(void);
+void   rt_unwind_pop_n(int64_t count);
+int64_t rt_unwind_depth_now(void);
+
+// Run the cleanups of the frames above the catcher and hand the panic to it.
+// The answer is 1 when a catcher took the panic, and 0 when there was none.
+int64_t rt_unwind_run(const char *message);
+
+// The catcher. `rt_catch_begin` opens one and answers the buffer the program
+// hands to `setjmp`: the jump comes back to the frame that called it, so the
+// `setjmp` has to happen there and not in the runtime. `rt_catch_state`
+// answers whether a panic came back: the value the `setjmp` answers is
+// undefined once the jump has come back, so the program asks the runtime
+// instead. `rt_catch_end` closes the catcher that is open and answers the
+// message of the panic, or null when there was none.
+void       *rt_catch_begin(void);
+int64_t     rt_catch_state(void);
+const char *rt_catch_end(int64_t caught);
+void        rt_catch_close_top(void);
+
+// The message of the panic being unwound.
+void        rt_panic_set_message(const char *message);
+const char *rt_panic_message(void);
+
 // ═══════════════════════════════════════════════════════════════════════
 //  10. I/O helpers
 // ═══════════════════════════════════════════════════════════════════════
@@ -661,6 +742,10 @@ void rt_runtime_write_panic_location(const char *message, int64_t line,
                                      int64_t column, const char *file);
 void rt_runtime_write_panic_message(const char *message, int use_unknown_fallback);
 void   *rt_get_args(int argc, char **argv);
+// The arguments of the program itself, from the capture the entry point made.
+// Returns an empty list when the program was started without a runtime (a
+// freestanding build) or before the capture happened.
+void   *rt_process_args(void);
 char   *rt_time_elapsed_ms_str(int64_t start_ns);
 // start_ms must come from rt_cpu_time_ms().
 char   *rt_cpu_elapsed_ms_str(int64_t start_ms);
@@ -693,6 +778,14 @@ bool rt_random_fill(void *buffer, int64_t length);
 // The runtime's heap, for the built-ins that ask for memory directly.
 void *rt_alloc(int64_t size);
 void  rt_free(void *ptr);
+// ── Box allocator statistics ───────────────────────────────────────────────
+// A box of the language lives on the runtime heap: `own::(x) :T` allocates
+// there and the release of the box frees there. The counts are what let a
+// test see a box leave the heap — a box that is released once is released
+// once, not twice and not never.
+int64_t rt_box_alloc_count(void);
+int64_t rt_box_free_count(void);
+int64_t rt_box_live_count(void);
 
 // ═══════════════════════════════════════════════════════════════════════
 //  11. Byte / text helpers
@@ -713,5 +806,24 @@ int64_t rt_thread_spawn_closure(void *fn_ptr, void *env_ptr);
 // Wait for a thread to end. The value it returned is written to
 // `ret_storage` when there is somewhere to write it.
 int64_t rt_thread_join(int64_t tid, void *ret_storage);
+
+// ═══════════════════════════════════════════════════════════════════════
+//   13. Atomic cells
+//
+//  A cell is a lock and a payload. The lock is what makes a read of the cell
+//  and a write of it indivisible, so two threads cannot see half of a write.
+//  The cell is a handle: the address never changes, so a cell can be handed
+//  to a thread without copying the payload. The cell is shared, so it counts
+//  its holders and frees itself when the last one lets go of it.
+// ═══════════════════════════════════════════════════════════════════════
+
+void *rt_atomic_new_i64(int64_t value);
+void *rt_atomic_new_f64(double value);
+int64_t rt_atomic_load_i64(void *cell);
+double rt_atomic_load_f64(void *cell);
+void rt_atomic_store_i64(void *cell, int64_t value);
+void rt_atomic_store_f64(void *cell, double value);
+void rt_atomic_retain(void *cell);
+void rt_atomic_release(void *cell);
 
 #endif // MIRE_RUNTIME_H

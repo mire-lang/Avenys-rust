@@ -12,7 +12,13 @@ int64_t rt_io_clear(int64_t selector) {
 }
 
 int64_t rt_io_fd(int64_t selector) {
-    return (selector == 2) ? 2 : 1;
+    // The selectors are the ones the platform layer documents: 1 is the
+    // standard output, 2 is the standard error and 3 is the standard input.
+    // The descriptor of the standard input was the descriptor of the
+    // standard output, and a program that asked for it got the wrong one.
+    if (selector == 2) return 2;
+    if (selector == 3) return 0;
+    return 1;
 }
 
 static void write_diagnostic_text(const char *text) {

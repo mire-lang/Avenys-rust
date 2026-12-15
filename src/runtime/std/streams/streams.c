@@ -5,6 +5,16 @@
 // then crashes still has the line on the terminal, and a program that
 // writes from two threads does not interleave inside libc's buffer.
 //
+// The selectors are the ones the platform layer documents: 1 is the
+// standard output, 2 is the standard error and 3 is the standard input.
+// A write to the standard input is refused — there is nothing to write to —
+// and a selector that is not one of the three is refused as well: the
+// answer of a refused write is -1, and the caller is told.
+//
+// A write writes everything or says that it did not. The descriptor may
+// accept fewer bytes than the program gave it, and the write goes on with
+// the bytes that are left.
+//
 // The error flags are per thread. A stream that failed for one thread is
 // not failed for the others: the flag answers "did my last write work",
 // and that is a question about the thread that asked it.
@@ -45,17 +55,35 @@ extern uint32_t wasi_fd_read(uint32_t fd, const WasiCiovec *iovs, size_t count,
 static MIRE_TLS int stream_error_flags[2];
 
 int64_t rt_stream_write(int64_t selector, const void *buffer, int64_t length) {
-    if ((!buffer && length != 0) || length < 0) return -1;
+    if (length < 0) return -1;
+    if (length == 0) return 0;
+    if (!buffer) return -1;
     int stream_index = selector == 2 ? 1 : 0;
-    uint32_t descriptor = selector == 2 ? 2 : 1;
-    WasiIovec iov = { buffer, (size_t)length };
-    size_t bytes_written = 0;
-    uint32_t error = wasi_fd_write(descriptor, &iov, 1, &bytes_written);
-    if (error != 0) {
-        stream_error_flags[stream_index] = 1;
-        return -1;
+    uint32_t descriptor;
+    if (selector == 1) descriptor = 1;
+    else if (selector == 2) descriptor = 2;
+    else return -1; // the standard input is read, and the rest is not a stream
+
+    const char *cursor = (const char *)buffer;
+    size_t left = (size_t)length;
+    while (left > 0) {
+        WasiIovec iov = { cursor, left };
+        size_t bytes_written = 0;
+        uint32_t error = wasi_fd_write(descriptor, &iov, 1, &bytes_written);
+        if (error != 0) {
+            stream_error_flags[stream_index] = 1;
+            return -1;
+        }
+        if (bytes_written == 0) {
+            // The host accepted nothing: the write goes on with the same
+            // bytes forever, and that is not a write.
+            stream_error_flags[stream_index] = 1;
+            return -1;
+        }
+        cursor += bytes_written;
+        left -= bytes_written;
     }
-    return (int64_t)bytes_written;
+    return length;
 }
 
 int64_t rt_stream_error(int64_t selector) {
@@ -90,15 +118,35 @@ int64_t rt_stream_is_tty(void) { return -1; }
 static MIRE_TLS int stream_error_flags[2];
 
 int64_t rt_stream_write(int64_t selector, const void *buffer, int64_t length) {
-    if ((!buffer && length != 0) || length < 0) return -1;
+    if (length < 0) return -1;
+    if (length == 0) return 0;
+    if (!buffer) return -1;
     int stream_index = selector == 2 ? 1 : 0;
-    int descriptor = selector == 2 ? STDERR_FILENO : STDOUT_FILENO;
-    ssize_t written = write(descriptor, buffer, (size_t)length);
-    if (written < 0) {
-        stream_error_flags[stream_index] = 1;
-        return -1;
+    int descriptor;
+    if (selector == 1) descriptor = STDOUT_FILENO;
+    else if (selector == 2) descriptor = STDERR_FILENO;
+    else return -1; // the standard input is read, and the rest is not a stream
+
+    // The descriptor may accept fewer bytes than the program gave it, and
+    // the write goes on with the bytes that are left: a write that wrote
+    // half of a line and said nothing about it was not a write.
+    const char *cursor = (const char *)buffer;
+    size_t left = (size_t)length;
+    while (left > 0) {
+        ssize_t written = write(descriptor, cursor, left);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            stream_error_flags[stream_index] = 1;
+            return -1;
+        }
+        if (written == 0) {
+            stream_error_flags[stream_index] = 1;
+            return -1;
+        }
+        cursor += written;
+        left -= (size_t)written;
     }
-    return (int64_t)written;
+    return length;
 }
 
 int64_t rt_stream_error(int64_t selector) {

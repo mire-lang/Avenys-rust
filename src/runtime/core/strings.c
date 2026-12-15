@@ -228,12 +228,26 @@ char *rt_bool_to_string(int64_t value) {
     return rt_managed_from_slice(value ? "true" : "false", value ? 4 : 5);
 }
 
+// The text of a number of floating point.
+//
+// The shortest text that reads back as the same number. `%g` has six
+// significant digits and the rest of the number was lost:
+// 1.23456789012345 was printed as 1.23457, and a program that read the text
+// back got a different number. The formatter tries the precisions from one
+// to seventeen and keeps the first whose text reads back as the same
+// number.
 char *rt_f64_to_string(double value) {
-    return rt_managed_printf_f64("%g", value);
+    char buf[64];
+    int length = rt_format_f64(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_f32_to_string(float value) {
-    return rt_managed_printf_f64("%g", (double)value);
+    char buf[64];
+    int length = rt_format_f32(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_i128_to_string(i128_t value) {
@@ -473,7 +487,8 @@ char *rt_strings_split_list(const char *input, const char *delimiter) {
         void *list = rt_list_create(1, 8);
         if (!list) return NULL;
         char *copy = rt_managed_from_cstr(input);
-        if (copy) list = rt_list_push_ptr(list, copy);
+        // The copy belongs to the list: the list gives it back when it dies.
+        if (copy) list = rt_list_push_ptr_owned(list, copy);
         return (char *)list;
     }
     size_t count = 1;
@@ -487,13 +502,13 @@ char *rt_strings_split_list(const char *input, const char *delimiter) {
     while ((match = strstr(cursor, delimiter)) != NULL) {
         size_t seg_len = (size_t)(match - seg_start);
         char *copy = rt_managed_from_slice(seg_start, seg_len);
-        if (copy) list = rt_list_push_ptr(list, copy);
+        if (copy) list = rt_list_push_ptr_owned(list, copy);
         seg_start = match + delim_len;
         cursor = seg_start;
     }
     size_t tail_len = input_len - (size_t)(seg_start - input);
     char *tail = rt_managed_from_slice(seg_start, tail_len);
-    if (tail) list = rt_list_push_ptr(list, tail);
+    if (tail) list = rt_list_push_ptr_owned(list, tail);
     return (char *)list;
 }
 
@@ -541,6 +556,22 @@ void *rt_get_args(int argc, char **argv) {
         list = rt_list_push_ptr(list, copy);
     }
     return list;
+}
+
+// The arguments of the program itself.
+//
+// The entry point captured argc/argv before the user code ran, so this is the
+// command line the program was started with — even when /proc is not mounted
+// and even when the program was started by another program. A program that
+// was not started through the generated entry point (a shared library loaded
+// by a host) has no capture, and the answer is an empty list.
+void *rt_process_args(void) {
+    int argc = (int)rt_startup_argc();
+    char **argv = rt_startup_argv();
+    if (!argv || argc <= 0) {
+        return rt_list_create(4, 8);
+    }
+    return rt_get_args(argc, argv);
 }
 
 char **rt_build_argv(const char *cmd, void *args_vec, int64_t *argc_out) {
@@ -613,21 +644,24 @@ char *rt_strings_strip(const char *s) { return rt_strings_trim(s); }
 
 void *rt_strings_split(const char *s, const char *sep) {
     void *list = rt_list_create(8, 8);
-    if (!s || !sep || !*sep) { list = rt_list_push_ptr(list, rt_managed_from_slice(s ? s : "", s ? str_byte_len(s) : 0)); return list; }
+    // Every piece is a copy the runtime made for the list, and the list owns
+    // it: a copy that the list counted a reference for was never given back,
+    // and the piece stayed in the arena until the program ended.
+    if (!s || !sep || !*sep) { list = rt_list_push_ptr_owned(list, rt_managed_from_slice(s ? s : "", s ? str_byte_len(s) : 0)); return list; }
     size_t sep_len = strlen(sep);
     size_t s_len = str_byte_len(s);
     const char *p = s;
     while (*p) {
         const char *found = strstr(p, sep);
         if (!found) {
-            list = rt_list_push_ptr(list, rt_managed_from_slice(p, s_len - (p - s)));
+            list = rt_list_push_ptr_owned(list, rt_managed_from_slice(p, s_len - (p - s)));
             break;
         }
-        list = rt_list_push_ptr(list, rt_managed_from_slice(p, found - p));
+        list = rt_list_push_ptr_owned(list, rt_managed_from_slice(p, found - p));
         p = found + sep_len;
     }
     if (s_len >= sep_len && memcmp(s + s_len - sep_len, sep, sep_len) == 0) {
-        list = rt_list_push_ptr(list, rt_managed_from_slice("", 0));
+        list = rt_list_push_ptr_owned(list, rt_managed_from_slice("", 0));
     }
     return list;
 }

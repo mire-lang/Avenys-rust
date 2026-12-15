@@ -211,11 +211,42 @@ int mire_rehash(MireDict *dict, int64_t bucket_cap) {
 }
 
 int mire_resize_storage(MireDict *dict, int64_t new_cap) {
-    uint8_t *new_key = (uint8_t *)rt_realloc(dict->key_storage, new_cap * dict->key_size);
-    uint8_t *new_val = (uint8_t *)rt_realloc(dict->value_storage, new_cap * dict->value_size);
-    MireDictEntry *new_entries = (MireDictEntry *)rt_realloc(
-        dict->entries, new_cap * (int64_t)sizeof(MireDictEntry));
-    if (!new_key || !new_val || !new_entries) return 0;
+    // The resize has to be all or nothing.
+    //
+    // The three blocks were grown one after the other with `realloc`, and a
+    // failure in the second or the third left the map with the pointers of
+    // the blocks that had already been moved: `realloc` gives the old block
+    // back when it cannot grow it, and it takes the old block away when it
+    // can. The map read memory that had been given back, and the block that
+    // had been moved was never freed.
+    //
+    // The new blocks are allocated first, the old ones are copied into them,
+    // and the old ones are released at the very end: a failure gives the map
+    // back exactly what it had, and the map is never left pointing into a
+    // block that is gone.
+    int64_t old_cap = dict->cap;
+    size_t key_bytes = (size_t)(old_cap * dict->key_size);
+    size_t value_bytes = (size_t)(old_cap * dict->value_size);
+    size_t entry_bytes = (size_t)(old_cap * (int64_t)sizeof(MireDictEntry));
+
+    uint8_t *new_key = (uint8_t *)rt_malloc((int64_t)(new_cap * dict->key_size));
+    uint8_t *new_val = (uint8_t *)rt_malloc((int64_t)(new_cap * dict->value_size));
+    MireDictEntry *new_entries = (MireDictEntry *)rt_malloc(
+        (int64_t)(new_cap * (int64_t)sizeof(MireDictEntry)));
+    if (!new_key || !new_val || !new_entries) {
+        free(new_key);
+        free(new_val);
+        free(new_entries);
+        return 0;
+    }
+
+    if (key_bytes) memcpy(new_key, dict->key_storage, key_bytes);
+    if (value_bytes) memcpy(new_val, dict->value_storage, value_bytes);
+    if (entry_bytes) memcpy(new_entries, dict->entries, entry_bytes);
+
+    free(dict->key_storage);
+    free(dict->value_storage);
+    free(dict->entries);
     dict->key_storage = new_key;
     dict->value_storage = new_val;
     dict->entries = new_entries;

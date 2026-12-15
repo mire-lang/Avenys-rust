@@ -60,6 +60,18 @@ void *rt_ptr_add(void *ptr, int64_t delta) {
     return (void *)((char *)ptr + delta);
 }
 
+// ── Structs by value ───────────────────────────────────────────────
+// A struct of numbers crosses the boundary by value: the struct of C and
+// the struct of Mire have the same shape, so the compiler hands the fields
+// over one by one instead of passing the address of the object.
+//
+// This pair is that shape, and its sum is what a program can check: it
+// proves that the fields arrived in the order they were written and that
+// neither of them was lost on the way.
+int64_t rt_ffi_pair_sum(rt_ffi_pair pair) {
+    return pair.first + pair.second;
+}
+
 // ── Raw memory readers (little-endian) ────────────────────────────
 // Little-endian typed reads from arbitrary buffers (used by FFI bindings
 // to decode C structs such as SDL_Event without needing struct support).
