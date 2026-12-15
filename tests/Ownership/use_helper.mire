@@ -1,0 +1,12 @@
+// A module that hands a value straight back.
+//
+// The test file builds a value here and hands it over through a `use!` call.
+// The function that receives it has a parameter of a type that does not have
+// a single owner — a string — so nothing records the local as moved into the
+// call, and the escape bookkeeping of the caller is the only thing that can
+// keep it alive.
+
+load mire::vec
+load mire::str
+
+pub fn keep_text: (text :str) :str { return text }

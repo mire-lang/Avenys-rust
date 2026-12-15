@@ -1,6 +1,7 @@
 // Ownership family: a borrow is used while the owner remains valid.
 load mire::vec
 load mire::str
+load! /tests/Ownership/use_helper
 
 @[test]
 pub fn borrowed_string_is_readable: () :bool {
@@ -199,4 +200,149 @@ pub fn string_returned_from_a_branch_survives: () :bool {
     set value = string_from_branch()
     set churn = str::concat("churn-", "branch")
     return value == "branch-scope" && str::len(value) == 12
+}
+
+// ── the release at the end of a scope ──────────────────────────────────────
+//
+// A local is released when the scope that holds it ends. The slot of a local
+// is one stack slot for the whole function, so the release of a local that
+// was declared inside a conditional branch runs again on the next iteration
+// of the loop around it — on the iterations where the branch did not run and
+// the local was never bound. The second release landed on storage the
+// allocator had already given back, and the runtime ended the process with
+// `double free detected in tcache 2`.
+//
+// The release empties the slot now, so the release that runs again finds
+// nothing to free.
+
+@[test]
+pub fn vector_in_a_branch_of_a_loop_is_released_once: () :bool {
+    // The branch runs on the first iteration only. The release at the end of
+    // the loop body runs on all of them.
+    set index = 0 :i64 mut
+    set count = 0 :i64 mut
+    while index < 32 {
+        if index == 0 {
+            set values = [index] :vec[i64] mut
+            set count = vec::len(values)
+        }
+        set index += 1
+    }
+    return count == 1
+}
+
+@[test]
+pub fn string_in_a_branch_of_a_loop_is_released_once: () :bool {
+    // The same, with a string. The string is kept by a second name, so the
+    // release of the first one leaves it alive — a release that runs twice
+    // takes the count of the second holder with it.
+    set index = 0 :i64 mut
+    set kept = "" :str mut
+    while index < 32 {
+        if index == 0 {
+            set value = str::concat("held-" str::from::i64(index))
+            set kept = value
+        }
+        // The allocation after the release takes the block back, so a release
+        // that ran twice shows up as a damaged string instead of surviving by
+        // allocator luck.
+        set churn = str::concat("churn-" str::from::i64(index))
+        set index += 1
+    }
+    return kept == "held-0"
+}
+
+@[test]
+pub fn a_local_in_a_branch_that_never_runs_is_released_once: () :bool {
+    // The branch never runs, so the local is never bound. The release at the
+    // end of the loop body finds an empty slot.
+    set index = 0 :i64 mut
+    while index < 32 {
+        if index == 1000 {
+            set values = [index] :vec[i64] mut
+        }
+        set index += 1
+    }
+    return true
+}
+
+// A function that returns from inside a loop. The local of the loop body is
+// released on the way out, and the return path releases it as well: the
+// value was freed twice, and the runtime ended the process with `double free
+// detected in tcache 2`.
+fn returns_from_inside_a_loop: (limit :i64) :i64 {
+    set index = 0 :i64 mut
+    while index < limit {
+        set values = [index] :vec[i64] mut
+        return index
+    }
+    return -1
+}
+
+@[test]
+pub fn a_return_from_inside_a_loop_releases_once: () :bool {
+    set answer = returns_from_inside_a_loop(4)
+    return answer == 0
+}
+
+// ── the escape bookkeeping and the `use!` wrapper ──────────────────────────
+//
+// A local that the return expression reads has escaped to the caller: the
+// caller holds it now, and releasing it here would leave the caller with a
+// pointer to freed storage.
+//
+// The bookkeeping did not look inside the `use!` wrapper. A call into a
+// module that hands a local back — `return use! module::keep(local)` —
+// therefore looked like a call that reads nothing, and the local was
+// released at the end of the scope. The caller was left with a pointer to
+// storage the allocator had already given back.
+//
+// The shape that shows it is a string. A string is not a value with a single
+// owner, so nothing records the local as moved into the call either: the
+// escape bookkeeping is the only thing that can keep it alive. The string
+// here is one the managed allocator owns, so its release really frees it.
+
+fn hand_back_through_a_use_call: () :str {
+    set value = str::substr("a-value" 0 7)
+    return use! use_helper::keep_text(value)
+}
+
+@[test]
+pub fn a_string_returned_through_a_use_call_survives: () :bool {
+    set value = hand_back_through_a_use_call()
+    // Churn the allocator so a released block is reused and the damage shows
+    // instead of surviving by allocator luck.
+    set churn = str::concat("churn-", "after")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat(churn str::from::i64(i))
+        set i += 1
+    }
+    return value == "a-value" && str::len(value) == 7
+}
+
+// ── the parameter decides whether a call moves the value ───────────────────
+//
+// A string counts its holders, so a call that takes it by value does not take
+// the ownership over: the callee lets go of its own holder when it returns,
+// and the caller keeps its binding.
+
+fn read_a_string: (text :str) :i64 { return str::len(text) }
+
+@[test]
+pub fn a_string_passed_by_value_stays_with_the_caller: () :bool {
+    set text = str::concat("counted", "-holder")
+    set length = read_a_string(text)
+    // The binding is still usable, and it still holds the text it held.
+    return length == 14
+        && text == "counted-holder"
+        && str::len(text) == 14
+}
+
+@[test]
+pub fn a_string_bound_to_another_name_stays_with_both: () :bool {
+    // Two names for one string are two holders, and the runtime counts them.
+    set text = str::concat("two", "-holders")
+    set other = text
+    return text == "two-holders" && other == "two-holders"
 }

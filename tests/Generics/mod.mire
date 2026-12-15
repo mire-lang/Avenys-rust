@@ -15,6 +15,14 @@ fn pick_second[T, U]: (a :T, b :U) :U {
     return b
 }
 
+// A generic function whose name carries a namespace. The declaration keeps
+// the `::` of its spelling and the call carries the same path with a `.`
+// between the segments, so the compiler has to find the declaration through
+// both spellings.
+fn show::value[T]: (value :T) :T {
+    return value
+}
+
 @[test]
 pub fn test_inferred_generic: () :bool {
     set copied = identity(40 + 1)
@@ -39,4 +47,13 @@ pub fn test_swap: () :bool {
 
     // Multiple type parameters select the second at each call site
     return from_int == 20 && from_str == 42
+}
+
+@[test]
+pub fn test_namespaced_generic: () :bool {
+    set from_int = show::value(40 + 1)
+    set from_str = show::value("mire")
+
+    // The copy of the generic is made per concrete type
+    return from_int == 41 && from_str == "mire"
 }

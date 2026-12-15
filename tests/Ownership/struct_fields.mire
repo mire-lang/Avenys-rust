@@ -1,0 +1,137 @@
+// The fields of a struct are values the aggregate keeps.
+//
+// A constructor allocates the aggregate and stores the pointers it was given
+// into it. The local that holds one of those values must not release it at
+// the end of its scope: the aggregate would point at storage the allocator
+// had already given back, and the program would read freed memory.
+//
+// The values are escaped and not moved. A struct is a value, and a value may
+// be copied — `set other = bundle` copies the aggregate, and so does a call
+// that takes the struct by value — so the constructor cannot be the one owner
+// of the values it stores. The local keeps them alive and the scope does not
+// release them.
+//
+// The cost is that the values are not released at all. The ownership
+// documentation says so, and it is the honest description of what the
+// compiler does with a struct field today.
+
+load mire::vec
+load mire::str
+
+pub struct Bundle {
+    pub name :str
+    pub values :vec[i64]
+}
+
+// A function that builds a struct out of values it owns and hands it back.
+// The scope of the function ends before the caller reads the fields.
+fn build: (text :&str) :Bundle {
+    set name = str::concat(text "!")
+    set values = [] :vec[i64] mut
+    set values = vec::push::i64(values 1)
+    set bundle = Bundle(name values)
+    return bundle
+}
+
+@[test]
+pub fn a_string_in_a_struct_survives_the_scope_of_its_owner: () :bool {
+    set bundle = build("hello")
+    // Churn the allocator so a released block is reused and the damage shows
+    // instead of surviving by allocator luck.
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    // Before the fix the string was released with the scope that owned it, and
+    // the field of the struct pointed at freed storage: the answer came back
+    // empty.
+    return bundle.name == "hello!" && str::len(bundle.name) == 6
+}
+
+@[test]
+pub fn a_vector_in_a_struct_survives_the_scope_of_its_owner: () :bool {
+    set bundle = build("hello")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return vec::len(bundle.values) == 1 && vec::get::i64(bundle.values 0) == 1
+}
+
+@[test]
+pub fn a_vector_in_a_struct_is_not_released_twice: () :bool {
+    // The owner of the vector is released at the end of its scope, and the
+    // struct holds the same storage. Releasing it twice would take the
+    // storage the allocator had already given back, and the runtime would
+    // end the process with `double free detected in tcache 2`.
+    set values = [] :vec[i64] mut
+    set values = vec::push::i64(values 7)
+    set bundle = Bundle("kept" values)
+    set i = 0 :i64 mut
+    while i < 64 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return vec::len(bundle.values) == 1 && vec::get::i64(bundle.values 0) == 7
+}
+
+@[test]
+pub fn the_owner_of_a_field_keeps_its_value: () :bool {
+    // The field is borrowed from the value the constructor was given, so the
+    // owner of that value keeps it and may still use it.
+    set name = str::concat("owner", "-kept")
+    set values = [] :vec[i64] mut
+    set bundle = Bundle(name values)
+    // Churn the allocator so a released block is reused and the damage shows
+    // instead of surviving by allocator luck.
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return name == "owner-kept" && bundle.name == "owner-kept"
+}
+
+@[test]
+pub fn a_rebound_owner_does_not_release_the_value_the_struct_holds: () :bool {
+    // The owner is rebound after the struct was built. The rebind must not
+    // release the old value: the struct still points at it.
+    set name = str::concat("first", "-value") :str mut
+    set values = [] :vec[i64] mut
+    set bundle = Bundle(name values)
+    set name = str::concat("second", "-value")
+    return bundle.name == "first-value" && name == "second-value"
+}
+
+// The payload of an enum variant is held the same way: the tagged aggregate
+// keeps the pointers it was given.
+pub enum Choice {
+    Text(value :str)
+    Number(value :i64)
+}
+
+fn choose: (text :&str) :Choice {
+    set value = str::concat(text "?")
+    set choice = Choice.Text(value)
+    return choice
+}
+
+@[test]
+pub fn a_string_in_an_enum_variant_survives_the_scope_of_its_owner: () :bool {
+    set choice = choose("answer")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    set found = false :bool mut
+    match choice {
+        Choice.Text(value) => {
+            if value == "answer?" { set found = true }
+        }
+        _ => { set found = false }
+    }
+    return found
+}

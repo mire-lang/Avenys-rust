@@ -1,0 +1,182 @@
+// Threads family: a thread of the program's own, and the cell that carries
+// a value between two of them.
+//
+// The thread is the compiler's own `thread::spawn`. The machine wants a
+// plain function pointer and a Mire closure is a function reference
+// together with an environment the compiler allocates, so the compiler is
+// the one that puts the two together. The body of the thread is a closure
+// with no parameters, and it answers a number: that number is what the
+// join hands back.
+//
+// The cell is the way to share a value. A reference cannot cross from one
+// thread to another: the stack of the function that started the thread may
+// be gone by the time the other thread reads it. The cell lives on the heap
+// and has a lock of its own, so a read of it and a write of it cannot
+// happen at the same time as another thread's read or write.
+
+load mire::pal::thread
+load mire::str
+
+@[test]
+pub fn a_thread_that_answers_a_number_gives_it_back: () :bool {
+    set worker = thread::spawn(() => {
+        return 42
+    })
+    set answer = thread::join(worker)
+    return answer == 42
+}
+
+@[test]
+pub fn a_thread_that_captures_a_value_keeps_it: () :bool {
+    // The capture travels in the environment of the closure, which lives on
+    // the heap: the thread has a copy of the number, not a reference into
+    // the stack of the function that started it.
+    set number = 7
+    set worker = thread::spawn(() => {
+        return number
+    })
+    set answer = thread::join(worker)
+    return answer == 7
+}
+
+@[test]
+pub fn a_thread_that_calls_a_function_answers_with_the_call: () :bool {
+    set worker = thread::spawn(() => {
+        set doubled = twice(21)
+        return doubled
+    })
+    set answer = thread::join(worker)
+    return answer == 42
+}
+
+fn twice: (number :i64) :i64 {
+    return number * 2
+}
+
+@[test]
+pub fn a_named_function_can_be_the_body_of_a_thread: () :bool {
+    set worker = thread::spawn(worker_body)
+    set answer = thread::join(worker)
+    return answer == 21
+}
+
+fn worker_body: () :i64 {
+    return 21
+}
+
+@[test]
+pub fn a_cell_carries_a_number_from_a_thread_to_the_program: () :bool {
+    set cell = mire::pal::thread::atomic::new::i64(0)
+    set worker = thread::spawn(() => {
+        mire::pal::thread::atomic::store::i64(cell 42)
+        return 0
+    })
+    set answer = thread::join(worker)
+    return answer == 0 && mire::pal::thread::atomic::load::i64(cell) == 42
+}
+
+@[test]
+pub fn a_cell_carries_a_number_from_the_program_to_a_thread: () :bool {
+    set cell = mire::pal::thread::atomic::new::i64(7)
+    set worker = thread::spawn(() => {
+        set read = mire::pal::thread::atomic::load::i64(cell)
+        mire::pal::thread::atomic::store::i64(cell read + 1)
+        return read
+    })
+    set answer = thread::join(worker)
+    return answer == 7 && mire::pal::thread::atomic::load::i64(cell) == 8
+}
+
+@[test]
+pub fn a_cell_of_a_fraction_keeps_its_value: () :bool {
+    set cell = mire::pal::thread::atomic::new::f64(1.5)
+    set worker = thread::spawn(() => {
+        mire::pal::thread::atomic::store::f64(cell 2.5)
+        return 0
+    })
+    set answer = thread::join(worker)
+    return answer == 0 && mire::pal::thread::atomic::load::f64(cell) == 2.5
+}
+
+@[test]
+pub fn a_cell_can_be_handed_to_a_function_of_the_program: () :bool {
+    // The cell is a handle: it can travel to a function as an argument, the
+    // same way any other value does.
+    set cell = mire::pal::thread::atomic::new::i64(0)
+    set worker = thread::spawn(() => {
+        return bump(cell 21)
+    })
+    set answer = thread::join(worker)
+    return answer == 21 && mire::pal::thread::atomic::load::i64(cell) == 21
+}
+
+fn bump: (cell :atomic[i64], amount :i64) :i64 {
+    mire::pal::thread::atomic::store::i64(cell amount)
+    return amount
+}
+
+@[test]
+pub fn several_threads_run_one_after_another: () :bool {
+    set total = 0 mut
+    set index = 0 mut
+    while index < 4 {
+        set current = index
+        set worker = thread::spawn(() => {
+            return (current + 1) * 10
+        })
+        set total += thread::join(worker)
+        set index += 1
+    }
+    return total == 100
+}
+
+@[test]
+pub fn a_thread_that_writes_a_cell_many_times_leaves_the_last_value: () :bool {
+    set cell = mire::pal::thread::atomic::new::i64(0)
+    set worker = thread::spawn(() => {
+        set index = 0 mut
+        while index < 64 {
+            mire::pal::thread::atomic::store::i64(cell index)
+            set index += 1
+        }
+        return 0
+    })
+    set answer = thread::join(worker)
+    return answer == 0 && mire::pal::thread::atomic::load::i64(cell) == 63
+}
+
+// The strings of two threads.
+//
+// The allocator is shared state: the place in the arena, the lists of the
+// free blocks and the counters. Two threads that make strings at the same
+// time grew the arena at the same time — the second thread was given the
+// bytes the first one had reserved for its own string — and the string of
+// the first thread came back with the bytes of the second one. The program
+// died in the middle of it.
+fn make_strings: (count :i64) :i64 {
+    set index = 0 :i64 mut
+    set total = 0 :i64 mut
+    while index < count {
+        set text = "a string that is made in a thread " + str::from::i64(index)
+        set total += str::len(text)
+        set index += 1
+    }
+    return total
+}
+
+@[test]
+pub fn two_threads_that_make_strings_keep_their_own: () :bool {
+    // The expected total is the one the same loop gives on one thread: the
+    // two threads must give that number as well, and they must both come
+    // back.
+    set expected = make_strings(2000)
+    set first = thread::spawn(() => {
+        return make_strings(2000)
+    })
+    set second = thread::spawn(() => {
+        return make_strings(2000)
+    })
+    set one = thread::join(first)
+    set two = thread::join(second)
+    return one == expected && two == expected
+}

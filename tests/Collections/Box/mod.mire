@@ -1,15 +1,174 @@
-// Verifies the generic Box-shaped record and field access. The compiler's
-// documented `box(value)` allocator is not currently registered as a Mire
-// builtin, so this test deliberately exercises the supported generic record
-// path and keeps that missing allocator visible to a dedicated regression.
-pub struct Box[T] {
-    value :T
+// The heap box: a pointer-sized value that owns what it holds.
+//
+// The compiler lowers `own::(x) :T` to a real allocation, `*b` reads the
+// payload back, and the scope exit releases the box. The fixture that used to
+// live here exercised the generic `Box[T]` record instead, because the
+// allocator did not exist yet.
+load mire::str
+load mire::vec
+
+// The heap of the boxes is counted by the runtime, so a test can see a box
+// leave it.
+extern fn rt_box_alloc_count: () :i64 lib "c"
+extern fn rt_box_free_count: () :i64 lib "c"
+extern fn rt_box_live_count: () :i64 lib "c"
+
+@[test]
+pub fn box_allocates_and_reads: () :bool {
+    set b = own::(42) :i64
+    return *b == 42
 }
 
 @[test]
-pub fn box_constructs_and_reads: () :bool {
-    set boxed = Box[i64](42)
-    set observed = boxed.value
-    if observed != 42 { return false }
-    return observed == boxed.value
+pub fn box_ascription_allocates: () :bool {
+    set b = 42 :box
+    return *b == 42
+}
+
+@[test]
+pub fn a_value_ascribed_to_a_box_is_put_in_one: () :bool {
+    // The ascription of a *value* is a boxing step as well: the value goes
+    // into the heap, and the box is a handle to it. Before the fix the
+    // ascription of an identifier only annotated it, and the binding held a
+    // value that claimed to be a box without being one: reading the payload
+    // read memory that was never allocated.
+    set value = 42 :i64
+    set b = (value :box)
+    return *b == 42
+}
+
+@[test]
+pub fn a_value_ascribed_to_a_box_owns_its_payload: () :bool {
+    // The payload of the box is a vector: the box owns it, and reading it
+    // back gives the vector itself.
+    set values = [] :vec[i64] mut
+    set values = vec::push::i64(values 7)
+    set boxed = (values :box[vec[i64]])
+    set inner = *boxed
+    return vec::len(inner) == 1 && vec::get::i64(inner 0) == 7
+}
+
+@[test]
+pub fn box_payload_is_written_through: () :bool {
+    set b = own::(0) :i64
+    set *b = 7
+    return *b == 7
+}
+
+@[test]
+pub fn box_of_a_string_keeps_the_payload: () :bool {
+    set b = own::(str::copy("boxed")) :str
+    set observed = *b
+    // Churn the allocator so a released block would be reused and the damage
+    // would show instead of surviving by allocator luck.
+    set noise = str::concat("churn-", "after")
+    return observed == "boxed"
+}
+
+@[test]
+pub fn two_boxes_hold_independent_payloads: () :bool {
+    set first = own::(1) :i64
+    set second = own::(2) :i64
+    set *first = 10
+    return *first == 10 && *second == 2
+}
+
+@[test]
+pub fn dropped_box_is_released_once: () :bool {
+    // The counters of the runtime see the blocks of the heap of the boxes: one
+    // allocation for the box, one release for it, and nothing alive in between.
+    set live_before = rt_box_live_count()
+    set b = own::(5) :i64
+    set live_with_box = rt_box_live_count()
+    drop::(b)
+    set live_after = rt_box_live_count()
+
+    // The box is gone, and it went once: a release twice would take the count
+    // below the one it had before the box existed.
+    return live_with_box == live_before + 1 && live_after == live_before
+}
+
+// A box has one owner at a time. A function that takes it by value owns it
+// from the call on, and the caller must not release it again.
+fn release_the_box: (b :box[i64]) { drop::(b) }
+
+fn identity: (b :box[i64]) :box[i64] { return b }
+
+@[test]
+pub fn box_moved_into_a_function_is_released_once: () :bool {
+    // The function releases the box. The caller does not own it any more, so
+    // a release on its side would free the block a second time.
+    set live_before = rt_box_live_count()
+    set b = own::(11) :i64
+    set live_with_box = rt_box_live_count()
+    release_the_box(b)
+    set live_after = rt_box_live_count()
+    return live_with_box == live_before + 1 && live_after == live_before
+}
+
+@[test]
+pub fn box_returned_by_a_function_belongs_to_the_caller: () :bool {
+    // The box goes into the function and comes back out of it. The caller
+    // owns the answer, and the box is alive exactly once.
+    set live_before = rt_box_live_count()
+    set b = own::(12) :i64
+    set answer = identity(b)
+    set live_with_answer = rt_box_live_count()
+    drop::(answer)
+    set live_after = rt_box_live_count()
+    return live_with_answer == live_before + 1 && live_after == live_before
+}
+
+// A binding that was moved into a call is empty afterwards, and the value it
+// gets next belongs to it again.
+fn take_the_box: (b :box[i64]) :i64 {
+    set payload = *b
+    return payload
+}
+
+fn move_and_rebind: () :i64 {
+    set b = own::(1) :i64 mut
+    set answer = take_the_box(b)
+    set b = own::(2) :i64
+    set payload = *b
+    return payload
+}
+
+@[test]
+pub fn a_binding_that_was_moved_releases_the_value_it_gets_next: () :bool {
+    // The first box went into the call, and the callee released it. The
+    // second one was put in the same binding, and the scope exit releases it:
+    // the heap of the boxes is empty again.
+    //
+    // Before the fix the binding kept the mark of the move for good, and the
+    // scope exit skipped the second box: the heap of the boxes grew by one
+    // block on every call.
+    set live_before = rt_box_live_count()
+    set answer = move_and_rebind()
+    set live_after = rt_box_live_count()
+    return live_after == live_before && answer == 2
+}
+
+// A recursive type is written with a box in the recursive position, and it is
+// the reason the heap exists at all.
+pub enum List {
+    Nil
+    Cons(head :i64, tail :box[List])
+}
+
+@[test]
+pub fn recursive_box_structure_is_built_and_read: () :bool {
+    set empty = own::(List.Nil) :List
+    set tail = own::(List.Cons(2 empty)) :List
+    set list = List.Cons(1 tail)
+    match list {
+        List.Cons(head rest) => {
+            if head != 1 { return false }
+            match *rest {
+                List.Cons(second _) => { return second == 2 }
+                _ => { return false }
+            }
+        }
+        _ => { return false }
+    }
 }

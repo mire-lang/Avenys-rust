@@ -1,0 +1,64 @@
+// An operator is the call of a method of a skill. `a + b` is `Add::add(a, b)`,
+// and the `Add` skill is a language item: the compiler knows it, so a program
+// implements it for its own types without declaring the skill first.
+
+pub struct Money {
+    amount :i64
+}
+
+impl Add for Money {
+    fn add: (self other :Money) :Money {
+        return Money(self.amount + other.amount)
+    }
+}
+
+impl Sub for Money {
+    fn sub: (self other :Money) :Money {
+        return Money(self.amount - other.amount)
+    }
+}
+
+impl Mul for Money {
+    fn mul: (self other :Money) :Money {
+        return Money(self.amount * other.amount)
+    }
+}
+
+@[test]
+pub fn the_addition_reaches_the_implementation: () :bool {
+    set a = Money(10)
+    set b = Money(4)
+    set sum = a + b
+    return sum.amount == 14
+}
+
+@[test]
+pub fn the_subtraction_reaches_the_implementation: () :bool {
+    set a = Money(10)
+    set b = Money(4)
+    set difference = a - b
+    return difference.amount == 6
+}
+
+@[test]
+pub fn the_multiplication_reaches_the_implementation: () :bool {
+    set a = Money(10)
+    set b = Money(4)
+    set product = a * b
+    return product.amount == 40
+}
+
+@[test]
+pub fn the_builtin_arithmetic_is_untouched: () :bool {
+    return 1 + 2 == 3 && 7 - 3 == 4 && 6 * 7 == 42
+}
+
+@[test]
+pub fn an_operator_reaches_the_method_of_its_skill: () :bool {
+    // The `Add` skill is the one of the addition: an inherent method of the
+    // same name is not what the operator calls.
+    set a = Money(10)
+    set b = Money(4)
+    set sum = a + b
+    return sum.amount == a.amount + b.amount
+}
