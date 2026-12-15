@@ -4,13 +4,16 @@ use super::build_support::{
     inject_macros, inject_test_harness, minimal_runtime_c_files, neutralise_ignored_tests,
     precompile_c_object, progress_phase, reachable_symbols, runtime_base, set_c_defs,
 };
+use super::build_ui::BuildUi;
 use super::*;
+use crate::avens::config::PanicStrategy;
 use crate::compiler::check_warnings_with_origins;
+use crate::compiler::check_panicking_public_apis;
 use crate::compiler::mir::{
     codegen::mir_to_llvm_with_filename, lower::lower_program_with_filename, optimize::optimize,
 };
-use crate::error::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::error::Span;
+use crate::error::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::loader::load_program_with_cache;
 use crate::parser::ast::Statement;
 use std::collections::HashSet;
@@ -62,7 +65,9 @@ fn ir_reaches_libsodium(ir: &str) -> bool {
             return false;
         };
         let rest = &line[at + 1..];
-        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
         let symbol = &rest[..end];
         symbol.starts_with("sodium_") || symbol.starts_with("crypto_")
     })
@@ -137,12 +142,15 @@ fn program_entry_points(program: &crate::parser::ast::Program) -> Vec<String> {
         .filter_map(|statement| match statement {
             Statement::Function {
                 name, attributes, ..
-            } if !attributes.iter().any(|attribute| attribute.name == "macro!") => Some(
-                format!(
+            } if !attributes
+                .iter()
+                .any(|attribute| attribute.name == "macro!") =>
+            {
+                Some(format!(
                     "fn_{}",
                     crate::compiler::mir::codegen::sanitize_fn_name(name)
-                ),
-            ),
+                ))
+            }
             _ => None,
         })
         .collect()
@@ -280,6 +288,8 @@ fn compile_file_inner(
     source_filename: &str,
 ) -> Result<BuildResult> {
     let build_start = std::time::Instant::now();
+    let ui = BuildUi::for_build(options);
+    ui.start(source_path, options);
     let output_dir = default_output_dir(source_path, options.mode);
     fs::create_dir_all(&output_dir).map_err(|err| {
         MireError::new(ErrorKind::Runtime {
@@ -326,7 +336,7 @@ fn compile_file_inner(
         .then(|| output_dir.join(format!("{stem}.opt.ll")));
     let runtime_base = runtime_base();
     set_c_defs(options.c_defs.clone());
-let (mut c_source_files, c_sources_hash) = if options.emit_binary {
+    let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         let mut files: Vec<String> = Vec::new();
         // Tier-aware C file collection:
         //   minimal: collect the runtime sources; after IR generation the set
@@ -400,7 +410,10 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         if let Some(missing) = missing_sources.first() {
             return Err(MireError::new(ErrorKind::Runtime {
                 span: crate::error::Span::unknown(),
-                message: format!("C source '{}' declared in [c] was not found", missing.display()),
+                message: format!(
+                    "C source '{}' declared in [c] was not found",
+                    missing.display()
+                ),
             }));
         }
         files.extend(
@@ -429,6 +442,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     let cache_settings = CacheSettings::resolve_for(source_path, options.cache)?;
     let mut cache = IncrementalCache::load_with_settings(source_path, cache_settings)?;
     let mut loaded = load_program_with_cache(source_path, &mut cache, options.import_mode)?;
+    ui.tree(&loaded, source_path);
     // An ignored test must not be compiled either, or a test quarantined for a
     // compile error still fails the build through its own body. This has to
     // happen here, before analysis, because the harness that skips the call is
@@ -439,6 +453,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
     let phase_load = build_start.elapsed().as_millis() as u64;
     progress_phase("load", source_filename, phase_load, phase_load);
+    ui.phase("load", phase_load, phase_load);
     let source_file_hash = source_hash(source);
     let policy = cache.policy();
     let dep_fingerprint = dependency_fingerprint(&loaded.files, policy);
@@ -508,6 +523,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 metrics.evictions,
             );
         }
+        ui.cache_hit(build_start.elapsed().as_millis() as u64);
         return Ok(BuildResult {
             binary_path,
             ir_path,
@@ -599,6 +615,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             phase_analyse_time - phase_load,
             phase_analyse_time,
         );
+        ui.phase(
+            "analyse",
+            phase_analyse_time - phase_load,
+            phase_analyse_time,
+        );
         program
     };
 
@@ -631,6 +652,19 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         &loaded.namespace_warnings,
         &options.deny_warnings,
     ));
+    // The public API of the program and of the packages it loads: a `pub fn`
+    // that can panic is a promise the caller has to recover, and the caller
+    // cannot know unless the compiler says so.
+    warnings.extend(check_panicking_public_apis(
+        &program,
+        source,
+        source_filename,
+        options.warning_filter.clone(),
+        &options.deny_warnings,
+        &loaded.statement_origins,
+        source_path,
+        &loaded.sources,
+    ));
     let mut warning_strs = Vec::new();
     let warnings_raw: Vec<Diagnostic> = warnings.clone();
     for diagnostic in &warnings {
@@ -644,8 +678,36 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
 
     let (mut ir, extern_libs) = {
-        let mut mir =
-            lower_program_with_filename(&program, source_filename, options.c_defs.runtime);
+        // A build that aborts on a panic has no catcher: the process stops
+        // where the panic happened, and a `catch` could never answer. The
+        // build says so instead of compiling a `catch` that cannot work.
+        if matches!(options.c_defs.panic, PanicStrategy::Abort)
+            && let Some((line, col)) = crate::compiler::catch_scan::find_first_catch(&program)
+        {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::new(line, col),
+                message:
+                    "`catch` needs a build that unwinds on a panic: this build aborts. \
+                     Use `panic = \"unwind\"` in the build configuration, or `--panic unwind` \
+                     on the command line."
+                        .to_string(),
+            }));
+        }
+
+        // Every generic function gets a copy per concrete instantiation, so
+        // the body of the copy has the types the call site was checked
+        // against. The type checker resolved the type arguments of the calls,
+        // which is what the copies are built from.
+        crate::compiler::mir::monomorphize::monomorphize_generic_functions(
+            &mut program.statements,
+        );
+
+        let mut mir = lower_program_with_filename(
+            &program,
+            source_filename,
+            options.c_defs.runtime,
+            options.c_defs.panic,
+        );
 
         // Pre-codegen validation: surface calls to symbols the backend cannot
         // resolve (stale bare builtins, removed PAL functions, or unloaded
@@ -732,6 +794,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 phase_mir_time - phase_analyse_time,
                 phase_mir_time,
             );
+            ui.phase("mir", phase_mir_time - phase_analyse_time, phase_mir_time);
             if let Err(e) =
                 cache.store_cached_mir_fn(source_path, "_program", mir_hash, options.opt_level, &ir)
                 && options.debug_dump
@@ -881,15 +944,32 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             // runtime sources could never resolve it. A freestanding build gets a
             // bare entry point that calls user code and nothing else.
             let freestanding = matches!(options.c_defs.runtime, RuntimeTier::None);
+            let unwinding = matches!(options.c_defs.panic, PanicStrategy::Unwind);
             if !freestanding {
                 ir.push_str("\ndeclare void @rt_capture_startup_cwd()\n");
+                ir.push_str("\ndeclare void @rt_capture_startup_args(i32, ptr)\n");
+                if unwinding {
+                    ir.push_str("\ndeclare void @rt_set_panic_strategy(i64)\n");
+                }
             }
             ir.push_str("\n\ndefine i32 @main(i32 %argc, ptr %argv) {\n");
             if !freestanding {
+                // Tell the runtime what a panic has to do before any user code
+                // runs: a build that unwinds releases what the frames own on
+                // the way out, and a catcher may take the panic back.
+                if unwinding {
+                    ir.push_str("  call void @rt_set_panic_strategy(i64 1)\n");
+                }
                 // Capture the working directory before user code can perform any
                 // host filesystem operation: the sandbox root is the directory
                 // the program was started in.
                 ir.push_str("  call void @rt_capture_startup_cwd()\n");
+                // Capture the command line the same way, so `env::args()` and
+                // the platform layer report the arguments the program was
+                // started with — not an empty list because /proc was not
+                // mounted, and not the arguments of the process that loaded a
+                // shared library.
+                ir.push_str("  call void @rt_capture_startup_args(i32 %argc, ptr %argv)\n");
                 ir.push_str("  store i32 %argc, ptr @.argc\n");
                 ir.push_str("  store ptr %argv, ptr @.argv\n");
             }
@@ -929,6 +1009,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         phase_llvm - phase_mir_time,
         phase_llvm,
     );
+    ui.phase("llvm", phase_llvm - phase_mir_time, phase_llvm);
 
     if let Some(path) = &optimized_ir_path {
         fs::write(path, &final_ir).map_err(|err| {
@@ -1009,9 +1090,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         )?;
         let phase_link = build_start.elapsed().as_millis() as u64;
         progress_phase("link", source_filename, phase_link - phase_llvm, phase_link);
+        ui.phase("link", phase_link - phase_llvm, phase_link);
     }
     let phase_done = build_start.elapsed().as_millis() as u64;
     progress_phase("done", source_filename, 0, phase_done);
+    ui.done(phase_done);
 
     cache.store_build(
         source_path,

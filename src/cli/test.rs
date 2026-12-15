@@ -29,6 +29,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
     let mut config_path: Option<PathBuf> = None;
     let mut error_format = mire::error::format::ErrorFormat::default();
     let mut color = mire::error::format::ColorPolicy::default();
+    let mut panic_strategy: Option<mire::PanicStrategy> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -57,6 +58,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                 println!("  --config <file>        Owl-generated normalized compiler config");
                 println!("  --error-format <fmt>   human|short|json|json-rendered-ansi|sarif");
                 println!("  --color <policy>       auto|always|never");
+                println!("  --panic <strategy>     abort|unwind (a `catch` needs unwind)");
                 println!("  --help, -h          Show this help message");
                 return Ok(0);
             }
@@ -122,6 +124,15 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                     .parse()
                     .map_err(|_| cli_msg("--jobs must be a positive integer"))?;
             }
+            "--panic" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| cli_msg("Missing panic strategy after --panic"))?;
+                panic_strategy = Some(mire::PanicStrategy::parse(value).ok_or_else(
+                    || cli_msg("Panic strategy must be abort or unwind"),
+                )?);
+            }
             "-O" | "--opt-level" => {
                 i += 1;
                 let value = args
@@ -159,6 +170,10 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
     }
 
     let c_defs = c_defs_for(cwd, config_path.as_deref())?;
+    let mut c_defs = c_defs;
+    if let Some(strategy) = panic_strategy {
+        c_defs.panic = strategy;
+    }
 
     if let Some(path) = lib_dir {
         // Package installation and selection remain Owl responsibilities;
@@ -353,6 +368,13 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
         binary_path: PathBuf,
         skip_run: bool,
         golden: Option<GoldenExpect>,
+        /// The test uses `catch`, so it needs a build that unwinds.
+        ///
+        /// A `catch` cannot work in a build that aborts on a panic: the build
+        /// says so instead of compiling a catcher that could never answer.
+        /// A test that exercises the catcher is asking for a build that
+        /// unwinds, so the runner gives it one.
+        needs_unwind: bool,
     }
 
     // Generated harness sources are build inputs, not cache entries. Keeping
@@ -414,6 +436,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                     &named_directly,
                 ),
                 golden: None,
+                needs_unwind: source_uses_catch(&source),
             });
             continue;
         }
@@ -445,6 +468,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
             let source = fs::read_to_string(&file).unwrap_or_default();
             let has_main = source.contains("pub fn main");
             let has_test_fn = source.contains("@[test]");
+            let uses_catch = source_uses_catch(&source);
             // A file with neither an entry point nor a `@[test]` function is a
             // helper module reached through `load!`/`use!` by a real test, not a
             // test itself. Building it standalone fails with
@@ -500,6 +524,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                     &named_directly,
                 ),
                 golden: None,
+                needs_unwind: uses_catch,
             });
         }
         for gd in golden_dirs {
@@ -527,6 +552,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                 binary_path,
                 skip_run: false,
                 golden: Some(expect),
+                needs_unwind: false,
             });
         }
     }
@@ -564,6 +590,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                         &named_directly,
                     ),
                     golden: None,
+                    needs_unwind: source_uses_catch(&source),
                 });
                 break;
             }
@@ -603,6 +630,14 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(chunk.len());
                 for u in chunk {
+                    let mut unit_defs = c_defs.clone();
+                    // A test that uses `catch` needs a build that unwinds: the
+                    // catcher cannot answer in a build that aborts on a
+                    // panic. The strategy of the run is the one that was
+                    // asked for; a test that needs the other one gets it.
+                    if u.needs_unwind && !unit_defs.panic.needs_drop_glue() {
+                        unit_defs.panic = mire::PanicStrategy::Unwind;
+                    }
                     let options = BuildOptions {
                         mode: BuildMode::Debug,
                         opt_level,
@@ -615,7 +650,7 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                         deny_warnings: HashSet::new(),
                         test_mode: true,
                         module_paths: Vec::new(),
-                        c_defs: c_defs.clone(),
+                        c_defs: unit_defs,
                         ..Default::default()
                     };
                     handles
@@ -682,35 +717,17 @@ pub(crate) fn test_command(cwd: &Path, args: &[String]) -> Result<i32, MireError
                                 execution_metrics
                                     .insert(u.display.clone(), (ram_mb, time_ms, cpu_percent));
                                 let stdout = String::from_utf8_lossy(&output.stdout);
-                                let mut file_failed = 0u32;
                                 for line in stdout.lines() {
                                     let trimmed = line.trim();
                                     if trimmed.starts_with("[FAIL]") {
                                         if verbose {
                                             println!("  {}", trimmed);
                                         }
-                                        file_failed += 1;
                                     } else if verbose {
                                         println!("  {}", trimmed);
                                     }
                                 }
-                                let status = if file_failed > 0 {
-                                    UnitStatus::Fail(format!("{} assertion(s) failed", file_failed))
-                                } else if !output.status.success() {
-                                    // A script-style test signals failure by
-                                    // exiting non-zero, and not every helper
-                                    // prints the `[FAIL]` marker the scanner
-                                    // above looks for. Trusting the exit code
-                                    // too means a failure cannot be reported as
-                                    // a pass merely because a helper chose its
-                                    // own wording for the message.
-                                    UnitStatus::Fail(format!(
-                                        "test binary {}",
-                                        describe_status(&output.status)
-                                    ))
-                                } else {
-                                    UnitStatus::Pass
-                                };
+                                let status = status_of_a_run(&stdout, &output.status);
                                 results.push((u.category.clone(), u.display.clone(), status));
                             }
                             Err(e) => results.push((
@@ -1006,6 +1023,28 @@ fn write_test_logs(
     );
 }
 
+/// The status of a test that ran, from what it printed and how it ended.
+///
+/// A line that starts with `[FAIL]` is a failure. A test that ends with a
+/// non-zero status is a failure as well, even when it printed no marker: a
+/// script-style test signals failure by exiting non-zero, and not every
+/// helper prints the `[FAIL]` marker the scanner looks for. Trusting the
+/// exit code too means a failure cannot be reported as a pass merely
+/// because a helper chose its own wording for the message.
+fn status_of_a_run(stdout: &str, status: &std::process::ExitStatus) -> UnitStatus {
+    let failures = stdout
+        .lines()
+        .filter(|line| line.trim().starts_with("[FAIL]"))
+        .count();
+    if failures > 0 {
+        UnitStatus::Fail(format!("{} assertion(s) failed", failures))
+    } else if !status.success() {
+        UnitStatus::Fail(format!("test binary {}", describe_status(status)))
+    } else {
+        UnitStatus::Pass
+    }
+}
+
 /// Renders a child exit status for a failure message, naming the two ways a
 /// test process can end badly without a `[FAIL]` line: a plain non-zero exit
 /// (an assertion helper calling `exit(1)`) and an abnormal death (a signal, or
@@ -1121,6 +1160,15 @@ fn failed_test_count(cwd: &Path, display: &str) -> u32 {
     declared_test_count(cwd, display).max(1)
 }
 
+/// Whether a test file uses the `catch` expression.
+///
+/// The scan is textual, like the other questions the runner asks about a file
+/// ("does it have a `main`?", "does it have a test?"). The answer decides how
+/// the file is built: a `catch` cannot work in a build that aborts on a
+/// panic, so a file that uses one is built with a build that unwinds.
+fn source_uses_catch(source: &str) -> bool {
+    source.contains("catch {")
+}
 fn family_log_name(name: &str) -> String {
     if name.eq_ignore_ascii_case("POO") {
         return "poo".to_string();
@@ -1399,13 +1447,37 @@ mod tests {
             .status()
             .unwrap();
         assert!(!failed.success());
-        assert_eq!(describe_status(&failed), "exited with code 3");
+        match status_of_a_run("", &failed) {
+            UnitStatus::Fail(detail) => {
+                assert!(
+                    detail.contains("code 3"),
+                    "the failure names the status of the test: {detail}"
+                );
+            }
+            UnitStatus::Pass => panic!("a test that exited with code 3 was reported as a pass"),
+            UnitStatus::Compiled => panic!("a test that ran was reported as merely compiled"),
+        }
 
+        // A test that ends well and says nothing is a pass.
         let ok = Command::new("/bin/sh")
             .arg("-c")
             .arg("exit 0")
             .status()
             .unwrap();
         assert!(ok.success());
+        assert!(matches!(status_of_a_run("", &ok), UnitStatus::Pass));
+
+        // A marker in the output is a failure too, even when the test ends
+        // well: the marker is what the assertions of the test wrote down.
+        match status_of_a_run("[FAIL] the answer was wrong\n", &ok) {
+            UnitStatus::Fail(detail) => {
+                assert!(
+                    detail.contains("assertion"),
+                    "the failure names the assertions that failed: {detail}"
+                );
+            }
+            UnitStatus::Pass => panic!("a test that printed a failure was reported as a pass"),
+            UnitStatus::Compiled => panic!("a test that ran was reported as merely compiled"),
+        }
     }
 }

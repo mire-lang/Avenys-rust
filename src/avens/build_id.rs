@@ -235,7 +235,11 @@ fn rewrite(original: &[u8]) -> Option<(Vec<u8>, [u8; 20])> {
 
     // Point the relocated name table at its new home and record its new size.
     let new_shstr_hdr = table_offset + shstrndx * shentsize;
-    wr_u64(&mut out, new_shstr_hdr + SHDR_OFFSET, shstr_new_offset as u64);
+    wr_u64(
+        &mut out,
+        new_shstr_hdr + SHDR_OFFSET,
+        shstr_new_offset as u64,
+    );
     wr_u64(&mut out, new_shstr_hdr + SHDR_SIZE, shstr_new_size);
 
     // One more section header describing the note.
@@ -367,7 +371,11 @@ mod tests {
         // material would shift every section stored after the old table.
         let mut expected = original.clone();
         wr_u64(&mut expected, EHDR_SH_OFF, rd_u64(&rewritten, EHDR_SH_OFF));
-        wr_u16_count(&mut expected, EHDR_SHNUM, rd_u16(&rewritten, EHDR_SHNUM) as usize);
+        wr_u16_count(
+            &mut expected,
+            EHDR_SHNUM,
+            rd_u16(&rewritten, EHDR_SHNUM) as usize,
+        );
         assert_eq!(&rewritten[..original.len()], &expected[..]);
 
         // And the note is where the new section header says it is.

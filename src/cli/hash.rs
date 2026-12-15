@@ -7,22 +7,20 @@
 // excluded because it changes without the library changing.
 
 use crate::cli::CommonOptions;
-use mire::error::diagnostic::DiagnosticCode;
 use mire::MireError;
+use mire::error::diagnostic::DiagnosticCode;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-    0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-    0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-    0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-    0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-    0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-    0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-    0xc67178f2,
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
 fn compress(state: &mut [u32; 8], block: &[u8]) {
@@ -128,7 +126,10 @@ fn expand_tilde(path: &str) -> PathBuf {
 }
 
 fn skip_dir(name: &str) -> bool {
-    matches!(name, ".git" | "bin" | "target" | ".cache" | "logs" | "node_modules")
+    matches!(
+        name,
+        ".git" | "bin" | "target" | ".cache" | "logs" | "node_modules"
+    )
 }
 
 fn collect_files(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
@@ -222,30 +223,78 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(
-            hex(&sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
+            hex(&sha256(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
     }
 
     #[test]
     fn directory_digest_is_order_independent_and_content_sensitive() {
-        let root = std::env::temp_dir().join(format!("mire-hash-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("sub")).expect("mkdir");
-        fs::write(root.join("b.txt"), b"second").expect("write b");
-        fs::write(root.join("sub/a.txt"), b"first").expect("write a");
+        let base = std::env::temp_dir().join(format!("mire-hash-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let first_dir = base.join("first");
+        let second_dir = base.join("second");
 
-        let first = digest_path(&root).expect("digest");
+        // The same tree, written in two different orders. The names are not
+        // in order either: a digest that followed the order the directory
+        // hands out would not be the one below.
+        let files: [(&str, &[u8]); 6] = [
+            ("f.txt", b"sixth"),
+            ("a.txt", b"first"),
+            ("e.txt", b"fifth"),
+            ("b.txt", b"second"),
+            ("d.txt", b"fourth"),
+            ("c.txt", b"third"),
+        ];
+        let mut reversed: Vec<(&str, &[u8])> = files.to_vec();
+        reversed.reverse();
+
+        let write_tree = |dir: &Path, order: &[(&str, &[u8])]| {
+            fs::create_dir_all(dir.join("sub")).expect("mkdir");
+            for (name, content) in order {
+                fs::write(dir.join(name), content).expect("write");
+            }
+            fs::write(dir.join("sub/a.txt"), b"nested").expect("write nested");
+        };
+        write_tree(&first_dir, &files);
+        write_tree(&second_dir, &reversed);
+
+        let first = digest_path(&first_dir).expect("digest");
+        let second = digest_path(&second_dir).expect("digest");
+        assert_eq!(
+            first, second,
+            "the digest is over the tree, not over the order it was written in"
+        );
+
+        // The digest is over the relative path and the bytes of every file,
+        // in the order of the paths. Pinning it here says what the tree is
+        // pinned by: a digest that followed the order of the directory would
+        // not match.
+        let mut entries: Vec<(String, &[u8])> = files
+            .iter()
+            .map(|(name, content)| (name.to_string(), *content))
+            .collect();
+        entries.push(("sub/a.txt".to_string(), &b"nested"[..]));
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = Vec::new();
+        for (path, content) in &entries {
+            expected.extend_from_slice(path.as_bytes());
+            expected.push(0);
+            expected.extend_from_slice(content);
+        }
+        assert_eq!(first, format!("sha256:{}", hex(&sha256(&expected))));
 
         // Rewriting files (which changes mtimes but not contents) must not move
         // the digest; a directory is pinned by content, not by metadata.
-        fs::write(root.join("b.txt"), b"second").expect("rewrite b");
-        assert_eq!(digest_path(&root).expect("digest again"), first);
+        fs::write(first_dir.join("b.txt"), b"second").expect("rewrite b");
+        assert_eq!(digest_path(&first_dir).expect("digest again"), first);
 
-        fs::write(root.join("b.txt"), b"changed").expect("change b");
-        assert_ne!(digest_path(&root).expect("digest changed"), first);
+        fs::write(first_dir.join("b.txt"), b"changed").expect("change b");
+        assert_ne!(digest_path(&first_dir).expect("digest changed"), first);
 
-        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

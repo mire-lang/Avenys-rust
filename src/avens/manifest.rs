@@ -45,6 +45,9 @@ struct MireConfigBuild {
     artifact: LibType,
     #[serde(default)]
     bundle: BundleMode,
+    /// What a panic does: abort (default) | unwind.
+    #[serde(default)]
+    panic: PanicStrategy,
 }
 
 impl Default for MireConfigBuild {
@@ -54,6 +57,7 @@ impl Default for MireConfigBuild {
             target: default_config_target(),
             artifact: default_config_artifact(),
             bundle: BundleMode::default(),
+            panic: PanicStrategy::default(),
         }
     }
 }
@@ -104,6 +108,7 @@ pub fn load_config_file(config_path: &Path) -> Result<MireManifest> {
         target: config.build.target,
         artifact: config.build.artifact,
         bundle: config.build.bundle,
+        panic: config.build.panic,
         libs: config.cfg.libs,
         sources: config.cfg.sources,
         cflags: config
@@ -169,6 +174,15 @@ fn load_manifest_file(manifest_path: &Path) -> Result<Option<MireManifest>> {
             message: format!("Invalid Mire.toml: {}", err),
         })
     })?;
+
+    // The `[build]` section of the project manifest carries the panic
+    // strategy. The normalized config is the compiler's contract, but a
+    // manifest read on its own still says what a panic should do, and the
+    // two answers have to agree.
+    let mut manifest = manifest;
+    if let Some(panic) = manifest.build.panic {
+        manifest.c.panic = panic;
+    }
 
     Ok(Some(manifest))
 }

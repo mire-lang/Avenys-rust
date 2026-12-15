@@ -147,10 +147,15 @@ pub(crate) fn security_fingerprint() -> u64 {
 }
 
 /// The fingerprint of a policy, given what the environment says.
+///
+/// The policy is a JSON document, and the fingerprint is over its meaning:
+/// two documents that say the same thing in another order or with another
+/// spacing are the same policy and have the same fingerprint. A document
+/// that does not parse is hashed as it is written.
 fn security_fingerprint_of(security_json: Option<String>, config_path: Option<String>) -> u64 {
     let mut hasher = FxHasher::new();
     if let Some(json) = security_json {
-        json.hash(&mut hasher);
+        canonical_policy(&json).hash(&mut hasher);
     }
     if let Some(path) = config_path.filter(|p| !p.is_empty()) {
         path.hash(&mut hasher);
@@ -159,6 +164,51 @@ fn security_fingerprint_of(security_json: Option<String>, config_path: Option<St
         }
     }
     hasher.finish()
+}
+
+/// The canonical form of a policy document.
+///
+/// The keys of an object are put in order, so the order they were written in
+/// does not change the form. A document that is not JSON keeps the form it
+/// was written in.
+fn canonical_policy(json: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(value) => canonical_json(&value),
+        Err(_) => json.to_string(),
+    }
+}
+
+/// The canonical form of a JSON value.
+fn canonical_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(entries) => {
+            let mut keys: Vec<&String> = entries.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (index, key) in keys.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                out.push(':');
+                out.push_str(&canonical_json(&entries[*key]));
+            }
+            out.push('}');
+            out
+        }
+        serde_json::Value::Array(items) => {
+            let mut out = String::from("[");
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonical_json(item));
+            }
+            out.push(']');
+            out
+        }
+        other => other.to_string(),
+    }
 }
 
 pub fn dependency_fingerprint(files: &HashMap<PathBuf, LoadedFile>, policy: u64) -> u64 {
@@ -356,10 +406,8 @@ mod tests {
             Some(r#"{"mode":"strict","externs":["rt_*"]}"#.to_string()),
             None,
         );
-        let open = security_fingerprint_of(
-            Some(r#"{"mode":"open","externs":[]}"#.to_string()),
-            None,
-        );
+        let open =
+            security_fingerprint_of(Some(r#"{"mode":"open","externs":[]}"#.to_string()), None);
         assert_ne!(strict, open, "two policies have one fingerprint");
 
         let files: HashMap<PathBuf, LoadedFile> = HashMap::new();
@@ -380,9 +428,27 @@ mod tests {
     /// The same policy has one fingerprint, whatever the environment says.
     #[test]
     fn a_policy_has_one_fingerprint() {
-        let json = r#"{"mode":"strict","externs":["rt_*"]}"#.to_string();
-        let first = security_fingerprint_of(Some(json.clone()), None);
-        let second = security_fingerprint_of(Some(json), None);
-        assert_eq!(first, second);
+        // The same document, written in another order and with another
+        // spacing. The policy is what it says, not how it is written, so the
+        // fingerprint is the same.
+        let first = security_fingerprint_of(
+            Some(r#"{"mode":"strict","externs":["rt_*"]}"#.to_string()),
+            None,
+        );
+        let second = security_fingerprint_of(
+            Some("{\n  \"externs\": [ \"rt_*\" ],\n  \"mode\": \"strict\"\n}".to_string()),
+            None,
+        );
+        assert_eq!(
+            first, second,
+            "the spelling of a policy is not the meaning of the policy"
+        );
+
+        // A policy that says something else has another fingerprint.
+        let third = security_fingerprint_of(
+            Some(r#"{"mode":"open","externs":["rt_*"]}"#.to_string()),
+            None,
+        );
+        assert_ne!(first, third, "two policies have one fingerprint");
     }
 }

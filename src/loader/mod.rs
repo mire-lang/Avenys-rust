@@ -518,12 +518,8 @@ impl<'a> ImportResolver<'a> {
                     self_aliases.insert(spelling.to_string(), prefix.clone());
                 }
             }
-            let prefixed = prefix_loaded_statements_scoped(
-                imported,
-                &prefix,
-                &target_key,
-                &self_aliases,
-            );
+            let prefixed =
+                prefix_loaded_statements_scoped(imported, &prefix, &target_key, &self_aliases);
             if dep_set.insert(target_key.clone()) {
                 direct_dependencies.push(target_key);
             }
@@ -619,14 +615,16 @@ impl<'a> ImportResolver<'a> {
         // module, so loading it twice keeps one prefix and loading it under a
         // name another module already owns moves it to its path under the
         // project root.
-        let canonical_spelling = namespace::local_canonical_spelling(&self.project_root, &target_key)
-            .unwrap_or_else(|| {
-                if absolute {
-                    namespace.clone()
-                } else {
-                    rel_path.join(".")
-                }
-            });
+        let canonical_spelling =
+            namespace::local_canonical_spelling(&self.project_root, &target_key).unwrap_or_else(
+                || {
+                    if absolute {
+                        namespace.clone()
+                    } else {
+                        rel_path.join(".")
+                    }
+                },
+            );
         let assignment = self.namespaces.assign(
             &target_key,
             &namespace,
@@ -914,7 +912,18 @@ mod namespace_tests {
             "load! /first/fs\nload! /second/fs\n\npub fn main: () :i64 { return 0 }\n",
         );
 
-        let loaded = load_program_with_metadata(&root.join("main.mire")).expect("the program loads");
+        // The cache lives in the test's own directory. `load_program_with_metadata`
+        // resolves the cache directory from `MIRE_CACHE_DIR` first, so a test
+        // that ran with that variable set would put its answers in a directory
+        // it does not own — and would read the answers of the other tests.
+        let mut cache = IncrementalCache::load_with_settings_in(
+            CacheSettings::defaults(),
+            &root.join("bin").join(".cache"),
+        )
+        .expect("the cache opens");
+        let loaded =
+            load_program_with_cache(&root.join("main.mire"), &mut cache, ImportMode::Reachable)
+                .expect("the program loads");
         let names = function_names(&loaded);
 
         // The first module keeps the short name. The second one has to give it

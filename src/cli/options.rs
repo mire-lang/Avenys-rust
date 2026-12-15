@@ -35,6 +35,9 @@ pub(crate) struct CommonOptions {
     /// Native link preference from `--bundle`; `None` keeps the manifest value
     /// (default `static`).
     pub(crate) bundle: Option<mire::BundleMode>,
+    /// What a panic does, from `--panic abort|unwind`; `None` keeps the
+    /// manifest value (default `abort`).
+    pub(crate) panic: Option<mire::PanicStrategy>,
     pub(crate) nostartfiles: bool,
     pub(crate) nostdlib: bool,
     /// Native C sources, from `--c-source`. Repeated.
@@ -131,6 +134,7 @@ pub(crate) fn parse_common_with_file(
     let mut legacy_link_flag = false;
     let mut runtime = None;
     let mut bundle = None;
+    let mut panic = None;
     let mut nostartfiles = false;
     let mut nostdlib = false;
     let mut c_sources = Vec::new();
@@ -338,6 +342,15 @@ pub(crate) fn parse_common_with_file(
                     .ok_or_else(|| cli_msg("Missing bundle mode after --bundle"))?;
                 bundle = Some(mire::BundleMode::parse(value).ok_or_else(|| {
                     cli_msg("Bundle mode must be static, static-strict, or dynamic")
+                })?);
+            }
+            "--panic" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| cli_msg("Missing panic strategy after --panic"))?;
+                panic = Some(mire::PanicStrategy::parse(value).ok_or_else(|| {
+                    cli_msg("Panic strategy must be abort or unwind")
                 })?);
             }
             "-H" | "--hash" => {
@@ -567,6 +580,7 @@ pub(crate) fn parse_common_with_file(
             legacy_link_flag,
             runtime,
             bundle,
+            panic,
             nostartfiles,
             nostdlib,
             c_sources,
@@ -601,6 +615,9 @@ pub(crate) fn apply_cli_c_defs(defs: &mut mire::CDefs, options: &CommonOptions) 
     }
     if let Some(bundle) = options.bundle {
         defs.bundle = bundle;
+    }
+    if let Some(panic) = options.panic {
+        defs.panic = panic;
     }
     if options.nostartfiles {
         defs.nostartfiles = true;
@@ -880,6 +897,7 @@ pub(crate) fn parse_warning_code(value: &str) -> Result<DiagnosticCode, MireErro
         "W0039" => Ok(DiagnosticCode::W0039),
         "W0040" => Ok(DiagnosticCode::W0040),
         "W0050" => Ok(DiagnosticCode::W0050),
+        "W0070" => Ok(DiagnosticCode::W0070),
         _ => Err(cli_msg("Warning code must look like W0001")),
     }
 }
@@ -921,7 +939,10 @@ mod tests {
 
     #[test]
     fn bundle_flag_accepts_documented_modes() {
-        assert_eq!(parse(&["--bundle", "static"]).bundle, Some(mire::BundleMode::Static));
+        assert_eq!(
+            parse(&["--bundle", "static"]).bundle,
+            Some(mire::BundleMode::Static)
+        );
         assert_eq!(
             parse(&["--bundle", "static-strict"]).bundle,
             Some(mire::BundleMode::StaticStrict)
@@ -939,8 +960,12 @@ mod tests {
     #[test]
     fn hash_attaches_to_the_preceding_link() {
         let opts = parse(&[
-            "-L", "kioto=/tmp/kioto", "-H", "sha256:ab12",
-            "-L", "mire=/tmp/mire",
+            "-L",
+            "kioto=/tmp/kioto",
+            "-H",
+            "sha256:ab12",
+            "-L",
+            "mire=/tmp/mire",
         ]);
         assert_eq!(
             opts.ecosystem_hashes,
@@ -1044,13 +1069,29 @@ mod tests {
 
     #[test]
     fn no_security_flags_leaves_the_config_alone() {
+        let mut deps = std::collections::HashMap::new();
+        deps.insert("mire::fs".to_string(), mire::TrustTier::Ffi);
         let existing = mire::SecurityConfig {
             mode: mire::SecurityMode::Strict,
-            ..Default::default()
+            unsafe_allowed: true,
+            asm_allowed: true,
+            externs: vec!["rt_*".to_string()],
+            extern_libs: vec!["c".to_string()],
+            macros: vec!["mire::str::*".to_string()],
+            deps,
         };
         let opts = parse(&["--c-source", "a.c"]);
         let cfg = apply_cli_security(Some(existing), &opts).expect("passed through");
+        // Every field of the config is left alone: the flags that are not
+        // about the security say nothing about it. A field that was not
+        // looked at would pass a test that only looks at the mode.
         assert_eq!(cfg.mode, mire::SecurityMode::Strict);
+        assert!(cfg.unsafe_allowed, "the unsafe flag was dropped");
+        assert!(cfg.asm_allowed, "the assembly flag was dropped");
+        assert_eq!(cfg.externs, vec!["rt_*".to_string()]);
+        assert_eq!(cfg.extern_libs, vec!["c".to_string()]);
+        assert_eq!(cfg.macros, vec!["mire::str::*".to_string()]);
+        assert_eq!(cfg.deps.get("mire::fs"), Some(&mire::TrustTier::Ffi));
     }
 
     #[test]
