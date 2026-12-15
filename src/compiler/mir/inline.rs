@@ -87,6 +87,8 @@ fn max_temp_in_op(op: &MirOp, max: &mut usize) {
                 max_temp_in_value(v, max);
             }
         }
+        // The registration of a scope names the scope, not a value.
+        MirOp::UnwindPush { .. } | MirOp::UnwindPop | MirOp::UnwindPopAll { .. } => {}
     }
 }
 
@@ -119,6 +121,11 @@ pub fn inlining(program: &mut MirProgram) -> usize {
             !tried.contains(i)
                 && f.name != "main"
                 && !f.blocks.is_empty()
+                // A function that registers its scopes with the runtime keeps
+                // its own scopes: inlining it would put the registrations of
+                // two functions in one frame, and the releases would answer to
+                // the wrong scope.
+                && f.unwind_scopes.is_empty()
                 && callee_instr_count(f) <= 5
         });
         let Some((callee_idx, _)) = candidate else {
@@ -282,6 +289,12 @@ fn remap_op(op: &MirOp, temp_offset: usize, callee: &MirFunction, args: &[MirVal
         MirOp::Copy(v) => MirOp::Copy(map(v)),
         MirOp::Drop(v, ownership) => MirOp::Drop(map(v), *ownership),
         MirOp::Concat(vals) => MirOp::Concat(vals.iter().map(map).collect()),
+        // A function with registrations is never inlined, so these never
+        // reach the rewrite. They are kept as they are for the sake of the
+        // match being total.
+        MirOp::UnwindPush { scope } => MirOp::UnwindPush { scope: *scope },
+        MirOp::UnwindPop => MirOp::UnwindPop,
+        MirOp::UnwindPopAll { count } => MirOp::UnwindPopAll { count: *count },
     }
 }
 
@@ -316,6 +329,7 @@ mod tests {
             blocks,
             body_hash: 0,
             noinline: false,
+            unwind_scopes: Vec::new(),
         };
         f.body_hash = f.compute_hash();
         f
@@ -383,6 +397,7 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
         let count = inlining(&mut prog);
         assert_eq!(count, 1, "should have inlined add42");
@@ -433,10 +448,7 @@ mod tests {
                 block(0, vec![helper_call(0)], MirTerminator::Br(1)),
                 block(
                     1,
-                    vec![
-                        helper_call(1),
-                        inst(2, MirOp::Copy(MirValue::Temp(1))),
-                    ],
+                    vec![helper_call(1), inst(2, MirOp::Copy(MirValue::Temp(1)))],
                     MirTerminator::Ret(Some(MirValue::Temp(2))),
                 ),
             ],
@@ -448,6 +460,7 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
         inlining(&mut prog);
         assert!(
@@ -481,10 +494,20 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
+        // The tree before the pass: the pass has nothing to inline, so it
+        // has to give back the same tree. The count of the functions alone
+        // would not say so: their bodies could have changed on the way.
+        let before = format!("{:?}", prog.functions);
         let count = inlining(&mut prog);
         assert_eq!(count, 0, "no inlining should happen");
         assert_eq!(prog.functions.len(), 2, "both functions remain");
+        assert_eq!(
+            before,
+            format!("{:?}", prog.functions),
+            "the pass changed a function it did not inline"
+        );
     }
 
     #[test]
@@ -553,9 +576,19 @@ mod tests {
             extern_libs: vec![],
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
+        // The callee before the pass: the callee is too big to be inlined,
+        // so it has to come back the way it went in. The count of the
+        // functions alone would not say so.
+        let before = format!("{:?}", prog.functions);
         let count = inlining(&mut prog);
         assert_eq!(count, 0, "big function should not be inlined");
         assert_eq!(prog.functions.len(), 2);
+        assert_eq!(
+            before,
+            format!("{:?}", prog.functions),
+            "the pass changed a function it did not inline"
+        );
     }
 }

@@ -11,7 +11,8 @@ pub fn statement_location(statement: &Statement) -> Span {
             name_column,
             ..
         } => Span::new(*name_line, *name_column),
-        Statement::Assignment { line, column, .. } => Span::new(*line, *column),
+        Statement::Assignment { line, column, .. }
+        | Statement::LetTuple { line, column, .. } => Span::new(*line, *column),
         Statement::Expression(value)
         | Statement::Drop { value }
         | Statement::New {
@@ -100,6 +101,10 @@ pub fn expression_location(expression: &Expression) -> Span {
         Expression::Match { value, .. } => expression_location(value),
         Expression::EnumVariant { line, column, .. } => Span::new(*line, *column),
         Expression::Ascription { expr, .. } => expression_location(expr),
+        Expression::Catch { body, .. } => body
+            .first()
+            .map(statement_location)
+            .unwrap_or(Span::unknown()),
         Expression::UseMacro { inner } => expression_location(inner),
         Expression::MacroCall { inner } => expression_location(inner),
         Expression::Literal { line, column, .. } => Span::new(*line, *column),

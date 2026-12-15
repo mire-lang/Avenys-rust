@@ -1,5 +1,6 @@
 use super::*;
 use crate::error::type_error_at_span;
+use crate::parser::ast::CaptureMode;
 
 impl TypeChecker {
     pub(super) fn check_expression_allow_unknown_identifier(
@@ -61,6 +62,68 @@ impl TypeChecker {
         }
     }
 
+    /// Resolves the bindings a closure captures and the mode it takes each one
+    /// in. An explicit `with (...)` clause names the captures and their modes;
+    /// without one the closure captures the free variables of its body by
+    /// value, exactly as it always did.
+    pub(super) fn resolve_closure_captures(
+        &mut self,
+        body: &[Statement],
+        params: &[(String, DataType)],
+        capture: &mut Vec<(String, DataType)>,
+        capture_modes: &mut Vec<(String, CaptureMode)>,
+    ) -> Result<()> {
+        let explicit: Vec<(String, CaptureMode)> = capture_modes.clone();
+        let captures = if explicit.is_empty() {
+            self.collect_captures(body, params, capture)
+        } else {
+            let mut captures = Vec::new();
+            for (name, mode) in &explicit {
+                let Some((data_type, is_mutable)) = self.lookup_var(name) else {
+                    return Err(type_error_at_span(
+                        self.current_span,
+                        format!(
+                            "Closure `with` clause captures unknown binding '{}'",
+                            name
+                        ),
+                    ));
+                };
+                if *mode == CaptureMode::RefMut && !is_mutable {
+                    return Err(type_error_at_span(
+                        self.current_span,
+                        format!(
+                            "Closure captures '{}' mutably, but it is not declared `mut`",
+                            name
+                        ),
+                    ));
+                }
+                captures.push((name.clone(), data_type));
+            }
+            captures
+        };
+        *capture = captures;
+        if explicit.is_empty() {
+            // No clause: the implicit capture keeps its historical behaviour,
+            // which the borrow checker treats as a shared borrow. Leaving the
+            // mode list empty signals "captured by value, not requested".
+            capture_modes.clear();
+            return Ok(());
+        }
+        // Keep the modes aligned with the (sorted) capture order so lowering
+        // and codegen agree on which env slot holds a pointer.
+        let requested: HashMap<String, CaptureMode> = explicit.into_iter().collect();
+        *capture_modes = capture
+            .iter()
+            .map(|(name, _)| {
+                (
+                    name.clone(),
+                    requested.get(name).copied().unwrap_or(CaptureMode::Move),
+                )
+            })
+            .collect();
+        Ok(())
+    }
+
     pub(super) fn check_closure_with_expected_params(
         &mut self,
         expr: &mut Expression,
@@ -72,6 +135,7 @@ impl TypeChecker {
             body,
             return_type,
             capture,
+            capture_modes,
         } = expr
         else {
             return Err(type_error_at_span(
@@ -94,8 +158,7 @@ impl TypeChecker {
 
         self.push_scope();
 
-        let captures = self.collect_captures(body, params, capture);
-        *capture = captures;
+        self.resolve_closure_captures(body, params, capture, capture_modes)?;
 
         for (name, data_type) in capture.iter() {
             self.insert_var(name.clone(), data_type.clone(), true);

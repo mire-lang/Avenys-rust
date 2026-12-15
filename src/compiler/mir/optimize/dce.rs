@@ -48,8 +48,13 @@ pub(super) fn dce_function(func: &mut MirFunction) -> usize {
 
 fn collect_uses(op: &MirOp, used: &mut HashSet<usize>) {
     fn collect_val(v: &MirValue, used: &mut HashSet<usize>) {
-        if let MirValue::Temp(id) = v {
-            used.insert(*id);
+        match v {
+            MirValue::Temp(id) => {
+                used.insert(*id);
+            }
+            // The environment a closure carries is a value of its own.
+            MirValue::FunctionRef { env, .. } => collect_val(env, used),
+            _ => {}
         }
     }
     match op {
@@ -85,7 +90,12 @@ fn collect_uses(op: &MirOp, used: &mut HashSet<usize>) {
             collect_val(l, used);
             collect_val(r, used);
         }
-        MirOp::Call(_, args, _) => {
+        MirOp::Call(callee, args, _) => {
+            // The callee is a value too: a function value is loaded into a
+            // temporary and called through it, and dropping that temporary
+            // because only the arguments were counted leaves the call without
+            // its target.
+            collect_val(callee, used);
             for a in args {
                 collect_val(a, used);
             }
@@ -122,6 +132,8 @@ fn collect_uses(op: &MirOp, used: &mut HashSet<usize>) {
             collect_val(val, used);
         }
         MirOp::Alloca(_) => {}
+        // The registration of a scope names the scope, not a value.
+        MirOp::UnwindPush { .. } | MirOp::UnwindPop | MirOp::UnwindPopAll { .. } => {}
     }
 }
 
@@ -139,6 +151,13 @@ fn collect_terminator_uses(term: &MirTerminator, used: &mut HashSet<usize>) {
 fn has_side_effect(op: &MirOp) -> bool {
     matches!(
         op,
-        MirOp::Store(_, _) | MirOp::Call(_, _, _) | MirOp::Drop(_, _)
+        MirOp::Store(_, _)
+            | MirOp::Call(_, _, _)
+            | MirOp::Drop(_, _)
+            // The registration of a scope is what the runtime releases the
+            // values of the scope with, so it cannot be taken away.
+            | MirOp::UnwindPush { .. }
+            | MirOp::UnwindPop
+            | MirOp::UnwindPopAll { .. }
     )
 }

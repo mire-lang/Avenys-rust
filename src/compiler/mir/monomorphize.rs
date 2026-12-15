@@ -2,16 +2,515 @@ use crate::parser::ast::{DataType, Expression, Statement};
 use std::collections::HashMap;
 
 pub fn monomorphize_program(program: &mut Vec<Statement>) {
+    monomorphize_generic_functions(program);
+    monomorphize_generic_types(program);
+}
+
+/// Gives every generic function a copy per concrete instantiation.
+///
+/// The type checker resolves the type arguments of every call, so by the time
+/// this runs each call names the concrete types it was checked against. The
+/// copy has those types substituted, and the call is rewritten to its name.
+/// A function that is never called generically keeps its declaration, which
+/// is the fallback the compiler emits for a type parameter.
+pub fn monomorphize_generic_functions(program: &mut Vec<Statement>) {
     let mut generic_funcs: HashMap<String, (Vec<String>, Statement)> = HashMap::new();
+
+    for stmt in program.iter() {
+        match stmt {
+            Statement::Function { name, type_params, .. } if !type_params.is_empty() => {
+                // A declaration keeps the `::` of its source spelling while a
+                // call carries the same path with a `.` between the segments
+                // (`pub fn foo::bar[T]` is called as `foo.bar(x)`), so the
+                // table is keyed by the canonical name on both sides. Without
+                // this the call never found its declaration, the generic one
+                // was dropped as dead, and the call reached the backend with
+                // no target.
+                generic_funcs.insert(
+                    crate::canonical_fn_name(name),
+                    (type_params.clone(), stmt.clone()),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if generic_funcs.is_empty() {
+        return;
+    }
+
+    // The type checker resolved the type arguments of every call, so each call
+    // names the concrete types it was checked against. The copy has those
+    // types substituted, and the call is rewritten to its name.
+    //
+    // A copy may call another generic function, so the pass repeats until it
+    // reaches a fixed point: the copies of the first round are concrete enough
+    // for the calls inside them to be resolved in the next one.
+    let mut collector = MonoCollector {
+        generic_funcs: &generic_funcs,
+        mono_names: HashMap::new(),
+        created: Vec::new(),
+    };
+
+    let mut rounds = 0;
+    loop {
+        let before = collector.created.len();
+        for stmt in program.iter_mut() {
+            collector.walk_statement(stmt);
+        }
+        let mut index = before;
+        while index < collector.created.len() {
+            let mut stmt = collector.created[index].clone();
+            collector.walk_statement(&mut stmt);
+            collector.created[index] = stmt;
+            index += 1;
+        }
+        if collector.created.len() == before {
+            break;
+        }
+        rounds += 1;
+        if rounds > 32 {
+            break;
+        }
+    }
+
+    let created = std::mem::take(&mut collector.created);
+    program.extend(created);
+
+    // A generic declaration whose calls were all rewritten is dead: its
+    // parameter has no layout of its own, so the copy would compile to a
+    // function whose signature does not match its callers. It is removed.
+    let generic_names: Vec<String> = generic_funcs.keys().cloned().collect();
+    let still_called = called_generic_names(program, &generic_names);
+    program.retain(|stmt| match stmt {
+        Statement::Function { name, type_params, .. } if !type_params.is_empty() => {
+            still_called.contains(name)
+        }
+        _ => true,
+    });
+}
+
+/// The generic functions that still have a call somewhere in the program.
+fn called_generic_names(program: &[Statement], generic_names: &[String]) -> Vec<String> {
+    let mut called = Vec::new();
+    for stmt in program {
+        let mut names = Vec::new();
+        collect_called_names(stmt, &mut names);
+        for name in names {
+            if generic_names.contains(&name) && !called.contains(&name) {
+                called.push(name);
+            }
+        }
+    }
+    called
+}
+
+fn collect_called_names(stmt: &Statement, names: &mut Vec<String>) {
+    match stmt {
+        Statement::Function { body, .. } => {
+            for s in body {
+                collect_called_names(s, names);
+            }
+        }
+        Statement::Impl { methods, .. } => {
+            for m in methods {
+                collect_called_names(m, names);
+            }
+        }
+        Statement::Let { value, .. } => {
+            if let Some(expr) = value {
+                collect_called_names_expr(expr, names);
+            }
+        }
+        Statement::LetTuple { value, .. } | Statement::Assignment { value, .. } => {
+            collect_called_names_expr(value, names);
+        }
+        Statement::Return(Some(expr)) | Statement::Expression(expr) => {
+            collect_called_names_expr(expr, names);
+        }
+        Statement::Drop { value } | Statement::Move { value, .. } => {
+            collect_called_names_expr(value, names);
+        }
+        Statement::New { value, .. } | Statement::Own { value, .. } => {
+            if let Some(expr) = value {
+                collect_called_names_expr(expr, names);
+            }
+        }
+        Statement::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_called_names_expr(condition, names);
+            for s in then_branch {
+                collect_called_names(s, names);
+            }
+            if let Some(branch) = else_branch {
+                for s in branch {
+                    collect_called_names(s, names);
+                }
+            }
+        }
+        Statement::While { condition, body } => {
+            collect_called_names_expr(condition, names);
+            for s in body {
+                collect_called_names(s, names);
+            }
+        }
+        Statement::For { iterable, body, .. } | Statement::Find { iterable, body, .. } => {
+            collect_called_names_expr(iterable, names);
+            for s in body {
+                collect_called_names(s, names);
+            }
+        }
+        Statement::Match {
+            value,
+            cases,
+            default,
+        } => {
+            collect_called_names_expr(value, names);
+            for (_, case_body) in cases {
+                for s in case_body {
+                    collect_called_names(s, names);
+                }
+            }
+            for s in default {
+                collect_called_names(s, names);
+            }
+        }
+        Statement::Unsafe { body, .. } => {
+            for s in body {
+                collect_called_names(s, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_called_names_expr(expr: &Expression, names: &mut Vec<String>) {
+    match expr {
+        Expression::Call { name, args, .. } => {
+            names.push(name.clone());
+            for arg in args {
+                collect_called_names_expr(arg, names);
+            }
+        }
+        Expression::BinaryOp { left, right, .. } => {
+            collect_called_names_expr(left, names);
+            collect_called_names_expr(right, names);
+        }
+        Expression::UnaryOp { operand, .. } => collect_called_names_expr(operand, names),
+        Expression::NamedArg { value, .. } => collect_called_names_expr(value, names),
+        Expression::List { elements, .. } | Expression::Tuple { elements, .. } => {
+            for element in elements {
+                collect_called_names_expr(element, names);
+            }
+        }
+        Expression::Dict { entries, .. } => {
+            for (key, value) in entries {
+                collect_called_names_expr(key, names);
+                collect_called_names_expr(value, names);
+            }
+        }
+        Expression::Index { target, index, .. } => {
+            collect_called_names_expr(target, names);
+            collect_called_names_expr(index, names);
+        }
+        Expression::MemberAccess { target, .. } => collect_called_names_expr(target, names),
+        Expression::Closure { body, .. } => {
+            for s in body {
+                collect_called_names(s, names);
+            }
+        }
+        Expression::Reference { expr, .. } | Expression::Dereference { expr, .. } => {
+            collect_called_names_expr(expr, names)
+        }
+        Expression::Box { value, .. } => collect_called_names_expr(value, names),
+        Expression::Pipeline { input, stage, .. } => {
+            collect_called_names_expr(input, names);
+            collect_called_names_expr(stage, names);
+        }
+        Expression::Try { expr, .. } => collect_called_names_expr(expr, names),
+        Expression::Ok { value, .. }
+        | Expression::Err { value, .. }
+        | Expression::Some { value, .. } => collect_called_names_expr(value, names),
+        Expression::Match {
+            value,
+            cases,
+            default,
+            ..
+        } => {
+            collect_called_names_expr(value, names);
+            for (_, case_body) in cases {
+                collect_called_names_expr(case_body, names);
+            }
+            collect_called_names_expr(default, names);
+        }
+        Expression::EnumVariant { payloads, .. } => {
+            for payload in payloads {
+                collect_called_names_expr(payload, names);
+            }
+        }
+        Expression::Ascription { expr, .. } => collect_called_names_expr(expr, names),
+        Expression::UseMacro { inner } | Expression::MacroCall { inner } => {
+            collect_called_names_expr(inner, names)
+        }
+        Expression::Catch { body, .. } => {
+            for statement in body {
+                collect_called_names(statement, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Creates the copy of a generic function for one instantiation, and rewrites
+/// the call that asked for it.
+struct MonoCollector<'a> {
+    generic_funcs: &'a HashMap<String, (Vec<String>, Statement)>,
+    mono_names: HashMap<String, String>,
+    created: Vec<Statement>,
+}
+
+impl<'a> MonoCollector<'a> {
+    fn visit_call(&mut self, expr: &Expression) -> Option<String> {
+        let Expression::Call { name, type_args, .. } = expr else {
+            return None;
+        };
+        let canonical = crate::canonical_fn_name(name);
+        let Some((type_params, func_stmt)) = self.generic_funcs.get(&canonical) else {
+            return None;
+        };
+        if type_args.is_empty() || type_args.len() != type_params.len() {
+            return None;
+        }
+        // A type argument that is still a type parameter has no layout, so
+        // there is nothing to instantiate yet.
+        if type_args.iter().any(|arg| is_generic_type(arg)) {
+            return None;
+        }
+        let key = format!("{}/{:?}", canonical, type_args);
+        if let Some(existing) = self.mono_names.get(&key) {
+            return Some(existing.clone());
+        }
+        let mono_name = make_mono_name(&canonical, type_args);
+        let mut cloned = func_stmt.clone();
+        let bindings = make_type_bindings(type_params, type_args);
+        substitute_generics_in_statement(&mut cloned, &bindings);
+        if let Statement::Function {
+            name: fn_name,
+            type_params: tp,
+            ..
+        } = &mut cloned
+        {
+            *fn_name = mono_name.clone();
+            tp.clear();
+        }
+        self.mono_names.insert(key, mono_name.clone());
+        self.created.push(cloned);
+        Some(mono_name)
+    }
+
+    fn walk_expr(&mut self, expr: &mut Expression) {
+        match expr {
+            Expression::Call { .. } => {
+                let mono_name = self.visit_call(expr);
+                if let Expression::Call { name, args, .. } = expr {
+                    if let Some(mono_name) = mono_name {
+                        *name = mono_name;
+                    }
+                    for arg in args.iter_mut() {
+                        self.walk_expr(arg);
+                    }
+                }
+            }
+            Expression::BinaryOp { left, right, .. } => {
+                self.walk_expr(left);
+                self.walk_expr(right);
+            }
+            Expression::UnaryOp { operand, .. } => self.walk_expr(operand),
+            Expression::NamedArg { value, .. } => self.walk_expr(value),
+            Expression::List { elements, .. } | Expression::Tuple { elements, .. } => {
+                for element in elements.iter_mut() {
+                    self.walk_expr(element);
+                }
+            }
+            Expression::Dict { entries, .. } => {
+                for (key, value) in entries.iter_mut() {
+                    self.walk_expr(key);
+                    self.walk_expr(value);
+                }
+            }
+            Expression::Index { target, index, .. } => {
+                self.walk_expr(target);
+                self.walk_expr(index);
+            }
+            Expression::MemberAccess { target, .. } => self.walk_expr(target),
+            Expression::Closure { body, .. } => {
+                for stmt in body.iter_mut() {
+                    self.walk_statement(stmt);
+                }
+            }
+            Expression::Reference { expr, .. } | Expression::Dereference { expr, .. } => {
+                self.walk_expr(expr)
+            }
+            Expression::Box { value, .. } => self.walk_expr(value),
+            Expression::Pipeline { input, stage, .. } => {
+                self.walk_expr(input);
+                self.walk_expr(stage);
+            }
+            Expression::Try { expr, .. } => self.walk_expr(expr),
+            Expression::Ok { value, .. }
+            | Expression::Err { value, .. }
+            | Expression::Some { value, .. } => self.walk_expr(value),
+            Expression::Match {
+                value,
+                cases,
+                default,
+                ..
+            } => {
+                self.walk_expr(value);
+                for (_, case_body) in cases.iter_mut() {
+                    self.walk_expr(case_body);
+                }
+                self.walk_expr(default);
+            }
+            Expression::EnumVariant { payloads, .. } => {
+                for payload in payloads.iter_mut() {
+                    self.walk_expr(payload);
+                }
+            }
+            Expression::Ascription { expr, .. } => self.walk_expr(expr),
+            Expression::UseMacro { inner } | Expression::MacroCall { inner } => {
+                self.walk_expr(inner)
+            }
+            Expression::Catch { body, .. } => {
+                for stmt in body.iter_mut() {
+                    self.walk_statement(stmt);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_statement(&mut self, stmt: &mut Statement) {
+        match stmt {
+            Statement::Function { body, .. } => {
+                for s in body.iter_mut() {
+                    self.walk_statement(s);
+                }
+            }
+            Statement::Impl { methods, .. } => {
+                for m in methods.iter_mut() {
+                    self.walk_statement(m);
+                }
+            }
+            Statement::Let { value, .. } => {
+                if let Some(expr) = value {
+                    self.walk_expr(expr);
+                }
+            }
+            Statement::LetTuple { value, .. } | Statement::Assignment { value, .. } => {
+                self.walk_expr(value);
+            }
+            Statement::Return(Some(expr)) | Statement::Expression(expr) => {
+                self.walk_expr(expr);
+            }
+            Statement::Drop { value } | Statement::Move { value, .. } => {
+                self.walk_expr(value);
+            }
+            Statement::New { value, .. } | Statement::Own { value, .. } => {
+                if let Some(expr) = value {
+                    self.walk_expr(expr);
+                }
+            }
+            Statement::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.walk_expr(condition);
+                for s in then_branch.iter_mut() {
+                    self.walk_statement(s);
+                }
+                if let Some(branch) = else_branch {
+                    for s in branch.iter_mut() {
+                        self.walk_statement(s);
+                    }
+                }
+            }
+            Statement::While { condition, body } => {
+                self.walk_expr(condition);
+                for s in body.iter_mut() {
+                    self.walk_statement(s);
+                }
+            }
+            Statement::For { iterable, body, .. } | Statement::Find { iterable, body, .. } => {
+                self.walk_expr(iterable);
+                for s in body.iter_mut() {
+                    self.walk_statement(s);
+                }
+            }
+            Statement::Match {
+                value,
+                cases,
+                default,
+            } => {
+                self.walk_expr(value);
+                for (_, case_body) in cases.iter_mut() {
+                    for s in case_body.iter_mut() {
+                        self.walk_statement(s);
+                    }
+                }
+                for s in default.iter_mut() {
+                    self.walk_statement(s);
+                }
+            }
+            Statement::Unsafe { body, .. } => {
+                for s in body.iter_mut() {
+                    self.walk_statement(s);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a type still carries a type parameter.
+fn is_generic_type(data_type: &DataType) -> bool {
+    match data_type {
+        DataType::Generic(_) => true,
+        DataType::Vector { element_type, .. } | DataType::Slice { element_type } => {
+            is_generic_type(element_type)
+        }
+        DataType::Array { element_type, .. } => is_generic_type(element_type),
+        DataType::Map {
+            key_type,
+            value_type,
+        } => is_generic_type(key_type) || is_generic_type(value_type),
+        DataType::Ref { inner } | DataType::RefMut { inner } | DataType::Pointer(inner) => {
+            is_generic_type(inner)
+        }
+        DataType::Result { ok, err } => is_generic_type(ok) || is_generic_type(err),
+        DataType::Maybe { inner } | DataType::Box { inner } => is_generic_type(inner),
+        DataType::Closure {
+            params,
+            return_type,
+        } => {
+            params.iter().any(is_generic_type) || is_generic_type(return_type)
+        }
+        _ => false,
+    }
+}
+
+/// Monomorphizes the generic structs and impl blocks.
+fn monomorphize_generic_types(program: &mut Vec<Statement>) {
     let mut generic_structs: HashMap<String, Statement> = HashMap::new();
     let mut generic_impls: HashMap<String, Statement> = HashMap::new();
     let mut generic_impl_type_params: HashMap<String, Vec<String>> = HashMap::new();
 
     for stmt in program.iter() {
         match stmt {
-            Statement::Function { name, type_params, .. } if !type_params.is_empty() => {
-                generic_funcs.insert(name.clone(), (type_params.clone(), stmt.clone()));
-            }
             Statement::Type { name, type_params, .. } if !type_params.is_empty() => {
                 let base = name
                     .split_once('[')
@@ -33,31 +532,6 @@ pub fn monomorphize_program(program: &mut Vec<Statement>) {
             }
             _ => {}
         }
-    }
-
-    // Phase 1: Monomorphize free generic functions (existing logic)
-    if !generic_funcs.is_empty() {
-        let mut mono_statements: Vec<Statement> = Vec::new();
-        let mut mono_names: HashMap<String, String> = HashMap::new();
-
-        for i in 0..program.len() {
-            match &program[i] {
-                Statement::Function { body, .. } => {
-                    collect_monos(body, &generic_funcs, &mut mono_names, &mut mono_statements);
-                }
-                Statement::Impl { methods, .. } => {
-                    for m in methods {
-                        if let Statement::Function { body, .. } = m {
-                            collect_monos(body, &generic_funcs, &mut mono_names, &mut mono_statements);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        rewrite_call_sites(program, &mono_names);
-        program.extend(mono_statements);
     }
 
     // Phase 2: Monomorphize generic impl blocks for concrete struct types
@@ -418,7 +892,7 @@ fn walk_types_in_expression<F: FnMut(&DataType)>(expr: &Expression, f: &mut F) {
             f(data_type);
             walk_types_in_expression(inner, f);
         }
-        Expression::Ascription { expr, target, data_type } => {
+        Expression::Ascription { expr, target, data_type, .. } => {
             f(data_type);
             f(target);
             walk_types_in_expression(expr, f);
@@ -428,6 +902,9 @@ fn walk_types_in_expression<F: FnMut(&DataType)>(expr: &Expression, f: &mut F) {
         }
         Expression::MacroCall { inner } => {
             walk_types_in_expression(inner, f);
+        }
+        Expression::Catch { data_type, .. } => {
+            f(data_type);
         }
     }
 }
@@ -447,125 +924,6 @@ fn rename_impl_methods(impl_stmt: &mut Statement, concrete_type_name: &str) {
 }
 
 // ====== Existing free-function monomorphization code (unchanged below) ======
-
-fn collect_monos(
-    body: &[Statement],
-    generic_funcs: &HashMap<String, (Vec<String>, Statement)>,
-    mono_names: &mut HashMap<String, String>,
-    mono_statements: &mut Vec<Statement>,
-) {
-    for stmt in body {
-        match stmt {
-            Statement::Expression(expr) | Statement::Return(Some(expr)) => {
-                collect_from_expr(expr, generic_funcs, mono_names, mono_statements);
-            }
-            Statement::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                collect_monos(then_branch, generic_funcs, mono_names, mono_statements);
-                if let Some(else_branch) = else_branch {
-                    collect_monos(else_branch, generic_funcs, mono_names, mono_statements);
-                }
-            }
-            Statement::While { body, .. }
-            | Statement::For { body, .. }
-            | Statement::Find { body, .. } => {
-                collect_monos(body, generic_funcs, mono_names, mono_statements);
-            }
-            Statement::Match { cases, default, .. } => {
-                for (_, case_body) in cases {
-                    collect_monos(case_body, generic_funcs, mono_names, mono_statements);
-                }
-                collect_monos(default, generic_funcs, mono_names, mono_statements);
-            }
-            Statement::Function { body, .. } => {
-                collect_monos(body, generic_funcs, mono_names, mono_statements);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_from_expr(
-    expr: &Expression,
-    generic_funcs: &HashMap<String, (Vec<String>, Statement)>,
-    mono_names: &mut HashMap<String, String>,
-    mono_statements: &mut Vec<Statement>,
-) {
-    match expr {
-        Expression::Call {
-            name,
-            type_args,
-            args,
-            ..
-        } => {
-            if let Some((type_params, func_stmt)) = generic_funcs.get(name) {
-                if !type_args.is_empty() && type_args.len() == type_params.len() {
-                    let mono_name = make_mono_name(name, type_args);
-                    if !mono_names.contains_key(&format!("{}/{:?}", name, type_args)) {
-                        let key = format!("{}/{:?}", name, type_args);
-                        mono_names.insert(key, mono_name.clone());
-
-                        let mut cloned = func_stmt.clone();
-                        let mut bindings = HashMap::new();
-                        for (i, param) in type_params.iter().enumerate() {
-                            if let Some(arg) = type_args.get(i) {
-                                bindings.insert(param.clone(), arg.clone());
-                            }
-                        }
-                        substitute_generics_in_statement(&mut cloned, &bindings);
-                        if let Statement::Function { name: fn_name, type_params: tp, .. } = &mut cloned {
-                            *fn_name = mono_name;
-                            tp.clear();
-                        }
-                        mono_statements.push(cloned);
-                    }
-                }
-            }
-            for arg in args {
-                collect_from_expr(arg, generic_funcs, mono_names, mono_statements);
-            }
-        }
-        Expression::BinaryOp { left, right, .. } => {
-            collect_from_expr(left, generic_funcs, mono_names, mono_statements);
-            collect_from_expr(right, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::UnaryOp { operand, .. } => {
-            collect_from_expr(operand, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::NamedArg { value, .. } => {
-            collect_from_expr(value, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::List { elements, .. } => {
-            for el in elements {
-                collect_from_expr(el, generic_funcs, mono_names, mono_statements);
-            }
-        }
-        Expression::Dict { entries, .. } => {
-            for (k, v) in entries {
-                collect_from_expr(k, generic_funcs, mono_names, mono_statements);
-                collect_from_expr(v, generic_funcs, mono_names, mono_statements);
-            }
-        }
-        Expression::Index { target, index, .. } => {
-            collect_from_expr(target, generic_funcs, mono_names, mono_statements);
-            collect_from_expr(index, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::MemberAccess { target, .. } => {
-            collect_from_expr(target, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::Closure { body, .. } => {
-            collect_monos(body, generic_funcs, mono_names, mono_statements);
-        }
-        Expression::Reference { expr: inner, .. }
-        | Expression::Dereference { expr: inner, .. } => {
-            collect_from_expr(inner, generic_funcs, mono_names, mono_statements);
-        }
-        _ => {}
-    }
-}
 
 fn make_mono_name(name: &str, type_args: &[DataType]) -> String {
     let args_str = type_args
@@ -817,7 +1175,7 @@ fn substitute_generics_in_expression(expr: &mut Expression, bindings: &HashMap<S
             *data_type = subst(data_type.clone(), bindings);
             substitute_generics_in_expression(inner, bindings);
         }
-        Expression::Ascription { expr, target, data_type } => {
+        Expression::Ascription { expr, target, data_type, .. } => {
             *target = subst(target.clone(), bindings);
             *data_type = subst(data_type.clone(), bindings);
             substitute_generics_in_expression(expr, bindings);
@@ -827,6 +1185,9 @@ fn substitute_generics_in_expression(expr: &mut Expression, bindings: &HashMap<S
         }
         Expression::MacroCall { inner } => {
             substitute_generics_in_expression(inner, bindings);
+        }
+        Expression::Catch { data_type, .. } => {
+            *data_type = subst(data_type.clone(), bindings);
         }
     }
 }
@@ -869,190 +1230,5 @@ fn subst(dt: DataType, bindings: &HashMap<String, DataType>) -> DataType {
             inner: Box::new(subst(*inner, bindings)),
         },
         other => other,
-    }
-}
-
-fn rewrite_call_sites(
-    statements: &mut [Statement],
-    mono_names: &HashMap<String, String>,
-) {
-    for stmt in statements.iter_mut() {
-        match stmt {
-            Statement::Function { body, .. } => {
-                rewrite_in_body(body, mono_names);
-            }
-            Statement::Impl { methods, .. } => {
-                for m in methods.iter_mut() {
-                    if let Statement::Function { body, .. } = m {
-                        rewrite_in_body(body, mono_names);
-                    }
-                }
-            }
-            Statement::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                rewrite_call_sites(then_branch, mono_names);
-                if let Some(else_branch) = else_branch {
-                    rewrite_call_sites(else_branch, mono_names);
-                }
-            }
-            Statement::While { body, .. }
-            | Statement::For { body, .. }
-            | Statement::Find { body, .. } => {
-                rewrite_call_sites(body, mono_names);
-            }
-            Statement::Match { cases, default, .. } => {
-                for (_, case_body) in cases {
-                    rewrite_call_sites(case_body, mono_names);
-                }
-                rewrite_call_sites(default, mono_names);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rewrite_in_body(body: &mut [Statement], mono_names: &HashMap<String, String>) {
-    for stmt in body.iter_mut() {
-        match stmt {
-            Statement::Expression(expr) | Statement::Return(Some(expr)) => {
-                rewrite_expr(expr, mono_names);
-            }
-            Statement::If {
-                condition,
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                rewrite_expr(condition, mono_names);
-                rewrite_call_sites(then_branch, mono_names);
-                if let Some(else_branch) = else_branch {
-                    rewrite_call_sites(else_branch, mono_names);
-                }
-            }
-            Statement::While { condition, body, .. } => {
-                rewrite_expr(condition, mono_names);
-                rewrite_call_sites(body, mono_names);
-            }
-            Statement::For { iterable, body, .. } => {
-                rewrite_expr(iterable, mono_names);
-                rewrite_call_sites(body, mono_names);
-            }
-            Statement::Find { iterable, body, .. } => {
-                rewrite_expr(iterable, mono_names);
-                rewrite_call_sites(body, mono_names);
-            }
-            Statement::Match { value, cases, default, .. } => {
-                rewrite_expr(value, mono_names);
-                for (_, case_body) in cases.iter_mut() {
-                    rewrite_call_sites(case_body, mono_names);
-                }
-                rewrite_call_sites(default, mono_names);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn rewrite_expr(expr: &mut Expression, mono_names: &HashMap<String, String>) {
-    match expr {
-        Expression::Call {
-            name,
-            type_args,
-            args,
-            ..
-        } => {
-            let key = format!("{}/{:?}", name, type_args);
-            if let Some(mono_name) = mono_names.get(&key) {
-                *name = mono_name.clone();
-            }
-            for arg in args.iter_mut() {
-                rewrite_expr(arg, mono_names);
-            }
-        }
-        Expression::BinaryOp { left, right, .. } => {
-            rewrite_expr(left, mono_names);
-            rewrite_expr(right, mono_names);
-        }
-        Expression::UnaryOp { operand, .. } => {
-            rewrite_expr(operand, mono_names);
-        }
-        Expression::NamedArg { value, .. } => {
-            rewrite_expr(value, mono_names);
-        }
-        Expression::List { elements, .. } => {
-            for el in elements.iter_mut() {
-                rewrite_expr(el, mono_names);
-            }
-        }
-        Expression::Dict { entries, .. } => {
-            for (k, v) in entries.iter_mut() {
-                rewrite_expr(k, mono_names);
-                rewrite_expr(v, mono_names);
-            }
-        }
-        Expression::Index { target, index, .. } => {
-            rewrite_expr(target, mono_names);
-            rewrite_expr(index, mono_names);
-        }
-        Expression::MemberAccess { target, .. } => {
-            rewrite_expr(target, mono_names);
-        }
-        Expression::Closure { body, .. } => {
-            rewrite_call_sites(body, mono_names);
-        }
-        Expression::Reference { expr: inner, .. }
-        | Expression::Dereference { expr: inner, .. } => {
-            rewrite_expr(inner, mono_names);
-        }
-        Expression::Match {
-            value,
-            cases,
-            default,
-            ..
-        } => {
-            rewrite_expr(value, mono_names);
-            for (_, body) in cases.iter_mut() {
-                rewrite_expr(body, mono_names);
-            }
-            rewrite_expr(default, mono_names);
-        }
-        Expression::Ok { value, .. }
-        | Expression::Err { value, .. }
-        | Expression::Some { value, .. } => {
-            rewrite_expr(value, mono_names);
-        }
-        Expression::Box { value, .. } => {
-            rewrite_expr(value, mono_names);
-        }
-        Expression::Pipeline { input, stage, .. } => {
-            rewrite_expr(input, mono_names);
-            rewrite_expr(stage, mono_names);
-        }
-        Expression::Try { expr: inner, .. } => {
-            rewrite_expr(inner, mono_names);
-        }
-        Expression::Ascription { expr, .. } => {
-            rewrite_expr(expr, mono_names);
-        }
-        Expression::UseMacro { inner } => {
-            rewrite_expr(inner, mono_names);
-        }
-        Expression::MacroCall { inner } => {
-            rewrite_expr(inner, mono_names);
-        }
-        Expression::Tuple { elements, .. } => {
-            for el in elements.iter_mut() {
-                rewrite_expr(el, mono_names);
-            }
-        }
-        Expression::EnumVariant { payloads, .. } => {
-            for p in payloads.iter_mut() {
-                rewrite_expr(p, mono_names);
-            }
-        }
-        _ => {}
     }
 }

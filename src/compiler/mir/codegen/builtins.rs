@@ -148,6 +148,28 @@ pub(crate) fn runtime_extern_decls() -> Vec<String> {
         "declare i64 @rt_div_i64(i64, i64, i64, i64, ptr)".to_string(),
         "declare i64 @rt_rem_i64(i64, i64, i64, i64, ptr)".to_string(),
         "declare void @rt_check_bounds_i64(i64, i64, i64, i64, ptr)".to_string(),
+        // ── The unwinding ─────────────────────────────────────────────
+        // The stack a panic unwinds through, and the catcher that may take
+        // the panic back.
+        "declare void @rt_set_panic_strategy(i64)".to_string(),
+        "declare i64 @rt_panic_unwinding()".to_string(),
+        "declare void @rt_unwind_push(ptr, ptr)".to_string(),
+        "declare void @rt_unwind_pop()".to_string(),
+        "declare void @rt_unwind_pop_n(i64)".to_string(),
+        "declare i64 @rt_unwind_depth_now()".to_string(),
+        "declare i64 @rt_unwind_run(ptr)".to_string(),
+        "declare ptr @rt_catch_begin()".to_string(),
+        "declare i64 @rt_catch_state()".to_string(),
+        "declare ptr @rt_catch_end(i64)".to_string(),
+        "declare void @rt_catch_close_top()".to_string(),
+        // The jump of the catcher. The `setjmp` happens in the function that
+        // holds the `catch` expression — the jump comes back to the frame
+        // that called it — and the attribute is what tells LLVM that the
+        // call may come back a second time, with an answer that is not
+        // there. The attribute group is at the end of the module.
+        "declare i32 @setjmp(ptr) #0".to_string(),
+        "declare void @rt_panic_set_message(ptr)".to_string(),
+        "declare ptr @rt_panic_message()".to_string(),
         // ── Result[T E] ──────────────────────────────────────────────
         "declare ptr @rt_result_ok_i64(i64)".to_string(),
         "declare ptr @rt_result_ok_str(ptr)".to_string(),
@@ -195,5 +217,22 @@ pub(crate) fn runtime_extern_decls() -> Vec<String> {
         "declare ptr @rt_dict_values(ptr)".to_string(),
         "declare ptr @rt_dicts_set(ptr, ptr, ptr)".to_string(),
         "declare ptr @rt_dicts_get(ptr, ptr)".to_string(),
+        // ── The threads ───────────────────────────────────────────────
+        // A thread is the machine's, and the compiler is the one that puts
+        // the pointer of a closure and the environment it captured together.
+        "declare i64 @rt_thread_spawn_closure(ptr, ptr)".to_string(),
+        "declare i64 @rt_thread_join(i64, ptr)".to_string(),
+        // ── The atomic cells ──────────────────────────────────────────
+        // A cell is a lock and a payload.
+        "declare ptr @rt_atomic_new_i64(i64)".to_string(),
+        "declare ptr @rt_atomic_new_f64(double)".to_string(),
+        "declare i64 @rt_atomic_load_i64(ptr)".to_string(),
+        "declare double @rt_atomic_load_f64(ptr)".to_string(),
+        "declare void @rt_atomic_store_i64(ptr, i64)".to_string(),
+        "declare void @rt_atomic_store_f64(ptr, double)".to_string(),
+        // The cell is shared: the program may hold it in more than one place,
+        // so it counts the holders and frees itself when the last one lets go.
+        "declare void @rt_atomic_retain(ptr)".to_string(),
+        "declare void @rt_atomic_release(ptr)".to_string(),
     ]
 }

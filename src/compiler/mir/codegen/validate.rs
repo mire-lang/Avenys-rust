@@ -15,6 +15,11 @@ const SPECIAL_BARE_CALLS: &[&str] = &[
     "range",
     "len",
     "contains",
+    // The threads are compiler built-ins: the machine wants a plain function
+    // pointer, and the compiler is the one that puts the pointer and the
+    // environment of a closure together.
+    "thread.spawn",
+    "thread.join",
 ];
 
 fn runtime_decl_names() -> HashSet<String> {
@@ -105,6 +110,7 @@ mod tests {
                 ret_type: DataType::None,
                 body_hash: 0,
                 noinline: false,
+                unwind_scopes: Vec::new(),
                 blocks: vec![MirBlock {
                     id: 0,
                     label: "entry".to_string(),
@@ -127,6 +133,7 @@ mod tests {
             extern_libs: Vec::new(),
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
 
         assert_eq!(

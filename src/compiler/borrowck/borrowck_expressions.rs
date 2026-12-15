@@ -1,6 +1,6 @@
 use crate::compiler::location;
 use crate::error::Result;
-use crate::parser::ast::Expression;
+use crate::parser::ast::{CaptureMode, Expression};
 
 use super::{BindingState, BorrowChecker};
 impl BorrowChecker<'_> {
@@ -8,8 +8,20 @@ impl BorrowChecker<'_> {
         let loc = Self::expression_location(expression);
         self.current_span = loc;
         match expression {
-            Expression::Ascription { expr, .. } => {
+            Expression::Ascription { expr, target, .. } => {
                 self.check_expression(expr)?;
+                // An ascription that puts the value in a box moves it: the
+                // box owns the payload, and the binding that held the value
+                // does not own it any more. The lowering empties the slot of
+                // the source, so the checker has to agree with it.
+                if matches!(target, crate::parser::ast::DataType::Box { .. })
+                    && let Some(source) = Self::identifier_name(expr)
+                {
+                    self.ensure_can_move(&source)?;
+                    if let Some(state) = self.lookup_binding_mut(&source) {
+                        state.is_moved = true;
+                    }
+                }
             }
             Expression::Literal { .. } => {}
             Expression::Identifier(ident) => {
@@ -77,11 +89,32 @@ impl BorrowChecker<'_> {
             }
             Expression::Closure { body, .. } => {
                 if let Expression::Closure {
-                    params, capture, ..
+                    params,
+                    capture,
+                    capture_modes,
+                    ..
                 } = expression
                 {
                     for (name, _) in capture {
-                        self.register_borrow(name, false)?;
+                        let mode = capture_modes
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .map(|(_, mode)| *mode);
+                        match mode {
+                            // An explicit `move` takes the binding out of the
+                            // enclosing scope for good.
+                            Some(CaptureMode::Move) => {
+                                self.ensure_can_move(name)?;
+                                if let Some(state) = self.lookup_binding_mut(name) {
+                                    state.is_moved = true;
+                                }
+                            }
+                            // A shared or mutable capture is a borrow of the
+                            // outer binding. The statement that holds the
+                            // closure registers it, so the borrow lasts as
+                            // long as the closure does.
+                            Some(CaptureMode::Ref) | Some(CaptureMode::RefMut) | None => {}
+                        }
                     }
                     self.push_scope();
                     for (name, _) in capture {
@@ -94,7 +127,7 @@ impl BorrowChecker<'_> {
                     self.push_scope();
                 }
                 self.check_statements(body)?;
-                self.pop_scope();
+                self.pop_scope()?;
             }
             Expression::Reference {
                 expr, is_mutable, ..
@@ -139,13 +172,13 @@ impl BorrowChecker<'_> {
                     self.push_scope();
                     self.insert_match_pattern_bindings(pattern);
                     self.check_expression(result)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                     branch_scopes.push(self.scopes.clone());
                 }
                 self.scopes = scopes_before.clone();
                 self.push_scope();
                 self.check_expression(default)?;
-                self.pop_scope();
+                self.pop_scope()?;
                 branch_scopes.push(self.scopes.clone());
                 self.scopes = Self::merge_multiple_scopes(&scopes_before, &branch_scopes);
             }
@@ -160,6 +193,13 @@ impl BorrowChecker<'_> {
             }
             Expression::MacroCall { inner } => {
                 self.check_expression(inner)?;
+            }
+            Expression::Catch { body, .. } => {
+                // The body of a `catch` is a block of the enclosing function:
+                // it sees the bindings around it and may assign to them.
+                self.push_scope();
+                self.check_statements(body)?;
+                self.pop_scope()?;
             }
         }
         Ok(())

@@ -57,7 +57,13 @@ impl TypeChecker {
             DataType::Maybe { inner } => DataType::Maybe {
                 inner: Box::new(self.substitute_generics(inner, bindings)),
             },
-            DataType::Closure { params, return_type } => DataType::Closure {
+            DataType::Box { inner } => DataType::Box {
+                inner: Box::new(self.substitute_generics(inner, bindings)),
+            },
+            DataType::Closure {
+                params,
+                return_type,
+            } => DataType::Closure {
                 params: params
                     .iter()
                     .map(|param| self.substitute_generics(param, bindings))
@@ -110,6 +116,9 @@ impl TypeChecker {
                 },
             )
             | (DataType::Slice { element_type: a }, DataType::Slice { element_type: b }) => {
+                self.infer_generic_from_pair(a, b, inferred)
+            }
+            (DataType::Box { inner: a }, DataType::Box { inner: b }) => {
                 self.infer_generic_from_pair(a, b, inferred)
             }
             (

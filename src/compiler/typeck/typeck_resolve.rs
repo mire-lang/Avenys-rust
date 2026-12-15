@@ -225,6 +225,64 @@ impl TypeChecker {
         }
     }
 
+    /// The type an operator yields when the left operand is a type that
+    /// implements the skill of the operator.
+    ///
+    /// An operator is the call of a method of a skill: `a + b` is
+    /// `Add::add(a, b)`. The built-in arithmetic of the primitive types does
+    /// not go through this path; it only answers when a type of the program
+    /// implements the skill of the operator.
+    pub(super) fn resolve_lang_item_binary(
+        &self,
+        operator: &str,
+        left: &DataType,
+        right: &DataType,
+    ) -> Result<Option<DataType>> {
+        let Some(lang) = crate::types::lang_items::operator_lang_item(operator) else {
+            return Ok(None);
+        };
+        let type_name = match left {
+            DataType::StructNamed(name) | DataType::EnumNamed(name) => name.clone(),
+            _ => return Ok(None),
+        };
+        let base = Self::split_nominal_type_args(&type_name).0.to_string();
+        // A generic type is registered under the name it was written with,
+        // and a plain one under its own name. Both may carry the skill.
+        for candidate in [type_name.clone(), base.clone()] {
+            let implements = self
+                .impl_traits
+                .get(&candidate)
+                .is_some_and(|skills| skills.contains(lang.skill));
+            if !implements {
+                continue;
+            }
+            let key = format!("{}::{}::{}", lang.skill, candidate, lang.method);
+            let Some(sig) = self.functions.get(&key) else {
+                continue;
+            };
+            let Some(expected) = sig.params.get(1) else {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Method '{}' of skill '{}' must take the other operand",
+                        lang.method, lang.skill
+                    ),
+                ));
+            };
+            if *expected != DataType::Unknown && !self.is_assignable(expected, right) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Operator '{}' of skill '{}' expects {:?} for the other operand, got {:?}",
+                        operator, lang.skill, expected, right
+                    ),
+                ));
+            }
+            return Ok(Some(sig.return_type.clone()));
+        }
+        Ok(None)
+    }
+
     pub(super) fn resolve_instance_method_call(
         &self,
         name: &str,
@@ -233,6 +291,18 @@ impl TypeChecker {
         let Some((receiver_name, method_name)) = name.split_once('.') else {
             return Ok(None);
         };
+
+        // `super.method()` reaches the method of the parent: the parent of
+        // the type, or the parent of the skill of the implementation.
+        if receiver_name == "super" {
+            return self.resolve_super_method_call(method_name, arg_types);
+        }
+
+        // A trait object dispatches dynamically: the method comes from the
+        // skill, and the vtable of the object decides the implementation.
+        if let Some((DataType::DynTrait { trait_name, .. }, _)) = self.lookup_var(receiver_name) {
+            return self.resolve_dyn_method_call(&trait_name, method_name, arg_types);
+        }
 
         // Try concrete type resolution first
         if let Some(struct_name) = self.lookup_struct_name(receiver_name) {
@@ -245,6 +315,92 @@ impl TypeChecker {
         }
 
         Ok(None)
+    }
+
+    /// The call to the method of the parent: `super.method()`.
+    fn resolve_super_method_call(
+        &self,
+        method_name: &str,
+        arg_types: &[DataType],
+    ) -> Result<Option<DataType>> {
+        let Some(super_method) = self.resolve_super_method(method_name)? else {
+            return Ok(None);
+        };
+        let sig = &super_method.sig;
+        let expected_args: Vec<DataType> = sig.params.iter().skip(1).cloned().collect();
+        if expected_args.len() != arg_types.len() {
+            return Err(type_error_at_span(
+                self.current_span,
+                format!(
+                    "Method '{}' of the parent expects {} argument(s), got {}",
+                    method_name,
+                    expected_args.len(),
+                    arg_types.len()
+                ),
+            ));
+        }
+        for (index, (expected, actual)) in expected_args.iter().zip(arg_types.iter()).enumerate() {
+            if !self.is_assignable(expected, actual) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Method '{}' of the parent argument {} expects {:?}, got {:?}",
+                        method_name, index + 1, expected, actual
+                    ),
+                ));
+            }
+        }
+        Ok(Some(sig.return_type.clone()))
+    }
+
+    /// The signature of a method of a skill, checked against the arguments of
+    /// the call. The receiver is not an argument: it is the trait object the
+    /// call is made on.
+    fn resolve_dyn_method_call(
+        &self,
+        trait_name: &str,
+        method_name: &str,
+        arg_types: &[DataType],
+    ) -> Result<Option<DataType>> {
+        let Some(trait_sig) = self.traits.get(trait_name) else {
+            return Ok(None);
+        };
+        let Some(method) = trait_sig.methods.iter().find(|m| m.name == method_name) else {
+            return Err(type_error_at_span(
+                self.current_span,
+                format!("Skill '{}' has no method '{}'", trait_name, method_name),
+            ));
+        };
+        let declared: Vec<DataType> = method
+            .params
+            .iter()
+            .skip(1)
+            .map(|(_, t)| t.clone())
+            .collect();
+        if declared.len() != arg_types.len() {
+            return Err(type_error_at_span(
+                self.current_span,
+                format!(
+                    "Method '{}' of skill '{}' expects {} argument(s), got {}",
+                    method_name,
+                    trait_name,
+                    declared.len(),
+                    arg_types.len()
+                ),
+            ));
+        }
+        for (index, (expected, actual)) in declared.iter().zip(arg_types.iter()).enumerate() {
+            if *expected != DataType::Unknown && !self.is_assignable(expected, actual) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Method '{}' of skill '{}' expects {:?} for argument {}, got {:?}",
+                        method_name, trait_name, expected, index + 1, actual
+                    ),
+                ));
+            }
+        }
+        Ok(Some(method.return_type.clone()))
     }
 
     fn resolve_concrete_method_call(
@@ -263,6 +419,22 @@ impl TypeChecker {
                 &HashMap::new(),
                 arg_types,
             );
+        }
+
+        // A type that extends another inherits the methods of the parent: the
+        // method the child does not replace is the one of the parent.
+        let (base_name, _) = Self::split_nominal_type_args(struct_name);
+        for parent in self.parent_chain(base_name) {
+            let parent_key = format!("{}.{}", parent, method_name);
+            if let Some(sig) = self.functions.get(&parent_key) {
+                return self.check_method_sig(
+                    &parent,
+                    method_name,
+                    sig,
+                    &HashMap::new(),
+                    arg_types,
+                );
+            }
         }
 
         // Try trait methods: "Trait::Type::method"
@@ -458,6 +630,20 @@ impl TypeChecker {
         Ok(Some(sig.return_type))
     }
 
+    /// Whether a type is the receiver of a method.
+    ///
+    /// The receiver is the object the method is called on. It is named `self`
+    /// and its type is the type of the object, or a reference to it when the
+    /// method may write to it (`self mut`).
+    pub(super) fn is_receiver_like(data_type: &DataType) -> bool {
+        match data_type {
+            DataType::Ref { inner } | DataType::RefMut { inner } => {
+                inner.is_struct_like() || inner.is_enum_like()
+            }
+            other => other.is_struct_like() || other.is_enum_like(),
+        }
+    }
+
     fn check_method_sig(
         &self,
         struct_name: &str,
@@ -469,7 +655,7 @@ impl TypeChecker {
         if !sig
             .params
             .first()
-            .is_some_and(|t| t.is_struct_like() || t.is_enum_like())
+            .is_some_and(Self::is_receiver_like)
         {
             return Ok(None);
         }

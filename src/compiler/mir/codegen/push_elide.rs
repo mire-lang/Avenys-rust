@@ -32,7 +32,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::compiler::mir::{
-    MirBlock, MirConst, MirCmp, MirFunction, MirInst, MirOp, MirTerminator, MirValue,
+    MirBlock, MirCmp, MirConst, MirFunction, MirInst, MirOp, MirTerminator, MirValue,
 };
 
 /// Functions that allocate a vector with a known capacity.
@@ -160,6 +160,8 @@ fn temps_used(op: &MirOp) -> Vec<usize> {
                 add(v);
             }
         }
+        // The registration of a scope names the scope, not a value.
+        MirOp::UnwindPush { .. } | MirOp::UnwindPop | MirOp::UnwindPopAll { .. } => {}
     }
     out
 }
@@ -640,8 +642,7 @@ impl<'a> ControlFlow<'a> {
             return None;
         }
         let body_block = body[0];
-        let successor_in_loop =
-            |target: usize| blocks.contains(&target) && target != header;
+        let successor_in_loop = |target: usize| blocks.contains(&target) && target != header;
         if !(successor_in_loop(t) || successor_in_loop(f)) {
             return None;
         }
@@ -661,7 +662,12 @@ impl<'a> ControlFlow<'a> {
             .successors
             .keys()
             .copied()
-            .filter(|b| self.predecessors.get(b).map(|p| p.is_empty()).unwrap_or(true))
+            .filter(|b| {
+                self.predecessors
+                    .get(b)
+                    .map(|p| p.is_empty())
+                    .unwrap_or(true)
+            })
             .min()
             .or_else(|| self.successors.keys().copied().min());
         let Some(entry) = entry else {
@@ -707,14 +713,14 @@ impl<'a> ControlFlow<'a> {
 
     /// True when `block` is the successor of the loop header that lies inside
     /// the loop, i.e. the first block executed on every iteration.
-    fn is_body_entry(&self, lp: &LoopInfo, block: usize) -> bool {        let Some(terminator) = self.terminators.get(&lp.header) else {
+    fn is_body_entry(&self, lp: &LoopInfo, block: usize) -> bool {
+        let Some(terminator) = self.terminators.get(&lp.header) else {
             return false;
         };
         match terminator {
             MirTerminator::Br(target) => *target == block,
             MirTerminator::BrCond(_, t, f) => {
-                let inside =
-                    |target: usize| lp.blocks.contains(&target) && target != lp.header;
+                let inside = |target: usize| lp.blocks.contains(&target) && target != lp.header;
                 (inside(*t) && *t == block) || (inside(*f) && *f == block)
             }
             _ => false,

@@ -1,10 +1,11 @@
 use super::MirLower;
 use super::collections::lower_index_read;
-use super::stmt::is_owned_ptr_type;
+use super::stmt::{is_owned_ptr_type, needs_convert};
 use super::types::{
     data_type_to_kind, extract_data_type, is_map_or_dict_type, is_trivial_deref,
-    llvm_elem_type_str, llvm_type_byte_size,
+    llvm_elem_type_str, llvm_type_byte_size, size_of_type,
 };
+use crate::types::codegen::llvm_type_str;
 use crate::avens::config::RuntimeTier;
 use crate::compiler::location::expression_location;
 use crate::compiler::mir::*;
@@ -91,10 +92,77 @@ fn collect_concat_operands(
 }
 
 impl MirLower {
+    /// Emits a call and answers its result.
+    ///
+    /// A call whose answer is nothing (`DataType::None`) leaves no value
+    /// behind: the function returns nothing either.
+    pub(crate) fn emit_call_op(
+        &mut self,
+        callee: MirValue,
+        mir_args: Vec<MirValue>,
+        data_type: &DataType,
+        loc: (usize, usize),
+    ) -> MirValue {
+        let last = self.current_block;
+        if matches!(data_type, DataType::None) {
+            self.func.blocks[last].push(
+                None,
+                MirOp::Call(
+                    callee,
+                    mir_args,
+                    MirType {
+                        data_type: data_type.clone(),
+                    },
+                ),
+                loc,
+            );
+            MirValue::Const(MirConst::None)
+        } else {
+            let result = self.new_temp();
+            self.func.blocks[last].push(
+                Some(result),
+                MirOp::Call(
+                    callee,
+                    mir_args,
+                    MirType {
+                        data_type: data_type.clone(),
+                    },
+                ),
+                loc,
+            );
+            MirValue::temp(result)
+        }
+    }
+
     pub(crate) fn lower_call_args(&mut self, name: &str, args: &[Expression]) -> Vec<MirValue> {
+        self.lower_call_args_to(name, args, &[])
+    }
+
+    /// Lowers the arguments of a call, taking the boundary with C into
+    /// account.
+    ///
+    /// `extern_params` are the arguments the function of C declares, and a
+    /// callback among them crosses the boundary as a plain function pointer:
+    /// the compiler writes a trampoline with the signature C expects and hands
+    /// over its address.
+    pub(crate) fn lower_call_args_to(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        extern_params: &[DataType],
+    ) -> Vec<MirValue> {
         let needs_wrap = name == "dasu" || name == "print" || name == "str";
         args.iter()
-            .map(|a| {
+            .enumerate()
+            .map(|(index, a)| {
+                if let Some(DataType::Closure { params, return_type }) = extern_params.get(index) {
+                    return self.lower_c_callback(
+                        a,
+                        params,
+                        return_type,
+                        expression_location(a).to_tuple(),
+                    );
+                }
                 let arg_type = extract_data_type(a);
                 let lowered = self.lower_expression(a);
                 // A function parameter of closure type is passed as a
@@ -135,6 +203,323 @@ impl MirLower {
             .collect()
     }
 
+    /// The parameters of the function a call reaches.
+    ///
+    /// The externs are part of it: a function of C that takes a value with a
+    /// single owner by value takes the value over, exactly as a function of
+    /// Mire does. The runtime hands the same storage back (`rt_vecs_push_ptr`
+    /// answers the vector it was given), and the program must not release it
+    /// twice: the binding the call was handed releases the vector at the end
+    /// of its scope, and the binding that holds the result releases it as
+    /// well -- one allocation, freed twice, and the runtime said so with
+    /// `double free detected in tcache 2`.
+    ///
+    /// The borrow checker reads the parameter the same way, so the two agree
+    /// on which calls move a value.
+    pub(crate) fn callee_params(&self, resolved: &str) -> Vec<DataType> {
+        if let Some(params) = self.extern_signatures.get(resolved) {
+            return params.clone();
+        }
+        self.function_signatures
+            .get(resolved)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// True when the call takes the value of the binding by value.
+    ///
+    /// A call that receives a value with a single owner -- a vector, a map, a
+    /// box -- by value takes it over: the callee owns it from then on, and
+    /// the caller must not release it. The storage may come back in the
+    /// result -- the runtime hands the same pointer back (`rt_vecs_push_ptr`
+    /// answers the vector it was given) -- and the binding that holds the
+    /// result owns it again.
+    ///
+    /// The rule is the signature, and not the name of the function: a list of
+    /// names (`vec::push`, `map::set`) covered the collection mutators of the
+    /// library and left every other function of C out. A function of C that
+    /// takes a vector by value has the same contract as a function of Mire
+    /// that does, and the runtime is written against that contract.
+    pub(crate) fn call_takes_the_binding_by_value(
+        &self,
+        expr: &Expression,
+        target: &str,
+    ) -> bool {
+        let Expression::Call { name, args, .. } = expr else {
+            return false;
+        };
+        let params = self.callee_params(&self.resolve_call_name(name));
+        for (index, arg) in args.iter().enumerate() {
+            let Some(param_ty) = params.get(index) else {
+                continue;
+            };
+            if !super::stmt::is_unique_owner_type(param_ty) {
+                continue;
+            }
+            if super::stmt::plain_binding_name(arg) == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Record the arguments of a call that the callee takes over.
+    ///
+    /// A parameter of a type with a single owner -- a vector, a map, a box
+    /// -- takes the value over when the argument is passed by value. The
+    /// caller must not release it after the call: the callee owns it now.
+    ///
+    /// `offset` is the index of the first argument in the parameters: a
+    /// method takes its receiver as the first parameter.
+    pub(crate) fn mark_moved_call_args(
+        &mut self,
+        params: &[DataType],
+        args: &[Expression],
+        offset: usize,
+    ) {
+        for (index, arg) in args.iter().enumerate() {
+            let Some(param_ty) = params.get(index + offset) else {
+                continue;
+            };
+            self.mark_moved_argument(arg, param_ty);
+        }
+    }
+
+    /// The types of the fields a constructor stores, when the call is one.
+    ///
+    /// A constructor allocates the aggregate and stores the pointers it is
+    /// given into it. The types of the fields say which of those pointers
+    /// are owned values, and an owned value must not be released while the
+    /// aggregate is alive.
+    ///
+    /// A function that *answers* a struct is not the constructor of that
+    /// struct: the call names a different symbol, and the values it takes
+    /// are its own.
+    pub(crate) fn constructor_field_types(
+        &self,
+        resolved: &str,
+        data_type: &DataType,
+    ) -> Option<Vec<DataType>> {
+        let DataType::StructNamed(name) = data_type else {
+            return None;
+        };
+        let canonical = crate::types::generics::canonical_instantiation_name(name);
+        let symbol = crate::types::generics::sanitize_aggregate_symbol(&canonical);
+        if resolved != symbol && resolved != canonical {
+            return None;
+        }
+        let fields = self
+            .struct_types
+            .get(&canonical)
+            .or_else(|| self.struct_types.get(name))?;
+        Some(fields.iter().map(|(_, ty)| ty.clone()).collect())
+    }
+
+    /// Record that the values a constructor stores must not be released here.
+    ///
+    /// The aggregate holds the pointers it was given, and it lives as long
+    /// as the program needs it. The local that holds one of those values
+    /// must not release it at the end of its scope: the aggregate would
+    /// point at storage the allocator had already given back, and the
+    /// program would read freed memory.
+    ///
+    /// The values are *escaped* and not moved. A struct is a value, and a
+    /// value may be copied -- `set other = bundle` copies the aggregate,
+    /// and so does a call that takes the struct by value -- so the
+    /// constructor cannot be the one owner of the values it stores. The
+    /// local keeps them, and the scope does not release them.
+    ///
+    /// The cost is that the values are not released at all. The ownership
+    /// documentation says so, and it is the honest description of what the
+    /// compiler does with a struct field today.
+    pub(crate) fn mark_constructor_arguments_escaped(
+        &mut self,
+        resolved: &str,
+        data_type: &DataType,
+        args: &[Expression],
+    ) {
+        let Some(field_types) = self.constructor_field_types(resolved, data_type) else {
+            return;
+        };
+        for (index, arg) in args.iter().enumerate() {
+            let Some(field_ty) = field_types.get(index) else {
+                continue;
+            };
+            if !super::stmt::is_owned_ptr_type(field_ty) {
+                continue;
+            }
+            let Some(name) = super::stmt::plain_binding_name(arg) else {
+                continue;
+            };
+            // A global is never released, so there is nothing to escape.
+            if self.globals.contains_key(name) || !self.vars.contains_key(name) {
+                continue;
+            }
+            self.mark_local_escaped(name);
+        }
+    }
+
+    /// Record that the values an enum variant stores must not be released here.
+    ///
+    /// The same as [`Self::mark_constructor_arguments_escaped`], for the
+    /// variant of an enum: the tagged aggregate holds the pointers it was
+    /// given, and the local that holds them must not release them.
+    pub(crate) fn mark_enum_payloads_escaped(
+        &mut self,
+        enum_name: &str,
+        variant_name: &str,
+        payloads: &[Expression],
+    ) {
+        let variant_full = format!(
+            "{}.{}",
+            crate::types::generics::canonical_instantiation_name(enum_name),
+            variant_name
+        );
+        let Some(payload_types) = self
+            .enum_payloads
+            .get(&variant_full)
+            .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>())
+        else {
+            return;
+        };
+        for (index, payload) in payloads.iter().enumerate() {
+            let Some(payload_ty) = payload_types.get(index) else {
+                continue;
+            };
+            if !super::stmt::is_owned_ptr_type(payload_ty) {
+                continue;
+            }
+            let Some(name) = super::stmt::plain_binding_name(payload) else {
+                continue;
+            };
+            if self.globals.contains_key(name) || !self.vars.contains_key(name) {
+                continue;
+            }
+            self.mark_local_escaped(name);
+        }
+    }
+
+    /// Record one argument as moved into the call.
+    ///
+    /// The parameter decides whether the callee takes the value over, and not
+    /// the argument: the same storage reaches a function as a vector by value
+    /// -- and the callee owns it -- or as a raw pointer -- and the program
+    /// keeps the ownership. A parameter of a type with a single owner is the
+    /// only one that takes the value over.
+    ///
+    /// The borrow checker reads the parameter the same way, so the two agree
+    /// on which calls move a value.
+    fn mark_moved_argument(&mut self, arg: &Expression, param_ty: &DataType) {
+        // A parameter that borrows the value leaves the ownership with the
+        // caller: the callee only reads it, or writes through it. A raw
+        // pointer does the same: the callee reads the storage through it.
+        if !super::stmt::is_unique_owner_type(param_ty) {
+            return;
+        }
+        let Some(name) = super::stmt::plain_binding_name(arg) else {
+            return;
+        };
+        let arg_ty = extract_data_type(arg);
+        self.mark_moved_binding(name, &arg_ty);
+    }
+
+    /// Record the binding a value reads as moved into its new owner.
+    ///
+    /// A value of a type with a single owner -- a vector, a map, a box --
+    /// has one owner at a time. `set w = v` hands the value to `w`, so `v`
+    /// must not release it as well: that was the double free.
+    ///
+    /// The move needs an owner on the other side: `set raw = (v :ptr)` only
+    /// reads the vector, and the binding keeps it.
+    pub(crate) fn mark_moved_source(
+        &mut self,
+        value: &Expression,
+        val_ty: &DataType,
+        target_ty: &DataType,
+    ) {
+        if !super::stmt::is_unique_owner_type(target_ty) {
+            return;
+        }
+        let Some(name) = super::stmt::plain_binding_name(value) else {
+            return;
+        };
+        self.mark_moved_binding(name, val_ty);
+    }
+
+    /// Record a binding as moved: its value belongs to somebody else now.
+    pub(crate) fn mark_moved_binding(&mut self, name: &str, arg_ty: &DataType) {
+        // A global is never released, so there is nothing to move.
+        if self.globals.contains_key(name) {
+            return;
+        }
+        // Only a value with a single owner is moved. A string and an atomic
+        // cell count their holders, so two bindings may hold the same one.
+        if !super::stmt::is_unique_owner_type(arg_ty) {
+            return;
+        }
+        // A name that is not a local of this function has no owner here.
+        if !self.vars.contains_key(name) {
+            return;
+        }
+        self.mark_local_moved(name);
+    }
+
+    /// Lowers a callback that crosses the boundary with C.
+    ///
+    /// C holds a plain function pointer, and a function pointer carries no
+    /// environment: the trampoline is the bridge. It has the signature C
+    /// expects and calls the function of Mire behind it with an empty
+    /// environment, which is what a function of the program has.
+    fn lower_c_callback(
+        &mut self,
+        arg: &Expression,
+        params: &[DataType],
+        return_type: &DataType,
+        loc: (usize, usize),
+    ) -> MirValue {
+        let target = match arg {
+            // A reference to a function of the program.
+            Expression::Identifier(ident) => self.resolve_function_ref_name(&ident.name),
+            // A closure written inline: its code is a function of its own.
+            // The type checker has refused a closure that captures something,
+            // so the function is written without an environment.
+            Expression::Closure {
+                params: closure_params,
+                body,
+                return_type: closure_return,
+                capture,
+                capture_modes,
+            } => {
+                let name = self.lower_closure_function(
+                    closure_params,
+                    body,
+                    closure_return,
+                    capture,
+                    capture_modes,
+                    "closure_env_callback",
+                );
+                Some(name)
+            }
+            _ => None,
+        };
+        let Some(target) = target else {
+            // The type checker has refused everything else already. A value
+            // that reaches here is passed as it is, and the code generator
+            // reports the mismatch.
+            return self.lower_expression(arg);
+        };
+        let symbol = format!("mire_cb_tramp_{}", self.c_trampoline_counter);
+        self.c_trampoline_counter += 1;
+        self.c_trampolines.push(MirCTrampoline {
+            symbol: symbol.clone(),
+            target,
+            params: params.to_vec(),
+            return_type: return_type.clone(),
+        });
+        let _ = loc;
+        MirValue::Global(symbol)
+    }
+
     /// A closure value is a `{ fn_ptr, env_ptr }` pair. When a closure is
     /// written inline as an argument, lowering has produced the pair directly;
     /// it is stored and loaded so the call passes it by value, the way the
@@ -157,9 +542,55 @@ impl MirLower {
             }),
             loc,
         );
+        self.func.blocks[last].push(None, MirOp::Store(MirValue::temp(slot), v), loc);
+        let loaded = self.new_temp();
+        self.func.blocks[last].push(
+            Some(loaded),
+            MirOp::Load(
+                MirValue::temp(slot),
+                MirType {
+                    data_type: ty.clone(),
+                },
+            ),
+            loc,
+        );
+        MirValue::temp(loaded)
+    }
+
+    /// A function used as a value is a `{ fn_ptr, env_ptr }` pair, the same
+    /// shape a closure has. A function the program declares has no captured
+    /// environment, so the second word is null.
+    ///
+    /// The pair is materialized (stored and loaded) so the value can be
+    /// stored in a slot, handed to another function and called like any other
+    /// closure value.
+    pub(crate) fn materialize_function_value(
+        &mut self,
+        name: &str,
+        loc: (usize, usize),
+    ) -> MirValue {
+        let pair_type = DataType::Closure {
+            params: Vec::new(),
+            return_type: Box::new(DataType::Unknown),
+        };
+        let slot = self.new_temp();
+        let last = self.current_block;
+        self.func.blocks[last].push(
+            Some(slot),
+            MirOp::Alloca(MirType {
+                data_type: pair_type.clone(),
+            }),
+            loc,
+        );
         self.func.blocks[last].push(
             None,
-            MirOp::Store(MirValue::temp(slot), v),
+            MirOp::Store(
+                MirValue::temp(slot),
+                MirValue::FunctionRef {
+                    name: name.to_string(),
+                    env: Box::new(MirValue::Const(MirConst::None)),
+                },
+            ),
             loc,
         );
         let loaded = self.new_temp();
@@ -168,7 +599,7 @@ impl MirLower {
             MirOp::Load(
                 MirValue::temp(slot),
                 MirType {
-                    data_type: ty.clone(),
+                    data_type: pair_type,
                 },
             ),
             loc,
@@ -214,6 +645,169 @@ impl MirLower {
         MirValue::temp(loaded)
     }
 
+    /// Allocate a payload on the runtime heap and return the box pointer.
+    ///
+    /// `own::(x) :T`, `x :box` and a `box`-typed construction all lower here.
+    /// The allocation is the only hidden cost of a box, which is why the
+    /// language makes it explicit. `value` is `None` for `own::() :T`, which
+    /// allocates the payload slot without initialising it.
+    pub(crate) fn lower_box_value(
+        &mut self,
+        value: Option<&Expression>,
+        payload: &DataType,
+        loc: (usize, usize),
+    ) -> MirValue {
+        let size = size_of_type(payload, &self.struct_types).max(1);
+        let ptr = self.new_temp();
+        let block = self.current_block;
+        self.func.blocks[block].push(
+            Some(ptr),
+            MirOp::Call(
+                MirValue::FunctionRef {
+                    name: "rt_alloc".to_string(),
+                    env: Box::new(MirValue::Const(MirConst::None)),
+                },
+                vec![MirValue::Const(MirConst::Int(size))],
+                MirType {
+                    data_type: DataType::Pointer(Box::new(payload.clone())),
+                },
+            ),
+            loc,
+        );
+        if let Some(value) = value {
+            let mut lowered = self.lower_expression(value);
+            let value_ty = extract_data_type(value);
+            if needs_convert(&value_ty, payload) {
+                lowered = self.emit_convert(lowered, &value_ty, payload, loc);
+            }
+            let block = self.current_block;
+            self.func.blocks[block].push(
+                None,
+                MirOp::Store(MirValue::temp(ptr), lowered),
+                loc,
+            );
+        }
+        MirValue::temp(ptr)
+    }
+
+    /// Release a value the program owns.
+    ///
+    /// The release is the one the scope exit would do: a box releases the
+    /// payload it owns, and every other owned pointer is handed to the
+    /// destructor of its kind.
+    pub(crate) fn emit_release(
+        &mut self,
+        value: MirValue,
+        ty: &DataType,
+        loc: (usize, usize),
+    ) {
+        match ty {
+            DataType::Box { inner } => self.emit_box_drop(value, inner, loc),
+            _ => {
+                let ownership = super::stmt::ownership_of(ty);
+                if matches!(
+                    ownership,
+                    Ownership::Borrowed | Ownership::None | Ownership::Atomic
+                ) {
+                    return;
+                }
+                let last = self.current_block;
+                self.func.blocks[last].push(None, MirOp::Drop(value, ownership), loc);
+            }
+        }
+    }
+
+    /// True when a call takes a value with a single owner over.
+    ///
+    /// The value is moved into the call when the parameter takes it by
+    /// value, and the callee owns it from then on.
+    pub(crate) fn call_took_an_owned_value(&mut self, name: &str, args: &[Expression]) -> bool {
+        let resolved = self.resolve_call_name(name);
+        let params = self.callee_params(&resolved);
+        if params.is_empty() {
+            return false;
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let Some(param_ty) = params.get(index) else {
+                continue;
+            };
+            if matches!(param_ty, DataType::Ref { .. } | DataType::RefMut { .. }) {
+                continue;
+            }
+            let Some(binding) = super::stmt::plain_binding_name(arg) else {
+                continue;
+            };
+            let arg_ty = extract_data_type(arg);
+            if !super::stmt::is_unique_owner_type(&arg_ty) {
+                continue;
+            }
+            if self.globals.contains_key(binding) || !self.vars.contains_key(binding) {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Release a box and the payload it owns.
+    ///
+    /// The payload goes first when it owns something of its own — a string, a
+    /// vector, a map or another box. The box owns what it holds, so leaving
+    /// the scope has to release the whole chain and not only the block of
+    /// memory the box itself is. A box of a plain value (an integer, a
+    /// struct) releases only the block.
+    pub(crate) fn emit_box_drop(
+        &mut self,
+        box_value: MirValue,
+        inner: &DataType,
+        loc: (usize, usize),
+    ) {
+        let ownership = super::stmt::ownership_of(inner);
+        match ownership {
+            Ownership::Box => {
+                if let DataType::Box { inner: nested } = inner {
+                    let payload = self.new_temp();
+                    let block = self.current_block;
+                    self.func.blocks[block].push(
+                        Some(payload),
+                        MirOp::Load(
+                            box_value.clone(),
+                            MirType {
+                                data_type: inner.clone(),
+                            },
+                        ),
+                        loc,
+                    );
+                    self.emit_box_drop(MirValue::temp(payload), nested, loc);
+                }
+            }
+            Ownership::ManagedString | Ownership::List | Ownership::VectorOfStrings
+            | Ownership::Dict => {
+                let payload = self.new_temp();
+                let block = self.current_block;
+                self.func.blocks[block].push(
+                    Some(payload),
+                    MirOp::Load(
+                        box_value.clone(),
+                        MirType {
+                            data_type: inner.clone(),
+                        },
+                    ),
+                    loc,
+                );
+                self.func.blocks[block].push(None, MirOp::Drop(MirValue::temp(payload), ownership), loc);
+            }
+            Ownership::Atomic => {
+                // The cell is a lock and a payload. The payload of a cell is
+                // a plain number, so there is nothing of its own to release
+                // before the cell itself goes away.
+            }
+            Ownership::Borrowed | Ownership::None => {}
+        }
+        let block = self.current_block;
+        self.func.blocks[block].push(None, MirOp::Drop(box_value, Ownership::Box), loc);
+    }
+
     pub(crate) fn lower_expression(&mut self, expr: &Expression) -> MirValue {
         let loc = expression_location(expr).to_tuple();
         match expr {
@@ -222,10 +816,29 @@ impl MirLower {
                 target,
                 ..
             } => {
+                if let DataType::Box { inner: payload } = target {
+                    // A value already on the heap is a handle copy, not a new
+                    // allocation: `b :box` must not box the box.
+                    if matches!(extract_data_type(inner), DataType::Box { .. }) {
+                        return self.lower_expression(inner);
+                    }
+                    let inferred = extract_data_type(inner);
+                    let payload = if **payload == DataType::Unknown {
+                        inferred
+                    } else {
+                        (**payload).clone()
+                    };
+                    return self.lower_box_value(Some(inner), &payload, loc);
+                }
                 // The unit literal is the empty `maybe`: it has no payload to
                 // carry, so it fits a `maybe[T]` whatever the payload type is.
-                if matches!(&**inner, Expression::Literal { lit: Literal::None, .. })
-                    && matches!(target, DataType::Maybe { .. })
+                if matches!(
+                    &**inner,
+                    Expression::Literal {
+                        lit: Literal::None,
+                        ..
+                    }
+                ) && matches!(target, DataType::Maybe { .. })
                 {
                     return self.lower_maybe_none(target, loc);
                 }
@@ -235,6 +848,13 @@ impl MirLower {
                     return self.emit_convert(val, &inner_ty, target, loc);
                 }
                 val
+            }
+            Expression::Box { value, data_type } => {
+                let payload = match data_type {
+                    DataType::Box { inner } if **inner != DataType::Unknown => (**inner).clone(),
+                    _ => extract_data_type(value),
+                };
+                self.lower_box_value(Some(value), &payload, loc)
             }
             Expression::Literal { lit, .. } => {
                 let expr_ty = extract_data_type(expr);
@@ -292,6 +912,10 @@ impl MirLower {
                         loc,
                     );
                     MirValue::temp(loaded)
+                } else if let Some(function_name) = self.resolve_function_ref_name(&id.name) {
+                    // A reference to a function is a function value: a code
+                    // pointer with an empty environment.
+                    self.materialize_function_value(&function_name, loc)
                 } else {
                     MirValue::Global(id.name.clone())
                 }
@@ -303,6 +927,14 @@ impl MirLower {
                 data_type,
                 ..
             } => {
+                // An operator is the call of a method of a skill. A type of
+                // the program may implement the skill of the operator, and
+                // then the operator reaches that implementation instead of
+                // the arithmetic of the machine.
+                if let Some(call) = self.lower_lang_item_binary(operator, left, right, data_type, loc)
+                {
+                    return call;
+                }
                 // String concatenation: build the whole flattened operand chain
                 // lazily. Lowering left/right eagerly below would evaluate every
                 // operand a second time (dead temporaries) and leak intermediate
@@ -336,10 +968,7 @@ impl MirLower {
                 // here so equal strings allocated independently still compare
                 // by content; generic pointer comparisons remain address-based.
                 if matches!(operator.as_str(), "==" | "!=")
-                    && is_string_comparison(
-                        &extract_data_type(left),
-                        &extract_data_type(right),
-                    )
+                    && is_string_comparison(&extract_data_type(left), &extract_data_type(right))
                 {
                     let lower_string_operand = |this: &mut Self, expr: &Expression| {
                         // A borrowed string parameter already is the string
@@ -509,6 +1138,28 @@ impl MirLower {
                     data_type,
                     loc,
                 )
+            }
+            Expression::Call {
+                name,
+                args,
+                data_type,
+                ..
+            } if name == "own::" => {
+                if let DataType::DynTrait { trait_name, .. } = data_type {
+                    return self.lower_dyn_object(args.first(), trait_name, loc);
+                }
+                let payload = match data_type {
+                    DataType::Box { inner } if **inner != DataType::Unknown => (**inner).clone(),
+                    DataType::DynTrait { .. } => args
+                        .first()
+                        .map(extract_data_type)
+                        .unwrap_or(DataType::Unknown),
+                    _ => args
+                        .first()
+                        .map(extract_data_type)
+                        .unwrap_or(DataType::Unknown),
+                };
+                self.lower_box_value(args.first(), &payload, loc)
             }
             Expression::Call {
                 name,
@@ -781,6 +1432,34 @@ impl MirLower {
                 data_type,
                 ..
             } => {
+                // `super.method()` reaches the method of the parent: the
+                // parent of the type, or the method of the parent skill that
+                // the implementation of the child has to answer too.
+                if let Some((prefix, method)) = name.split_once('.')
+                    && prefix == "super"
+                    && !name.contains("::")
+                    && let Some(symbol) = self.resolve_super_method_symbol(method)
+                {
+                    let receiver = self.lower_expression(&Expression::Identifier(
+                        crate::parser::ast::Identifier {
+                            name: "self".to_string(),
+                            data_type: DataType::Unknown,
+                            line: 0,
+                            column: 0,
+                        },
+                    ));
+                    let mut instance_args = vec![receiver];
+                    instance_args.extend(self.lower_call_args(name, args));
+                    // The receiver is the first parameter of the method, and
+                    // the arguments are the ones after it.
+                    let params = self.callee_params(&symbol);
+                    self.mark_moved_call_args(&params, args, 1);
+                    let callee = MirValue::FunctionRef {
+                        name: symbol,
+                        env: Box::new(MirValue::Const(MirConst::None)),
+                    };
+                    return self.emit_call_op(callee, instance_args, data_type, loc);
+                }
                 let is_instance_method = name.contains('.')
                     && !name.contains("::")
                     && name
@@ -790,6 +1469,19 @@ impl MirLower {
                 let (mut resolved_name, mir_args) = if is_instance_method {
                     let (prefix, method) = name.split_once('.').unwrap();
                     let var_ty = self.var_types.get(prefix).unwrap().clone();
+                    // A trait object dispatches dynamically: the method comes
+                    // from the skill, and the vtable of the object decides the
+                    // implementation that runs.
+                    if let DataType::DynTrait { trait_name, .. } = &var_ty {
+                        return self.lower_dyn_call(
+                            prefix,
+                            method,
+                            trait_name,
+                            args,
+                            data_type,
+                            loc,
+                        );
+                    }
                     let struct_name = match &var_ty {
                         DataType::StructNamed(s) | DataType::EnumNamed(s) => s.clone(),
                         _ => String::new(),
@@ -798,11 +1490,10 @@ impl MirLower {
                         .split_once('[')
                         .map(|(b, _)| b.to_string())
                         .unwrap_or(struct_name);
-                    let qualified = self
-                        .method_map
-                        .get(&norm)
-                        .and_then(|methods| methods.get(method))
-                        .cloned();
+                    // A type that extends another inherits the methods of the
+                    // parent: the method the child does not replace is the
+                    // one of the parent.
+                    let qualified = self.resolve_method_symbol(&norm, method);
                     match qualified {
                         Some(qn) => {
                             let receiver = self.lower_expression(&Expression::Identifier(
@@ -824,10 +1515,39 @@ impl MirLower {
                         }
                     }
                 } else {
-                    let mir_args = self.lower_call_args(name, args);
                     let resolved = self.resolve_call_name(name);
+                    // The arguments of a function of C may carry a callback,
+                    // and a callback crosses the boundary as a trampoline.
+                    let extern_params: Vec<DataType> = self
+                        .extern_signatures
+                        .get(&resolved)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mir_args = self.lower_call_args_to(name, args, &extern_params);
                     (resolved, mir_args)
                 };
+                // A value of a type with a single owner is moved into the call
+                // when the parameter takes it by value: the callee owns it
+                // from then on, and the caller must not release it again.
+                let callee_params = self.callee_params(&resolved_name);
+                if let Some((receiver_name, _method)) = name.split_once('.')
+                    && is_instance_method
+                    && let Some(param_ty) = callee_params.first()
+                    && super::stmt::is_unique_owner_type(param_ty)
+                {
+                    let receiver_ty = self
+                        .var_types
+                        .get(receiver_name)
+                        .cloned()
+                        .unwrap_or(DataType::Unknown);
+                    self.mark_moved_binding(receiver_name, &receiver_ty);
+                }
+                self.mark_moved_call_args(&callee_params, args, if is_instance_method { 1 } else { 0 });
+                // A constructor keeps the values it is given: the aggregate it
+                // allocates holds the pointers it was handed. The local that
+                // holds one of them must not release it, or the aggregate
+                // would point at freed storage.
+                self.mark_constructor_arguments_escaped(&resolved_name, &data_type, args);
 
                 // A construction of a generic struct (`Box[i64](42)`) calls the
                 // constructor of that instantiation, not the erased declaration.
@@ -868,10 +1588,7 @@ impl MirLower {
                     let receiver_is_maybe = args
                         .first()
                         .map(|receiver| {
-                            matches!(
-                                extract_data_type(receiver),
-                                DataType::Maybe { .. }
-                            )
+                            matches!(extract_data_type(receiver), DataType::Maybe { .. })
                         })
                         .unwrap_or(false);
                     if receiver_is_maybe {
@@ -901,44 +1618,18 @@ impl MirLower {
                     }
                 };
 
-                let last = self.current_block;
-                if matches!(data_type, DataType::None) {
-                    self.func.blocks[last].push(
-                        None,
-                        MirOp::Call(
-                            callee,
-                            mir_args,
-                            MirType {
-                                data_type: data_type.clone(),
-                            },
-                        ),
-                        loc,
-                    );
-                    MirValue::Const(MirConst::None)
-                } else {
-                    let result = self.new_temp();
-                    self.func.blocks[last].push(
-                        Some(result),
-                        MirOp::Call(
-                            callee,
-                            mir_args,
-                            MirType {
-                                data_type: data_type.clone(),
-                            },
-                        ),
-                        loc,
-                    );
-                    MirValue::temp(result)
-                }
+                self.emit_call_op(callee, mir_args, data_type, loc)
             }
             Expression::UseMacro { inner } => self.lower_expression(inner),
             Expression::MacroCall { inner } => self.lower_expression(inner),
+            Expression::Catch { body, .. } => self.lower_catch_expression(body, loc),
             Expression::Closure {
                 params,
                 body,
                 return_type,
                 capture,
-            } => self.lower_capturing_closure(params, body, return_type, capture),
+                capture_modes,
+            } => self.lower_capturing_closure(params, body, return_type, capture, capture_modes),
             Expression::Match {
                 value,
                 cases,
@@ -1002,10 +1693,8 @@ impl MirLower {
                     };
 
                     self.current_block = chk;
-                    let condition =
-                        self.lower_match_pattern(pattern, &match_val, &value_type, loc);
-                    self.func.blocks[chk].terminator =
-                        MirTerminator::BrCond(condition, cs, next);
+                    let condition = self.lower_match_pattern(pattern, &match_val, &value_type, loc);
+                    self.func.blocks[chk].terminator = MirTerminator::BrCond(condition, cs, next);
                 }
 
                 // The second pass runs the arms. The names of the pattern are
@@ -1020,17 +1709,11 @@ impl MirLower {
                     };
                     self.current_block = cs;
                     let mut bound = std::collections::HashSet::new();
-                    self.bind_match_pattern_vars(
-                        pattern,
-                        &match_val,
-                        &value_type,
-                        loc,
-                        &mut bound,
-                    );
+                    self.bind_match_pattern_vars(pattern, &match_val, &value_type, loc, &mut bound);
                     if let Some(guard) = super::pattern::match_arm_guard(pattern) {
                         let guard_value = self.lower_expression(guard);
-                        let body_block = body_blocks[i]
-                            .expect("a guarded arm always has a body block");
+                        let body_block =
+                            body_blocks[i].expect("a guarded arm always has a body block");
                         self.func.blocks[cs].terminator =
                             MirTerminator::BrCond(guard_value, body_block, next);
                         self.current_block = body_block;
@@ -1070,6 +1753,22 @@ impl MirLower {
                 member,
                 data_type,
             } => {
+                if let DataType::Tuple { .. } = extract_data_type(target) {
+                    let index: usize = member.parse().unwrap_or(0);
+                    let target_val = self.lower_expression(target);
+                    let result = self.new_temp();
+                    let last = self.current_block;
+                    self.func.blocks[last].push(
+                        Some(result),
+                        MirOp::ExtractValue(
+                            target_val.clone(),
+                            target_val,
+                            vec![index],
+                        ),
+                        loc,
+                    );
+                    return MirValue::temp(result);
+                }
                 let struct_name = self.get_struct_name(target);
                 if let Some(struct_name) = struct_name {
                     // Prefer the instantiated layout (`Box[str]`) over the
@@ -1139,9 +1838,60 @@ impl MirLower {
                 elements,
                 data_type,
             } => match data_type {
+                DataType::Tuple { elements: field_types } => {
+                    // A tuple is a literal aggregate. Build it in a slot: each
+                    // element is stored at its position, and the whole value is
+                    // loaded back so a tuple behaves like any other value.
+                    let tuple_llvm = llvm_type_str(data_type);
+                    let slot = self.new_temp();
+                    let last = self.current_block;
+                    self.func.blocks[last].push(
+                        Some(slot),
+                        MirOp::Alloca(MirType {
+                            data_type: data_type.clone(),
+                        }),
+                        loc,
+                    );
+                    for (i, e) in elements.iter().enumerate() {
+                        let mut value = self.lower_expression(e);
+                        let declared = field_types.get(i).cloned().unwrap_or(DataType::Unknown);
+                        let actual = extract_data_type(e);
+                        if needs_convert(&actual, &declared) {
+                            value = self.emit_convert(value, &actual, &declared, loc);
+                        }
+                        let last = self.current_block;
+                        let gep = self.new_temp();
+                        self.func.blocks[last].push(
+                            Some(gep),
+                            MirOp::Gep(
+                                MirValue::temp(slot),
+                                vec![
+                                    MirValue::Const(MirConst::Int(0)),
+                                    MirValue::Const(MirConst::Int(i as i64)),
+                                ],
+                                tuple_llvm.clone(),
+                            ),
+                            loc,
+                        );
+                        self.func.blocks[last].push(
+                            None,
+                            MirOp::Store(MirValue::temp(gep), value),
+                            loc,
+                        );
+                    }
+                    let loaded = self.new_temp();
+                    let last = self.current_block;
+                    self.func.blocks[last].push(
+                        Some(loaded),
+                        MirOp::Load(MirValue::temp(slot), MirType {
+                            data_type: data_type.clone(),
+                        }),
+                        loc,
+                    );
+                    MirValue::temp(loaded)
+                }
                 DataType::StructNamed(name) => {
-                    let canonical_name =
-                        crate::types::generics::canonical_instantiation_name(name);
+                    let canonical_name = crate::types::generics::canonical_instantiation_name(name);
                     let layout_name = if self.struct_types.contains_key(&canonical_name) {
                         canonical_name.clone()
                     } else {
@@ -1573,6 +2323,9 @@ impl MirLower {
                 data_type,
                 ..
             } => {
+                // The tagged aggregate holds the pointers it is given, so the
+                // local that holds one of them must not release it.
+                self.mark_enum_payloads_escaped(enum_name, variant_name, payloads);
                 let variant_full = format!(
                     "{}.{}",
                     crate::types::generics::canonical_instantiation_name(enum_name),
@@ -2012,10 +2765,6 @@ impl MirLower {
                 );
                 MirValue::temp(result)
             }
-            _ => {
-                debug_assert!(false, "unhandled Expression variant in lowering");
-                MirValue::Const(MirConst::None)
-            }
         }
     }
 
@@ -2147,16 +2896,12 @@ impl MirLower {
     /// The representation is unboxed: `{ i1 tag, T value }`, and the tag of
     /// the empty value is cleared. The struct is allocated zero-initialized
     /// and loaded, so the payload is the zero value of its own type.
-    fn lower_maybe_none(&mut self, maybe_ty: &DataType, loc: (usize, usize)) -> MirValue {
+    pub(crate) fn lower_maybe_none(&mut self, maybe_ty: &DataType, loc: (usize, usize)) -> MirValue {
         let struct_ty = MirType {
             data_type: maybe_ty.clone(),
         };
         let ptr = self.new_temp();
-        self.func.blocks[self.current_block].push(
-            Some(ptr),
-            MirOp::Alloca(struct_ty.clone()),
-            loc,
-        );
+        self.func.blocks[self.current_block].push(Some(ptr), MirOp::Alloca(struct_ty.clone()), loc);
         let loaded = self.new_temp();
         self.func.blocks[self.current_block].push(
             Some(loaded),
@@ -2285,5 +3030,228 @@ impl MirLower {
                 MirValue::Const(MirConst::None)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod extern_ownership_tests {
+    use std::collections::{HashMap, HashSet};
+
+    use crate::compiler::mir::{MirConst, MirOp, MirValue, Ownership};
+    use crate::parser::ast::Program;
+    use crate::parser::parse;
+
+    const EXTERN: &str =
+        "extern fn rt_vecs_push_ptr: (list :vec[str], value :str) :vec[str] lib \"c\"\n";
+
+    fn typed_program(source: &str) -> Program {
+        let mut program = parse(source).expect("the program parses");
+        crate::compiler::typeck::check_program_types(&mut program, source)
+            .expect("the program type checks");
+        program
+    }
+
+    /// The slots the program releases the vector from.
+    ///
+    /// A release of a vector is what frees it, and one vector must be freed
+    /// once: a program that frees it twice ends with `double free detected
+    /// in tcache 2`, and a program that never frees it leaks.
+    ///
+    /// The release of a slot that holds nothing is not a release: the
+    /// runtime is asked to free a null pointer, and it does nothing. The
+    /// walk of the code below therefore follows what each slot holds, and
+    /// counts the releases of the slots that hold a value.
+    fn vector_releases(program: &Program) -> usize {
+        let mir = super::super::lower_program(program);
+        let mut releases = 0;
+        for function in &mir.functions {
+            for block in &function.blocks {
+                // What each temporary holds, and what each slot holds.
+                let mut temps: HashMap<usize, bool> = HashMap::new();
+                let mut slots: HashMap<usize, bool> = HashMap::new();
+                for inst in &block.insts {
+                    match &inst.op {
+                        MirOp::Alloca(_) => {
+                            if let Some(result) = inst.result {
+                                slots.insert(result, false);
+                            }
+                        }
+                        MirOp::Store(slot, value) => {
+                            let holds = !matches!(value, MirValue::Const(MirConst::None));
+                            if let MirValue::Temp(slot) = slot {
+                                slots.insert(*slot, holds);
+                            }
+                            if let Some(result) = inst.result {
+                                temps.insert(result, holds);
+                            }
+                        }
+                        MirOp::Load(slot, _) => {
+                            let holds = match slot {
+                                MirValue::Temp(slot) => slots.get(slot).copied().unwrap_or(false),
+                                _ => true,
+                            };
+                            if let Some(result) = inst.result {
+                                temps.insert(result, holds);
+                            }
+                        }
+                        MirOp::Call(_, _, _) => {
+                            if let Some(result) = inst.result {
+                                temps.insert(result, true);
+                            }
+                        }
+                        MirOp::Drop(value, ownership) => {
+                            if !matches!(ownership, Ownership::List | Ownership::VectorOfStrings) {
+                                continue;
+                            }
+                            let holds = match value {
+                                MirValue::Temp(temp) => temps.get(temp).copied().unwrap_or(true),
+                                _ => true,
+                            };
+                            if holds {
+                                releases += 1;
+                            }
+                        }
+                        _ => {
+                            if let Some(result) = inst.result {
+                                temps.insert(result, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        releases
+    }
+
+    /// The slots whose value is given up before the call to the extern.
+    ///
+    /// A slot that is emptied after it held a value is a slot whose value the
+    /// caller does not own any more: the callee took the value over. That is
+    /// what the move of a value with a single owner is.
+    fn slots_cleared_before_the_call(program: &Program) -> HashSet<usize> {
+        let mir = super::super::lower_program(program);
+        let mut cleared = HashSet::new();
+        for function in &mir.functions {
+            for block in &function.blocks {
+                // The slot each temporary was loaded from, and what each slot
+                // holds.
+                let mut loaded_from: HashMap<usize, usize> = HashMap::new();
+                let mut holds: HashMap<usize, bool> = HashMap::new();
+                for inst in &block.insts {
+                    match &inst.op {
+                        MirOp::Load(MirValue::Temp(slot), _) => {
+                            if let Some(result) = inst.result {
+                                loaded_from.insert(result, *slot);
+                            }
+                        }
+                        MirOp::Store(MirValue::Temp(slot), value) => {
+                            let had = holds.get(slot).copied().unwrap_or(false);
+                            let now = !matches!(value, MirValue::Const(MirConst::None));
+                            if had && !now {
+                                cleared.insert(*slot);
+                            }
+                            holds.insert(*slot, now);
+                        }
+                        MirOp::Call(callee, args, _) => {
+                            let MirValue::FunctionRef { name, .. } = callee else {
+                                continue;
+                            };
+                            if name != "rt_vecs_push_ptr" {
+                                continue;
+                            }
+                            let Some(MirValue::Temp(argument)) = args.first() else {
+                                continue;
+                            };
+                            let Some(slot) = loaded_from.get(argument) else {
+                                continue;
+                            };
+                            assert!(
+                                cleared.contains(slot),
+                                "the slot of the argument must be cleared before the call: the callee takes the vector over"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        cleared
+    }
+
+    #[test]
+    fn an_extern_takes_the_vector_it_is_given_over() {
+        // The vector is handed to the runtime, and the runtime hands the same
+        // storage back. The binding the vector came from must not release it
+        // as well: the allocation was freed twice, and the runtime said so
+        // with `double free detected in tcache 2`.
+        let source = format!(
+            "{EXTERN}pub fn main: () {{\n    set made = [] :vec[str] mut\n    set pushed = rt_vecs_push_ptr(made, \"x\")\n}}\n"
+        );
+        let program = typed_program(&source);
+        slots_cleared_before_the_call(&program);
+        assert_eq!(
+            vector_releases(&program),
+            1,
+            "the vector must be released once, by the binding that holds the result"
+        );
+    }
+
+    #[test]
+    fn a_rebind_does_not_release_the_vector_the_call_took_over() {
+        // `set result = rt_vecs_push_ptr(result, name)` stores the vector the
+        // call answers in the slot that already holds it. Releasing the old
+        // value first freed the very pointer that was about to be stored:
+        // the length of the vector came back as garbage, and the process died
+        // with a double free.
+        let source = format!(
+            "{EXTERN}pub fn main: () {{\n    set result = [] :vec[str] mut\n    set result = rt_vecs_push_ptr(result, \"x\")\n}}\n"
+        );
+        let program = typed_program(&source);
+        slots_cleared_before_the_call(&program);
+        assert_eq!(
+            vector_releases(&program),
+            1,
+            "the vector must be released once, by the slot that holds the result"
+        );
+    }
+
+    #[test]
+    fn a_function_of_mire_is_handed_the_vector_the_same_way() {
+        // The rule is the parameter, and not the kind of the function: a
+        // function of Mire that takes a vector by value takes it over too.
+        let source = "pub fn push: (list :vec[str], value :str) :vec[str] { return list }\n\
+                      pub fn main: () {\n\
+                      \x20   set made = [] :vec[str] mut\n\
+                      \x20   set pushed = push(made, \"x\")\n\
+                      }\n";
+        let program = typed_program(source);
+        assert_eq!(
+            vector_releases(&program),
+            1,
+            "the vector must be released once, by the binding that holds the result"
+        );
+    }
+
+    #[test]
+    fn the_use_of_a_vector_after_the_call_is_rejected() {
+        // The borrow checker reads the parameter of the extern the way it
+        // reads the parameter of a function of Mire, and the two agree: the
+        // vector is moved into the call, and the program cannot use it after.
+        let source = format!(
+            "{EXTERN}pub fn len_of: (v :&vec[str]) :i64 {{ return 0 }}\n\
+             pub fn main: () {{\n\
+             \x20   set made = [] :vec[str] mut\n\
+             \x20   set pushed = rt_vecs_push_ptr(made, \"x\")\n\
+             \x20   set n = len_of(made)\n\
+             }}\n"
+        );
+        let program = typed_program(&source);
+        let model = crate::compiler::semantic::analyze_program(&program);
+        let error = crate::compiler::borrowck::check_program(&program, &model)
+            .expect_err("the use of the vector after the call must be rejected");
+        assert!(
+            error.to_string().contains("move"),
+            "the error must name the move: {error}"
+        );
     }
 }
