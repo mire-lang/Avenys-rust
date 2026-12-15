@@ -7,10 +7,7 @@ use std::process::Command;
 
 fn warn_legacy_link_flag(common: &CommonOptions) {
     if common.legacy_link_flag
-        && matches!(
-            common.error_format,
-            mire::error::format::ErrorFormat::Human
-        )
+        && matches!(common.error_format, mire::error::format::ErrorFormat::Human)
     {
         eprintln!(
             "warning[W0061 legacy_link_flag]: -L/--link without name=path is deprecated; use --link-dir <path>"

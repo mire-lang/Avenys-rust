@@ -33,6 +33,17 @@ pub(super) fn hash_statement(statement: &Statement, hasher: &mut FxHasher) {
             hash_expression(value, hasher);
             is_mutable.hash(hasher);
         }
+        Statement::LetTuple {
+            names,
+            value,
+            is_mutable,
+            ..
+        } => {
+            hasher.write_u8(60);
+            names.hash(hasher);
+            hash_expression(value, hasher);
+            is_mutable.hash(hasher);
+        }
         Statement::Function {
             name,
             type_params,
@@ -42,6 +53,7 @@ pub(super) fn hash_statement(statement: &Statement, hasher: &mut FxHasher) {
             return_type,
             visibility,
             is_method,
+            is_override,
             attributes: _,
             name_line,
             name_column,
@@ -55,6 +67,7 @@ pub(super) fn hash_statement(statement: &Statement, hasher: &mut FxHasher) {
             hash_data_type(return_type, hasher);
             hash_visibility(*visibility, hasher);
             is_method.hash(hasher);
+            is_override.hash(hasher);
             name_line.hash(hasher);
             name_column.hash(hasher);
         }

@@ -136,6 +136,7 @@ impl<'a> ModuleRenamer<'a> {
                 body,
                 return_type,
                 capture,
+                capture_modes,
             } => {
                 let mut body_scope = scope_stack.to_vec();
                 if let Some(scope) = body_scope.last_mut() {
@@ -151,6 +152,7 @@ impl<'a> ModuleRenamer<'a> {
                     body: self.rename_statement_block(body, &mut body_scope),
                     return_type: self.rename_data_type(return_type, scope_stack),
                     capture,
+                    capture_modes,
                 }
             }
             Expression::Reference {
@@ -261,6 +263,15 @@ impl<'a> ModuleRenamer<'a> {
             Expression::MacroCall { inner } => Expression::MacroCall {
                 inner: Box::new(self.rename_wrapped_call(*inner, scope_stack)),
             },
+            Expression::Catch { body, data_type } => {
+                // The body of a `catch` is a block of the enclosing function:
+                // it shares the scope around it.
+                let mut body_scope = scope_stack.to_vec();
+                Expression::Catch {
+                    body: self.rename_statement_block(body, &mut body_scope),
+                    data_type: self.rename_data_type(data_type, scope_stack),
+                }
+            }
             Expression::Literal {
                 lit: literal,
                 line,

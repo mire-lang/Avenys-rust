@@ -256,13 +256,40 @@ mod tests {
     #[test]
     fn every_module_is_reachable_by_its_canonical_path() {
         let mut registry = NamespaceRegistry::new();
-        assign(&mut registry, "/a/fs.mire", "fs", "pal.fs", "mire.pal.fs");
+        let first = assign(&mut registry, "/a/fs.mire", "fs", "pal.fs", "mire.pal.fs");
         let second = assign(&mut registry, "/b/fs.mr", "fs", "fs", "kioto.fs");
 
         // `kioto::fs` strips to `kioto.fs`, which is exactly the prefix the
         // declarations carry. `mire::pal::fs` strips to `pal.fs`, not `fs`,
         // but `fs` is the prefix the first module kept.
+        assert_eq!(first.prefix, "fs");
         assert_eq!(second.prefix, "kioto.fs");
+
+        // Both modules are reachable under their canonical path, and every
+        // spelling leads to the prefix that module actually carries.
+        let aliases = registry.alias_map();
+        assert_eq!(
+            aliases.get("mire.pal.fs"),
+            Some(&"fs".to_string()),
+            "the first module is not reachable under its canonical path"
+        );
+        assert_eq!(
+            aliases.get("pal.fs"),
+            Some(&"fs".to_string()),
+            "the first module is not reachable under the path without the root"
+        );
+        assert_eq!(
+            aliases.get("kioto.fs"),
+            Some(&"kioto.fs".to_string()),
+            "the second module is not reachable under its canonical path"
+        );
+        // The short spelling of the second module is `fs`, and `fs` is the
+        // prefix of the first one: the short name means that module.
+        assert_eq!(
+            aliases.get("fs"),
+            None,
+            "the short name must not lead to the module that gave it up"
+        );
     }
 
     #[test]
@@ -279,7 +306,13 @@ mod tests {
     fn a_canonical_path_is_used_when_the_short_name_is_taken_and_the_module_part_is_free() {
         let mut registry = NamespaceRegistry::new();
         assign(&mut registry, "/a/fs.mr", "fs", "fs", "kioto.fs");
-        let pal = assign(&mut registry, "/a/pal/fs.mire", "fs", "pal.fs", "mire.pal.fs");
+        let pal = assign(
+            &mut registry,
+            "/a/pal/fs.mire",
+            "fs",
+            "pal.fs",
+            "mire.pal.fs",
+        );
 
         assert_eq!(pal.prefix, "pal.fs");
         assert!(pal.renamed);
@@ -288,8 +321,13 @@ mod tests {
     #[test]
     fn a_private_module_stays_bare() {
         let mut registry = NamespaceRegistry::new();
-        let assignment =
-            registry.assign(Path::new("/a/_externs.mr"), "_externs", "fs._externs", "kioto.fs._externs", true);
+        let assignment = registry.assign(
+            Path::new("/a/_externs.mr"),
+            "_externs",
+            "fs._externs",
+            "kioto.fs._externs",
+            true,
+        );
 
         assert_eq!(assignment.prefix, "");
         assert!(!assignment.renamed);
@@ -330,7 +368,13 @@ mod tests {
         // reserved for it: a later module must not take `pal.fs` and make
         // the canonical reference resolve to the wrong body.
         assign(&mut registry, "/a/fs.mire", "fs", "pal.fs", "mire.pal.fs");
-        let other = assign(&mut registry, "/b/pal/fs.mr", "pal.fs", "other.pal.fs", "other.pal.fs");
+        let other = assign(
+            &mut registry,
+            "/b/pal/fs.mr",
+            "pal.fs",
+            "other.pal.fs",
+            "other.pal.fs",
+        );
 
         assert_eq!(other.prefix, "other.pal.fs");
     }
@@ -345,14 +389,23 @@ mod tests {
         );
 
         // A file outside the project root has no path to name it by.
-        assert_eq!(local_canonical_spelling(root, Path::new("/elsewhere/fs.mire")), None);
+        assert_eq!(
+            local_canonical_spelling(root, Path::new("/elsewhere/fs.mire")),
+            None
+        );
     }
 
     #[test]
     fn a_canonical_path_maps_to_the_prefix_the_module_carries() {
         let mut registry = NamespaceRegistry::new();
         // The platform layer's `encode` category takes the short name first.
-        assign(&mut registry, "/a/pal/encode.mire", "encode", "pal.encode", "mire.pal.encode");
+        assign(
+            &mut registry,
+            "/a/pal/encode.mire",
+            "encode",
+            "pal.encode",
+            "mire.pal.encode",
+        );
         // Kioto's crypto package reaches its base64 module under a nested
         // canonical path, and that module keeps a short prefix of its own.
         let base64 = assign(
@@ -366,10 +419,7 @@ mod tests {
 
         let aliases = registry.alias_map();
         assert_eq!(aliases.get("mire.pal.encode"), Some(&"encode".to_string()));
-        assert_eq!(
-            aliases.get("pal.encode"),
-            Some(&"encode".to_string())
-        );
+        assert_eq!(aliases.get("pal.encode"), Some(&"encode".to_string()));
         assert_eq!(
             aliases.get("kioto.crypto.encode.base64"),
             Some(&"base64".to_string())

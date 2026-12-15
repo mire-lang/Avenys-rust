@@ -7,6 +7,7 @@ pub(crate) fn collect_statement_dependencies(statement: &Statement, deps: &mut V
                 collect_expression_dependencies(value, deps);
             }
         }
+        Statement::LetTuple { value, .. } => collect_expression_dependencies(value, deps),
         Statement::Assignment { target, value, .. } => {
             if let Some(name) = target.binding_name() {
                 deps.push(name.to_string());
@@ -341,6 +342,11 @@ fn collect_expression_bindings(expression: &Expression, bindings: &mut Vec<Strin
         Expression::EnumVariantPath { .. }
         | Expression::Identifier { .. }
         | Expression::Literal { .. } => {}
+        Expression::Catch { body, .. } => {
+            for stmt in body {
+                collect_statement_bindings(stmt, bindings);
+            }
+        }
     }
 }
 
@@ -455,6 +461,11 @@ fn collect_expression_dependencies(expression: &Expression, deps: &mut Vec<Strin
         Expression::MacroCall { inner } => {
             collect_expression_dependencies(inner, deps);
         }
+        Expression::Catch { body, .. } => {
+            for statement in body {
+                collect_statement_dependencies(statement, deps);
+            }
+        }
         Expression::Literal { .. } => {}
     }
 }
@@ -463,7 +474,15 @@ fn collect_type_dependencies(data_type: &crate::parser::ast::DataType, deps: &mu
     match data_type {
         crate::parser::ast::DataType::StructNamed(name)
         | crate::parser::ast::DataType::EnumNamed(name) => deps.push(name.clone()),
-        crate::parser::ast::DataType::DynTrait { trait_name } => deps.push(trait_name.clone()),
+        crate::parser::ast::DataType::DynTrait {
+            trait_name,
+            type_args,
+        } => {
+            deps.push(trait_name.clone());
+            for arg in type_args {
+                collect_type_dependencies(arg, deps);
+            }
+        }
         crate::parser::ast::DataType::Vector { element_type, .. }
         | crate::parser::ast::DataType::Slice { element_type }
         | crate::parser::ast::DataType::Result {

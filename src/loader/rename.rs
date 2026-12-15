@@ -201,6 +201,25 @@ impl<'a> ModuleRenamer<'a> {
                     name_column,
                 }
             }
+            Statement::LetTuple {
+                names,
+                value,
+                is_mutable,
+                line,
+                column,
+            } => {
+                let names = names
+                    .into_iter()
+                    .map(|name| self.rename_decl_name(name, scope_stack, top_level))
+                    .collect();
+                Statement::LetTuple {
+                    names,
+                    value: self.rename_expression(value, scope_stack),
+                    is_mutable,
+                    line,
+                    column,
+                }
+            }
             Statement::Assignment {
                 target,
                 value,
@@ -222,6 +241,7 @@ impl<'a> ModuleRenamer<'a> {
                 return_type,
                 visibility,
                 is_method,
+                is_override,
                 attributes,
                 name_line,
                 name_column,
@@ -262,6 +282,7 @@ impl<'a> ModuleRenamer<'a> {
                     return_type,
                     visibility,
                     is_method,
+                    is_override,
                     name_line,
                     name_column,
                 }
@@ -394,11 +415,13 @@ impl<'a> ModuleRenamer<'a> {
                 name,
                 visibility,
                 parent,
+                type_params,
                 methods,
             } => Statement::Skill {
                 name: self.rename_decl_name(name, scope_stack, top_level),
                 visibility,
                 parent,
+                type_params,
                 methods: methods
                     .into_iter()
                     .map(|mut method| {
@@ -694,7 +717,9 @@ impl<'a> ModuleRenamer<'a> {
     }
 
     fn should_prefix(&self, name: &str, scope_stack: &[HashSet<String>]) -> bool {
-        if self.module_symbols.contains(name) && !is_shadowed(scope_stack, name) && !name.contains('.')
+        if self.module_symbols.contains(name)
+            && !is_shadowed(scope_stack, name)
+            && !name.contains('.')
         {
             return true;
         }
@@ -740,8 +765,15 @@ impl<'a> ModuleRenamer<'a> {
             DataType::EnumNamed(name) => {
                 DataType::EnumNamed(self.rename_type_name(name, scope_stack))
             }
-            DataType::DynTrait { trait_name } => DataType::DynTrait {
+            DataType::DynTrait {
+                trait_name,
+                type_args,
+            } => DataType::DynTrait {
                 trait_name: self.rename_type_name(trait_name, scope_stack),
+                type_args: type_args
+                    .iter()
+                    .map(|arg| self.rename_data_type(arg.clone(), scope_stack))
+                    .collect(),
             },
             DataType::Vector {
                 element_type,
@@ -758,6 +790,9 @@ impl<'a> ModuleRenamer<'a> {
                 err: Box::new(self.rename_data_type(*err, scope_stack)),
             },
             DataType::Maybe { inner } => DataType::Maybe {
+                inner: Box::new(self.rename_data_type(*inner, scope_stack)),
+            },
+            DataType::Box { inner } => DataType::Box {
                 inner: Box::new(self.rename_data_type(*inner, scope_stack)),
             },
             DataType::Map {
@@ -988,6 +1023,7 @@ mod tests {
             return_type: DataType::None,
             visibility: Visibility::Public,
             is_method: false,
+            is_override: false,
             name_line: 0,
             name_column: 0,
         }
@@ -1004,6 +1040,7 @@ mod tests {
             return_type: DataType::None,
             visibility: Visibility::Private,
             is_method: false,
+            is_override: false,
             name_line: 0,
             name_column: 0,
         }
@@ -1020,6 +1057,26 @@ mod tests {
         }
     }
 
+    /// A local binding of a name, with a value of the same name.
+    fn local(name: &str, value: &str) -> Statement {
+        Statement::Let {
+            name: name.to_string(),
+            data_type: DataType::Unknown,
+            value: Some(Expression::Identifier(Identifier {
+                name: value.to_string(),
+                data_type: DataType::Unknown,
+                line: 0,
+                column: 0,
+            })),
+            is_constant: false,
+            is_mutable: false,
+            is_static: false,
+            visibility: Visibility::Private,
+            name_line: 0,
+            name_column: 0,
+        }
+    }
+
     fn statement_name(statement: &Statement) -> String {
         match statement {
             Statement::Function { name, .. } => name.clone(),
@@ -1029,10 +1086,7 @@ mod tests {
 
     fn called_name(statement: &Statement) -> String {
         match statement {
-            Statement::Function {
-                body,
-                ..
-            } => match body.as_slice() {
+            Statement::Function { body, .. } => match body.as_slice() {
                 [Statement::Return(Some(Expression::Call { name, .. }))] => name.clone(),
                 _ => panic!("expected a function returning a call, got {statement:?}"),
             },
@@ -1064,10 +1118,7 @@ mod tests {
                 origin: origin.clone(),
             },
             ExpandedStatement {
-                statement: function(
-                    "mean",
-                    vec![Statement::Return(Some(call("list.total")))],
-                ),
+                statement: function("mean", vec![Statement::Return(Some(call("list.total")))]),
                 origin,
             },
         ];
@@ -1102,10 +1153,7 @@ mod tests {
     fn a_call_into_a_loaded_module_keeps_its_name() {
         let origin = PathBuf::from("/pkg/src/math.mire");
         let statements = vec![ExpandedStatement {
-            statement: function(
-                "total",
-                vec![Statement::Return(Some(call("vec.get.i64")))],
-            ),
+            statement: function("total", vec![Statement::Return(Some(call("vec.get.i64")))]),
             origin,
         }];
 
@@ -1118,29 +1166,84 @@ mod tests {
     #[test]
     fn a_local_binding_shadows_a_group_name() {
         let origin = PathBuf::from("/pkg/src/math.mire");
-        let statements = vec![ExpandedStatement {
-            statement: function(
-                "mean",
-                vec![Statement::Return(Some(Expression::Identifier(Identifier {
-                    name: "list.total".to_string(),
-                    data_type: DataType::Unknown,
-                    line: 0,
-                    column: 0,
-                })))],
-            ),
-            origin,
-        }];
+        let statements = vec![
+            ExpandedStatement {
+                statement: function("list::total", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: function(
+                    "mean",
+                    vec![
+                        local("list", "list"),
+                        Statement::Return(Some(Expression::Identifier(Identifier {
+                            name: "list.total".to_string(),
+                            data_type: DataType::Unknown,
+                            line: 0,
+                            column: 0,
+                        }))),
+                    ],
+                ),
+                origin,
+            },
+        ];
 
         let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
 
-        match &prefixed[0].statement {
+        // The module declares the group `list::total`, so the name would be
+        // prefixed without the local binding (the next test says so). The
+        // binding is what keeps the name as it is: the call is a method call
+        // on the local and not a call into the group.
+        match &prefixed[1].statement {
             Statement::Function { body, .. } => match body.as_slice() {
-                [Statement::Return(Some(Expression::Identifier(identifier)))] => {
+                [
+                    Statement::Let { .. },
+                    Statement::Return(Some(Expression::Identifier(identifier))),
+                ] => {
                     assert_eq!(identifier.name, "list.total");
                 }
-                _ => panic!("expected an identifier, got {:?}", prefixed[0].statement),
+                _ => panic!("expected an identifier, got {:?}", prefixed[1].statement),
             },
-            other => panic!("expected an identifier, got {other:?}"),
+            other => panic!("expected a function, got {other:?}"),
+        }
+    }
+
+    /// The same name without the local binding is a call into the group.
+    ///
+    /// This is the other half of the test above: the name is only left alone
+    /// because of the binding, and not because the group is unknown.
+    #[test]
+    fn a_call_into_a_group_of_the_module_is_prefixed() {
+        let origin = PathBuf::from("/pkg/src/math.mire");
+        let statements = vec![
+            ExpandedStatement {
+                statement: function("list::total", vec![Statement::Return(None)]),
+                origin: origin.clone(),
+            },
+            ExpandedStatement {
+                statement: function(
+                    "mean",
+                    vec![Statement::Return(Some(Expression::Identifier(Identifier {
+                        name: "list.total".to_string(),
+                        data_type: DataType::Unknown,
+                        line: 0,
+                        column: 0,
+                    })))],
+                ),
+                origin,
+            },
+        ];
+
+        let prefixed = prefix(statements, "math", &PathBuf::from("/pkg/src/math.mire"));
+
+        match &prefixed[1].statement {
+            Statement::Function { body, .. } => match body.as_slice() {
+                [Statement::Return(Some(Expression::Identifier(identifier)))] => {
+                    assert_eq!(identifier.name, "math.list.total");
+                }
+                _ => panic!("expected an identifier, got {:?}", prefixed[1].statement),
+            },
+            other => panic!("expected a function, got {other:?}"),
         }
     }
 
@@ -1213,7 +1316,11 @@ mod tests {
             },
         ];
 
-        let prefixed = prefix(statements, "registry", &PathBuf::from("/pkg/src/registry.mire"));
+        let prefixed = prefix(
+            statements,
+            "registry",
+            &PathBuf::from("/pkg/src/registry.mire"),
+        );
 
         assert_eq!(statement_name(&prefixed[0].statement), "registry.sc");
         match &prefixed[1].statement {

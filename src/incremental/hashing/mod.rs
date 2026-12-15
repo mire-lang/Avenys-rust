@@ -52,6 +52,7 @@ mod tests {
                 return_type: crate::parser::ast::DataType::None,
                 visibility: crate::parser::ast::Visibility::Public,
                 is_method: false,
+                is_override: false,
                 attributes: Vec::new(),
                 name_line: 0,
                 name_column: 0,
@@ -72,7 +73,39 @@ mod tests {
         root.join("main.mire")
     }
 
+    /// The cache directory a test project uses.
+    ///
+    /// It is the directory `cache_file_path` derives from the project root
+    /// (`bin/.cache`). The tests name it themselves instead of letting the
+    /// cache resolve it: `MIRE_CACHE_DIR` wins over the project root, so a
+    /// test suite that ran with that variable set would put every test of
+    /// the process into one shared cache directory, and the tests would read
+    /// each other's entries. A test that names its directory keeps its
+    /// answers to itself whatever the environment says.
+    fn test_cache_dir(root: &Path) -> PathBuf {
+        root.join("bin").join(super::super::CACHE_DIR_NAME)
+    }
+
+    /// Open a test cache in the project's own cache directory.
+    fn load_test_cache(
+        source_path: &Path,
+        root: &Path,
+        settings: CacheSettings,
+    ) -> IncrementalCache {
+        IncrementalCache::load_with_settings_in(settings, &test_cache_dir(root)).unwrap_or_else(
+            |err| {
+                panic!(
+                    "could not open the cache of '{}': {err:?}",
+                    source_path.display()
+                )
+            },
+        )
+    }
+
     fn setup_test_root(root: &Path, source_path: &Path) {
+        // A leftover root from an earlier run would bring its cache with it,
+        // and the test would read answers it did not write.
+        let _ = fs::remove_dir_all(root);
         fs::create_dir_all(root).expect("temp dir");
         fs::write(source_path, "pub fn main: () {}\n").expect("source");
         fs::write(
@@ -88,8 +121,7 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         cache
             .store_file(
                 &source_path,
@@ -107,8 +139,7 @@ mod tests {
             .expect("store analysis");
         cache.save().expect("save");
 
-        let mut reloaded =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("reload");
+        let mut reloaded = load_test_cache(&source_path, &root, test_settings());
         let parsed = reloaded
             .cached_file(&source_path, 1, 1)
             .expect("cached parsed file");
@@ -128,16 +159,49 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         cache
             .store_analysis(&source_path, 0, 0, &demo_program("typed_main"))
             .expect("store analysis");
         cache.save().expect("save");
 
-        let mut reloaded =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("reload");
+        let mut reloaded = load_test_cache(&source_path, &root, test_settings());
         assert!(reloaded.cached_analysis(&source_path, 0, 0).is_some());
+    }
+
+    #[test]
+    fn two_caches_in_two_directories_do_not_share_their_answers() {
+        // The tests of the compiler run in one process, and each of them wants
+        // a cache of its own: a cache that reached the directory of the
+        // environment would hand a test the answers of the other tests, and
+        // six of them failed for it when the environment had a directory set.
+        // Two caches in two directories are two caches, even when they answer
+        // about the same file.
+        let first_root =
+            std::env::temp_dir().join(format!("mire_cache_isolated_a_{}", now_epoch_ms()));
+        let second_root =
+            std::env::temp_dir().join(format!("mire_cache_isolated_b_{}", now_epoch_ms()));
+        let source_path = make_cache_path(&first_root);
+        setup_test_root(&first_root, &source_path);
+
+        let mut first = load_test_cache(&source_path, &first_root, test_settings());
+        first
+            .store_analysis(&source_path, 0, 0, &demo_program("first"))
+            .expect("store analysis");
+        first.save().expect("save");
+
+        let mut second = load_test_cache(&source_path, &second_root, test_settings());
+        assert!(
+            second.cached_analysis(&source_path, 0, 0).is_none(),
+            "the second cache must not read the answer of the first one"
+        );
+
+        // The first cache still has its own answer: the two did not eat it.
+        let mut first = load_test_cache(&source_path, &first_root, test_settings());
+        assert!(
+            first.cached_analysis(&source_path, 0, 0).is_some(),
+            "the first cache keeps its own answer"
+        );
     }
 
     #[test]
@@ -152,7 +216,7 @@ mod tests {
             compression: false,
             blob_checksum: true,
         };
-        let mut cache = IncrementalCache::load_with_settings(&source_path, settings).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, settings);
         cache
             .store_file(
                 &source_path,
@@ -191,8 +255,7 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         cache
             .store_file(
                 &source_path,
@@ -213,12 +276,37 @@ mod tests {
             .next()
             .expect("a blob exists")
             .path();
-        fs::write(&blob_file, b"tampered bytes").expect("tamper blob");
 
-        // Open mode trusts the cache: the tampered blob fails bincode
-        // deserialization and is treated as a miss, but it is NOT deleted.
-        assert!(cache.cached_file(&source_path, 1, 1).is_none());
-        assert!(blob_file.exists(), "open mode keeps the blob");
+        // Tamper with the stored blob in a way that still reads: the exports
+        // of the file are replaced by another name. The bytes of the blob are
+        // not what the name of the blob says they are, so a cache that
+        // checked the name would notice.
+        let stored: StoredParsedFile =
+            bincode::deserialize(&fs::read(&blob_file).expect("read blob")).expect("decode blob");
+        let tampered = StoredParsedFile {
+            program: stored.program,
+            exports: vec!["tampered".to_string()],
+            local_imports: stored.local_imports,
+        };
+        fs::write(
+            &blob_file,
+            bincode::serialize(&tampered).expect("encode blob"),
+        )
+        .expect("tamper blob");
+
+        // Open mode trusts the cache: the tampered blob is read and used.
+        let cached = cache
+            .cached_file(&source_path, 1, 1)
+            .expect("the open cache takes the blob as it is");
+        assert_eq!(
+            cached.exports,
+            vec!["tampered".to_string()],
+            "the answer of the cache is the tampered one"
+        );
+        assert!(
+            blob_file.exists(),
+            "open mode keeps the blob: it does not know it was tampered with"
+        );
     }
 
     #[test]
@@ -233,7 +321,7 @@ mod tests {
             compression: false,
             blob_checksum: false,
         };
-        let mut cache = IncrementalCache::load_with_settings(&source_path, settings).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, settings);
         cache
             .store_file(
                 &source_path,
@@ -249,12 +337,26 @@ mod tests {
         cache
             .store_analysis(&source_path, 0, 0, &demo_program("analysis"))
             .expect("store analysis");
-        // With max_units=1, only one entry should survive
-        assert!(
-            cache.file_count() + cache.analysis_count() <= 2,
-            "expected <= 2 entries, got files={} analyses={}",
+        // With max_units=1, only one entry should survive. The limit is the
+        // number of entries the cache holds, not a number it may exceed by
+        // one: an analysis is stored under its own key and under the alias
+        // of the last analysis, and the two of them do not both fit.
+        assert_eq!(
+            cache.file_count() + cache.analysis_count(),
+            1,
+            "expected exactly one entry, got files={} analyses={}",
             cache.file_count(),
             cache.analysis_count(),
+        );
+        // The entry that survives is the newest one: the alias of the last
+        // analysis. The file was written first and was pruned first.
+        assert_eq!(cache.analysis_count(), 1, "the last analysis is the one left");
+        assert_eq!(cache.file_count(), 0, "the older file was pruned");
+        assert!(
+            cache
+                .latest_successful_analysis(&source_path, 0)
+                .is_some(),
+            "the analysis that survived is the one that is still there"
         );
     }
 
@@ -264,8 +366,7 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
 
         for i in 0..32 {
             let function_name = format!("main_{}", i);
@@ -288,8 +389,7 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         cache
             .store_file(
                 &source_path,
@@ -323,8 +423,7 @@ mod tests {
         let source_path = make_cache_path(&root);
         setup_test_root(&root, &source_path);
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         let error = MireError::new(ErrorKind::Type {
             span: crate::error::Span::new(1, 1),
             message: "cached type failure".to_string(),
@@ -337,8 +436,7 @@ mod tests {
             .expect("store error");
         cache.save().expect("save");
 
-        let mut reloaded =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("reload");
+        let mut reloaded = load_test_cache(&source_path, &root, test_settings());
         let cached = reloaded
             .cached_analysis(&source_path, 0, 0)
             .expect("cached analysis");
@@ -358,8 +456,7 @@ mod tests {
         setup_test_root(&root, &source_path);
 
         // First load with no prior cache
-        let mut cache =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, test_settings());
         assert_eq!(cache.file_count(), 0);
         assert_eq!(cache.analysis_count(), 0);
         assert_eq!(cache.build_count(), 0);
@@ -369,8 +466,7 @@ mod tests {
             .expect("store analysis");
         cache.save().expect("save rebuilt cache");
 
-        let mut reloaded =
-            IncrementalCache::load_with_settings(&source_path, test_settings()).expect("reload");
+        let mut reloaded = load_test_cache(&source_path, &root, test_settings());
         assert!(reloaded.cached_analysis(&source_path, 0, 0).is_some());
     }
 
@@ -431,7 +527,7 @@ mod tests {
             compression: false,
             blob_checksum: false,
         };
-        let mut cache = IncrementalCache::load_with_settings(&source_path, settings).expect("load");
+        let mut cache = load_test_cache(&source_path, &root, settings);
 
         let older = parse(
             "fn helper: () :i64 {\n    return 1\n}\nfn main: () :i64 {\n    return helper()\n}\n",
@@ -448,11 +544,19 @@ mod tests {
         )
         .expect("parse newer");
         cache
-            .store_analysis(&source_path, 0, 0, &newer)
+            .store_analysis(&source_path, 1, 0, &newer)
             .expect("store newer analysis");
 
+        // The older analysis is read after the newer one was written: it is
+        // the one that was used last, and it is not the one that was written
+        // last.
+        assert!(
+            cache.cached_analysis(&source_path, 0, 0).is_some(),
+            "the older analysis is still there to be read"
+        );
+
         let report = cache
-            .analysis_invalidation_report(&source_path, 0, &newer)
+            .analysis_invalidation_report(&source_path, 1, &newer)
             .expect("report");
         assert!(
             report.changed_units.is_empty(),
@@ -513,6 +617,7 @@ mod tests {
                         return_type: DataType::None,
                         visibility: Visibility::Public,
                         is_method: true,
+                        is_override: false,
                         attributes: Vec::new(),
                         name_line: 0,
                         name_column: 0,
@@ -555,6 +660,7 @@ mod tests {
             return_type: DataType::I64,
             visibility: Visibility::Public,
             is_method: false,
+            is_override: false,
             attributes: Vec::new(),
             name_line: 0,
             name_column: 0,
@@ -581,6 +687,7 @@ mod tests {
             return_type: DataType::I64,
             visibility: Visibility::Public,
             is_method: false,
+            is_override: false,
             attributes: Vec::new(),
             name_line: 0,
             name_column: 0,
@@ -598,6 +705,7 @@ mod tests {
             return_type: DataType::I64,
             visibility: Visibility::Public,
             is_method: false,
+            is_override: false,
             attributes: Vec::new(),
             name_line: 0,
             name_column: 0,
@@ -840,6 +948,7 @@ mod tests {
                     return_type: DataType::None,
                     visibility: Visibility::Public,
                     is_method: false,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -880,38 +989,46 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mire_cache_testmode_{}", now_epoch_ms()));
         setup_test_root(&root, &root.join("main.mire"));
 
-        let mut cache =
-            IncrementalCache::load_with_settings(&root.join("main.mire"), test_settings())
-                .expect("load");
+        let mut cache = load_test_cache(&root.join("main.mire"), &root, test_settings());
 
-        let entry = |emit: bool, persist: bool| BuildCacheEntry {
+        let entry = |emit: bool, persist: bool, binary: &str| BuildCacheEntry {
             fingerprint: 42,
             mode: BuildMode::Debug,
             import_mode: ImportMode::default(),
             opt_level: OptLevel::O0,
             emit_binary: emit,
             persist_ir: persist,
-            binary_path: PathBuf::from("test_bin"),
+            binary_path: PathBuf::from(binary),
             ir_path: None,
             optimized_ir_path: None,
         };
 
-        cache.store_build(&root.join("main.mire"), entry(true, false), true);
-        cache.store_build(&root.join("main.mire"), entry(true, false), false);
-
-        assert!(
-            cache
-                .build_entry(
-                    &root.join("main.mire"),
-                    BuildMode::Debug,
-                    ImportMode::default(),
-                    true,
-                    false,
-                    true
-                )
-                .is_some(),
-            "test-mode build entry must be found"
+        // The two builds write a different binary, so the lookup has to tell
+        // them apart: a key that left the test mode out would give the
+        // second build to the first lookup, and the harness binary would be
+        // served to `owl run`.
+        cache.store_build(
+            &root.join("main.mire"),
+            entry(true, false, "test_bin"),
+            true,
         );
+        cache.store_build(
+            &root.join("main.mire"),
+            entry(true, false, "normal_bin"),
+            false,
+        );
+
+        let test_build = cache
+            .build_entry(
+                &root.join("main.mire"),
+                BuildMode::Debug,
+                ImportMode::default(),
+                true,
+                false,
+                true,
+            )
+            .expect("test-mode build entry must be found");
+        assert_eq!(test_build.binary_path, PathBuf::from("test_bin"));
         let normal = cache
             .build_entry(
                 &root.join("main.mire"),
@@ -922,7 +1039,7 @@ mod tests {
                 false,
             )
             .expect("normal build entry must be found");
-        assert_eq!(normal.binary_path, PathBuf::from("test_bin"));
+        assert_eq!(normal.binary_path, PathBuf::from("normal_bin"));
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -951,9 +1068,7 @@ mod tests {
                 let root = root.clone();
                 handles.push(scope.spawn(move || {
                     let source_path = root.join(format!("mod{i}.mire"));
-                    let mut cache =
-                        IncrementalCache::load_with_settings(&source_path, test_settings())
-                            .expect("load");
+                    let mut cache = load_test_cache(&source_path, &root, test_settings());
                     for round in 0..16 {
                         cache
                             .store_file(
@@ -990,8 +1105,7 @@ mod tests {
         let mut found = 0usize;
         for i in 0..8 {
             let source_path = root.join(format!("mod{i}.mire"));
-            let mut cache = IncrementalCache::load_with_settings(&source_path, test_settings())
-                .expect("reload");
+            let mut cache = load_test_cache(&source_path, &root, test_settings());
             if cache
                 .cached_analysis(&source_path, i as u64 + 15, 0)
                 .is_some()
@@ -1067,9 +1181,7 @@ mod tests {
                         let source_path = root.join(format!("mod{i}.mire"));
                         // All threads hit the cold cache at once.
                         barrier.wait();
-                        let mut cache =
-                            IncrementalCache::load_with_settings(&source_path, test_settings())
-                                .unwrap_or_else(|e| panic!("thread {i} cold load failed: {e:?}"));
+                        let mut cache = load_test_cache(&source_path, &root, test_settings());
                         cache
                             .store_file(
                                 &source_path,
@@ -1105,8 +1217,7 @@ mod tests {
             let mut found = 0usize;
             for i in 0..THREADS {
                 let source_path = root.join(format!("mod{i}.mire"));
-                let mut cache = IncrementalCache::load_with_settings(&source_path, test_settings())
-                    .expect("reload after cold race");
+                let mut cache = load_test_cache(&source_path, &root, test_settings());
                 if cache.cached_analysis(&source_path, i as u64, 0).is_some() {
                     found += 1;
                 }

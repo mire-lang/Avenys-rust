@@ -212,6 +212,14 @@ pub(super) fn generate_runtime_declarations(ir: &str) -> String {
             "declare ptr @rt_get_args(",
             "declare ptr @rt_get_args(i32, ptr)",
         ),
+        (
+            "declare ptr @rt_process_args(",
+            "declare ptr @rt_process_args()",
+        ),
+        (
+            "declare void @rt_capture_startup_args(",
+            "declare void @rt_capture_startup_args(i32, ptr)",
+        ),
         ("declare i32 @printf(", "declare i32 @printf(ptr, ...)"),
         ("declare ptr @ireru(", "declare ptr @ireru(ptr)"),
         ("declare i32 @fflush(", "declare i32 @fflush(ptr)"),
@@ -242,6 +250,23 @@ pub(super) fn generate_runtime_declarations(ir: &str) -> String {
         (
             "declare i64 @rt_thread_join(",
             "declare i64 @rt_thread_join(i64, ptr)",
+        ),
+        // The atomic cell is released by the drop glue, which calls the
+        // runtime directly: no extern fn stands behind the call.
+        (
+            "call void @rt_atomic_release(",
+            "declare void @rt_atomic_release(ptr)",
+        ),
+        (
+            "call void @rt_atomic_retain(",
+            "declare void @rt_atomic_retain(ptr)",
+        ),
+        // The release of a vector of strings is the drop glue's: the runtime
+        // walks the strings the vector owns before it gives back the block of
+        // the vector itself, and no extern fn stands behind the call.
+        (
+            "declare void @rt_vecs_free_strings(",
+            "declare void @rt_vecs_free_strings(ptr)",
         ),
         (
             "declare void @rt_print_mem_stats(",
@@ -397,8 +422,7 @@ pub(super) fn generate_enum_constructors(program: &crate::parser::ast::Program) 
                 continue;
             };
             for instance in instances {
-                let bindings =
-                    crate::types::generics::bindings_for(type_params, &instance.args);
+                let bindings = crate::types::generics::bindings_for(type_params, &instance.args);
                 let symbol = crate::types::generics::sanitize_aggregate_symbol(&instance.name);
                 for (discriminant, variant) in variants.iter().enumerate() {
                     emit_enum_variant_constructor(
@@ -510,7 +534,13 @@ fn emit_enum_variant_constructor(
 /// payload-less enum variant is spelled with underscores.
 fn sanitize_enum_global(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -1033,6 +1063,7 @@ pub(super) fn inject_test_harness(program: &mut crate::parser::ast::Program) {
         return_type: DataType::None,
         visibility: Visibility::Public,
         is_method: false,
+        is_override: false,
         name_line: 0,
         name_column: 0,
     };
@@ -1239,7 +1270,18 @@ pub struct UsedSymbols {
 fn is_runtime_libc_symbol(sym: &str) -> bool {
     matches!(
         sym,
-        "printf" | "fflush" | "dasu" | "malloc" | "free" | "realloc" | "exit" | "abort"
+        "printf"
+            | "fflush"
+            | "dasu"
+            | "malloc"
+            | "free"
+            | "realloc"
+            | "exit"
+            | "abort"
+            // The jump of the catcher: the program hands the buffer to
+            // `setjmp` and the runtime jumps back to it with `longjmp`.
+            | "setjmp"
+            | "longjmp"
     )
 }
 
@@ -1374,7 +1416,12 @@ pub(crate) fn filter_runtime_decls(used_runtime: &HashSet<String>) -> Vec<String
                     let sym = &rest[..paren_pos];
                     // Include the symbol if it's used, or if it's a runtime helper
                     // (runtime helpers are always needed when the program uses rt_* functions)
-                    return used_runtime.contains(sym) || sym.starts_with("rt_");
+                    return used_runtime.contains(sym)
+                        || sym.starts_with("rt_")
+                        // The jump of the catcher. The compiler emits the call
+                        // itself, in the function that holds the `catch`, and
+                        // the declaration has to be there for it.
+                        || sym == "setjmp";
                 }
             }
             false
@@ -1417,8 +1464,13 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
     //
     if sym.starts_with("rt_time_elapsed_ms") {
         Some("core/time.c")
-    } else if sym.starts_with("rt_startup_cwd") || sym.starts_with("rt_capture_startup_cwd") {
-        // The working directory the program started in.
+    } else if sym.starts_with("rt_startup_cwd")
+        || sym.starts_with("rt_capture_startup_cwd")
+        || sym.starts_with("rt_startup_argc")
+        || sym.starts_with("rt_startup_argv")
+        || sym.starts_with("rt_capture_startup_args")
+    {
+        // The working directory and the command line the program started with.
         Some("core/startup.c")
     } else if sym == "rt_time_now_ms"
         || sym == "rt_time_now_ns"
@@ -1431,6 +1483,9 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         || sym == "rt_random_fill"
         || sym == "rt_alloc"
         || sym == "rt_free"
+        || sym == "rt_box_alloc_count"
+        || sym == "rt_box_free_count"
+        || sym == "rt_box_live_count"
     {
         // The machine primitives the compiler's built-ins lower to.
         Some("core/machine.c")
@@ -1447,6 +1502,15 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         Some("memory/allocator/managed.c")
     } else if sym.starts_with("rt_check_bounds") {
         Some("memory/safety/safety.c")
+    } else if sym.starts_with("rt_unwind_")
+        || sym.starts_with("rt_catch_")
+        || sym.starts_with("rt_panic_set_message")
+        || sym.starts_with("rt_panic_message")
+        || sym == "rt_set_panic_strategy"
+        || sym == "rt_panic_unwinding"
+    {
+        // The stack a panic unwinds through.
+        Some("core/unwind.c")
     } else if sym == "ireru"
         || sym.starts_with("rt_io_read")
         || sym == "rt_io_available"
@@ -1481,6 +1545,9 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         || sym.starts_with("rt_managed_ensure")
     {
         Some("core/strings.c")
+    } else if sym == "rt_format_f64" || sym == "rt_format_f32" {
+        // The text of a number of floating point.
+        Some("core/numeric_format.c")
     } else if sym.starts_with("rt_closure_env") {
         Some("memory/safety/safety.c")
     } else if sym.starts_with("rt_crypto_byte_at") {
@@ -1503,7 +1570,12 @@ fn runtime_symbol_to_c_file(sym: &str) -> Option<&'static str> {
         Some("core/bytes.c")
     } else if sym.starts_with("rt_thread_") {
         Some("core/thread.c")
-    } else if sym.starts_with("rt_get_args") || sym.starts_with("rt_free_argv") {
+    } else if sym.starts_with("rt_atomic_") {
+        Some("core/atomic.c")
+    } else if sym.starts_with("rt_get_args")
+        || sym.starts_with("rt_process_args")
+        || sym.starts_with("rt_free_argv")
+    {
         Some("core/strings.c")
     } else {
         None
@@ -1528,7 +1600,13 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
                 "collections/vec/vecs.c",
                 "memory/allocator/managed.c",
                 "core/machine.c",
+                // The text of a number of floating point.
+                "core/numeric_format.c",
+                // `rt_process_args` reads the command line the entry point
+                // captured, and that capture lives in startup.c.
+                "core/startup.c",
             ],
+            "core/strings_minimal.c" => &["core/numeric_format.c"],
             "collections/vec/vecs.c" => &[
                 "core/strings.c",
                 "memory/allocator/managed.c",
@@ -1555,6 +1633,9 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
             "core/font.c" => &[],
             "core/websocket.c" => &["core/strings.c", "memory/allocator/managed.c"],
             "core/thread.c" => &[],
+            // The atomic cell is a lock and a payload. It needs nothing of the
+            // runtime: it allocates with the C library and frees with it.
+            "core/atomic.c" => &[],
             "core/mire_types.c" => &[
                 "core/strings.c",
                 "memory/allocator/managed.c",
@@ -1562,11 +1643,17 @@ pub(crate) fn minimal_runtime_c_files(used_runtime: &HashSet<String>) -> Vec<Str
             ],
             "core/bytes.c" => &["core/strings.c"],
             "std/input/input.c" => &["memory/allocator/managed.c", "std/streams/streams.c"],
-            "std/output/output.c" => &["memory/allocator/managed.c", "std/streams/streams.c"],
+            "std/output/output.c" => &[
+                "memory/allocator/managed.c",
+                "std/streams/streams.c",
+                // The text of a number of floating point.
+                "core/numeric_format.c",
+            ],
             "std/error/error.c" => &["std/streams/streams.c"],
             "std/streams/streams.c" => &[],
-            "memory/safety/safety.c" => &["std/error/error.c"],
-            "memory/allocator/managed.c" => &["std/error/error.c"],
+            "memory/safety/safety.c" => &["std/error/error.c", "core/unwind.c"],
+            "memory/allocator/managed.c" => &["std/error/error.c", "core/unwind.c"],
+            "core/unwind.c" => &[],
             _ => &[],
         }
     }

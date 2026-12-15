@@ -630,10 +630,48 @@ fn missing_symbols_resolve_to_libm(link_error: &str) -> bool {
 /// links without -lm, but a tcc build that reaches the C99 members
 /// (`sinh`/`erf`/`tgamma`/...) needs it.
 const LIBM_SYMBOLS: &[&str] = &[
-    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh",
-    "atanh", "sqrt", "cbrt", "pow", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "erf",
-    "erfc", "tgamma", "lgamma", "hypot", "fabs", "fmod", "remainder", "fma", "copysign", "frexp",
-    "ldexp", "nextafter", "modf", "floor", "ceil", "trunc", "llround", "fmax",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "sinh",
+    "cosh",
+    "tanh",
+    "asinh",
+    "acosh",
+    "atanh",
+    "sqrt",
+    "cbrt",
+    "pow",
+    "exp",
+    "exp2",
+    "expm1",
+    "log",
+    "log2",
+    "log10",
+    "log1p",
+    "erf",
+    "erfc",
+    "tgamma",
+    "lgamma",
+    "hypot",
+    "fabs",
+    "fmod",
+    "remainder",
+    "fma",
+    "copysign",
+    "frexp",
+    "ldexp",
+    "nextafter",
+    "modf",
+    "floor",
+    "ceil",
+    "trunc",
+    "llround",
+    "fmax",
 ];
 
 /// Pull the symbol name out of a linker's `undefined symbol 'NAME'` diagnostic
@@ -654,8 +692,7 @@ fn line_names_libm_symbol(line: &str) -> bool {
 fn libm_version_tags() -> impl Iterator<Item = &'static str> {
     // libm gained versioned symbols across these releases; the first is
     // libmvec, the last covers everything since.
-    ["@GLIBC_2.35", "@GLIBC_2.34", "@GLIBC_2.32", "@GLIBC_2.29"]
-        .into_iter()
+    ["@GLIBC_2.35", "@GLIBC_2.34", "@GLIBC_2.32", "@GLIBC_2.29"].into_iter()
 }
 
 /// Which libraries the crypto PAL ends up needing, and how to recognise each.
@@ -919,11 +956,7 @@ fn library_search_dirs(cflags: &[String]) -> Vec<std::path::PathBuf> {
     dirs
 }
 
-fn find_library_file(
-    name: &str,
-    extension: &str,
-    cflags: &[String],
-) -> Option<std::path::PathBuf> {
+fn find_library_file(name: &str, extension: &str, cflags: &[String]) -> Option<std::path::PathBuf> {
     let file = library_file_name(name, extension);
     library_search_dirs(cflags)
         .into_iter()
@@ -962,10 +995,7 @@ fn push_bundled_library(
     let shared = find_library_file(name, "so", cflags);
     if matches!(bundle, BundleMode::StaticStrict) || shared.is_none() {
         let detail = match shared {
-            Some(path) => format!(
-                "only the shared object `{}` was found",
-                path.display()
-            ),
+            Some(path) => format!("only the shared object `{}` was found", path.display()),
             None => "neither a static archive nor a shared object was found".to_string(),
         };
         return Err(MireError::native_dependency(

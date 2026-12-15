@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 pub(crate) mod build_id;
 mod build_pipeline;
 pub(crate) mod build_support;
+mod build_ui;
 pub(crate) mod config;
 pub(crate) mod derive;
 mod manifest;
@@ -24,9 +25,9 @@ mod reuse;
 mod toolchain;
 pub use build_pipeline::{compile_file_with_avenys, default_output_dir};
 pub use config::{
-    BuildMode, BuildOptions, BuildResult, BundleMode, CDefs, ImportMode, LibType, MireCacheConfig,
-    MireDependency, MireMacros, MireManifest, MirePaths, MireProject, OptLevel, RuntimeTier,
-    SecurityConfig, SecurityMode, TrustTier,
+    BuildMode, BuildOptions, BuildResult, BundleMode, CDefs, ImportMode, LibType, MireBuildConfig,
+    MireCacheConfig, MireDependency, MireMacros, MireManifest, MirePaths, MireProject, OptLevel,
+    PanicStrategy, RuntimeTier, SecurityConfig, SecurityMode, TrustTier,
 };
 pub use manifest::{
     EntryContainment, check_entry_containment, find_project_root, load_config_file, load_exports,
