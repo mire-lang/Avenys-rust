@@ -314,13 +314,18 @@ jobs:
           mire --version
 
       # The native dependencies of the bindings, and the ones SDL3 needs to
-      # be built with every feature it can have.
+      # be built with every feature it can have. `tcc` and `libtcc-dev` are
+      # the C compiler the compiler uses for the objects of the runtime: a
+      # library that links against the runtime needs them, and without them
+      # the build fails with a toolchain error that says nothing about the
+      # library.
       - name: Install the native dependencies of the bindings
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             pkg-config libsqlite3-dev libsdl2-dev cmake ninja-build \
-            build-essential \
+            build-essential tcc libtcc-dev \
+            libsodium-dev zlib1g-dev libzstd-dev libarchive-dev \
             libasound2-dev libpulse-dev libaudio-dev libfribidi-dev \
             libjack-dev libsndio-dev libx11-dev libxext-dev libxrandr-dev \
             libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
