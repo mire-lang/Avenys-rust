@@ -285,3 +285,130 @@ jobs:
           name: owl-linux-x86_64
           path: owl-src/bin/main
           retention-days: 7
+
+  compile-libraries:
+    name: Compile the libraries against the new compiler
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    env:
+      # The compiler looks for the runtime next to itself, but the variable
+      # names the one this job installed, so the libraries are linked
+      # against the runtime of the compiler that built them.
+      MIRE_RUNTIME_DIR: /usr/local/lib/mire
+    steps:
+      - name: Download the compiler artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mire-linux-x86_64
+          path: dist/mire
+
+      # The compiler and the runtime are installed together. A compiler that
+      # finds another runtime fails at the link with an undefined symbol, and
+      # the failure says nothing about the library.
+      - name: Install the compiler and the runtime it was built with
+        run: |
+          chmod +x dist/mire/mire
+          sudo cp dist/mire/mire /usr/local/bin/mire
+          sudo mkdir -p /usr/local/lib/mire
+          sudo cp -r dist/mire/runtime /usr/local/lib/mire/runtime
+          mire --version
+
+      - name: Install the native dependencies of the bindings
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            pkg-config libsqlite3-dev libsdl2-dev cmake ninja-build
+
+      # SDL3 is not packaged for the runner — Ubuntu 24.04 ships SDL2 only —
+      # so it is built from the release of the project, pinned by its hash.
+      - name: Build SDL3
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/SDL3.tar.gz" \
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+          echo "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427  $RUNNER_TEMP/SDL3.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/SDL3.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/SDL3-3.4.22" -B "$RUNNER_TEMP/SDL3-build" \
+            -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF \
+            -DSDL_TEST=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/SDL3-build" --parallel 2
+          sudo cmake --install "$RUNNER_TEMP/SDL3-build"
+
+      # The libraries come from the branches that carry the migration: the
+      # standard library from the branch of pull request 7, Kioto from the
+      # branch of pull request 5, and every binding from its own branch.
+      - name: Check out the standard library
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/mire-lib
+          ref: feature/pal-handle-table
+          path: mire-src
+
+      - name: Check out Kioto
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/Kioto
+          ref: Kioto-V3.0.0
+          path: kioto-src
+
+      - name: Check out ilogical
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/ilogical
+          ref: fix/platform-layer-in-mire
+          path: ilogical-src
+
+      - name: Check out sqlite
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/sqlite
+          ref: release/v0.1.0
+          path: sqlite-src
+
+      - name: Check out wasm
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/wasm-lib
+          ref: latest
+          path: wasm-src
+
+      - name: Check out sdl
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/SDL
+          ref: pr/1.3.1
+          path: sdl-src
+
+      # A library loads its own modules by the name of the package, so every
+      # library has to be in the store for the ones that follow it to find
+      # it. The store is laid out the way a real one is.
+      - name: Lay the libraries out in the store
+        run: |
+          mkdir -p "$HOME/.owl/libs"
+          cp -a mire-src "$HOME/.owl/libs/mire"
+          cp -a kioto-src "$HOME/.owl/libs/kioto"
+          cp -a ilogical-src "$HOME/.owl/libs/ilogical"
+          cp -a sqlite-src "$HOME/.owl/libs/sqlite"
+          cp -a wasm-src "$HOME/.owl/libs/wasm"
+          cp -a sdl-src "$HOME/.owl/libs/sdl"
+
+      # Every library of the ecosystem is compiled here with the compiler
+      # this workflow has just built. A library that no longer compiles is a
+      # change of the compiler that broke it, and this job says so.
+      - name: Compile every library
+        run: |
+          mkdir -p /tmp/ecosystem-libraries
+          build() {
+            name="$1"; entry="$2"; dir="$3"
+            echo "=== $name"
+            mire build "$dir/$entry" --artifact shared \
+              --output "/tmp/ecosystem-libraries/$name.so" \
+              --lib-dir "$HOME/.owl/libs" --cache-dir /tmp/ecosystem-libraries-cache
+          }
+          build kioto src/mod.mr "$GITHUB_WORKSPACE/kioto-src"
+          build mire src/lib.mire "$GITHUB_WORKSPACE/mire-src"
+          build ilogical src/lib.mire "$GITHUB_WORKSPACE/ilogical-src"
+          build sqlite code/mod.mire "$GITHUB_WORKSPACE/sqlite-src"
+          build wasm code/mod.mire "$GITHUB_WORKSPACE/wasm-src"
+          build sdl2 code/sdl2/mod.mire "$GITHUB_WORKSPACE/sdl-src"
+          build sdl3 code/sdl3/mod.mire "$GITHUB_WORKSPACE/sdl-src"
+
