@@ -105,6 +105,80 @@ pub fn a_rebound_owner_does_not_release_the_value_the_struct_holds: () :bool {
     return bundle.name == "first-value" && name == "second-value"
 }
 
+// The constructor may also be written with named fields: `(Bundle name: name
+// values: values)`. The value is then behind the name of the field, and the
+// name of the field is not the name of a binding. The owner of the value has
+// to be found through it, or the scope releases the value the aggregate keeps.
+fn build_named: (text :&str) :Bundle {
+    set name = str::concat(text "!")
+    set values = [] :vec[i64] mut
+    set values = vec::push::i64(values 1)
+    set bundle = (Bundle name: name values: values)
+    return bundle
+}
+
+@[test]
+pub fn a_vector_in_a_named_struct_survives_the_scope_of_its_owner: () :bool {
+    set bundle = build_named("hello")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return vec::len(bundle.values) == 1 && vec::get::i64(bundle.values 0) == 1
+}
+
+@[test]
+pub fn a_string_in_a_named_struct_survives_the_scope_of_its_owner: () :bool {
+    set bundle = build_named("hello")
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return bundle.name == "hello!" && str::len(bundle.name) == 6
+}
+
+// A field may also be written after the aggregate was built: `set bundle.values
+// = values`. The aggregate does not release its fields, so the local that
+// holds the value must not release it at the end of its scope either.
+fn store_into_a_field: () :Bundle {
+    set values = [] :vec[i64] mut
+    set values = vec::push::i64(values 3)
+    set bundle = Bundle("kept" [] :vec[i64]) mut
+    set bundle.values = values
+    return bundle
+}
+
+@[test]
+pub fn a_vector_stored_into_a_field_survives_the_scope_of_its_owner: () :bool {
+    set bundle = store_into_a_field()
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return vec::len(bundle.values) == 1 && vec::get::i64(bundle.values 0) == 3
+}
+
+fn store_a_string_into_a_field: () :Bundle {
+    set name = str::concat("written", "-later")
+    set bundle = Bundle("kept" [] :vec[i64]) mut
+    set bundle.name = name
+    return bundle
+}
+
+@[test]
+pub fn a_string_stored_into_a_field_survives_the_scope_of_its_owner: () :bool {
+    set bundle = store_a_string_into_a_field()
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return bundle.name == "written-later" && str::len(bundle.name) == 13
+}
+
 // The payload of an enum variant is held the same way: the tagged aggregate
 // keeps the pointers it was given.
 pub enum Choice {
