@@ -323,6 +323,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
+            wget ca-certificates \
             pkg-config libsqlite3-dev libsdl2-dev cmake ninja-build \
             build-essential tcc libtcc-dev \
             libsodium-dev zlib1g-dev libzstd-dev libarchive-dev \
@@ -333,6 +334,16 @@ jobs:
             libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev \
             libudev-dev libthai-dev libusb-1.0-0-dev libpipewire-0.3-dev \
             libwayland-dev libdecor-0-dev liburing-dev
+
+      # The compiler shells out to the unversioned tools of the LLVM suite,
+      # and the runner does not put them on the path. The version is the one
+      # the other jobs of this workflow use, so every job of the workflow
+      # builds with the same back end.
+      - name: Install the LLVM suite
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
+          sudo apt-get install -y -qq llvm-23 llvm-23-tools clang-23 lld-23
+          echo "/usr/lib/llvm-23/bin" >> "$GITHUB_PATH"
 
       # SDL3 is not packaged for the runner — Ubuntu 24.04 ships SDL2 only —
       # so it is built from the release of the project, pinned by its hash.
