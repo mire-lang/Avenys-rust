@@ -74,6 +74,9 @@ reviewed it and with the trailer named above. It covers:
 - the ownership rules of the values with a single owner — a vector, a map,
   a box — on a call by value, on an assignment and on a `move`, and the
   release of those values at the end of the scope that owns them;
+- the values a struct keeps in one of its fields: they outlive the scope
+  that owned them, whether the constructor is written with named fields or
+  the field is written after the aggregate was built;
 - the parameters of the externs, which follow the same rule as the
   parameters of a function of Mire: the type of the parameter decides, and
   not the kind of the callee;
