@@ -61,6 +61,23 @@ impl MirLower {
                 self.track_owned_local(pname, *ptr, ptype.clone());
             }
         }
+        // A parameter of a type that counts its holders -- a string, an
+        // atomic cell -- holds the value of the caller: the callee borrows
+        // it, and the caller keeps reading it. The slot must not release
+        // that value. A rebind of the parameter would free the string the
+        // caller still holds, and the caller read a hole where the string
+        // was.
+        //
+        // The mark says the value in the slot belongs to somebody else, so
+        // the rebind leaves it alone. The value a rebind stores is owned by
+        // the callee from then on, and the scope releases it when the call
+        // ends.
+        for (_pname, ptype, ptr) in &param_list {
+            if super::stmt::is_shared_owner_type(ptype) {
+                self.borrowed_param_slots.insert(*ptr);
+                self.kept_slots.insert(*ptr);
+            }
+        }
         for stmt in body {
             self.lower_statement(stmt);
         }
@@ -137,6 +154,7 @@ impl MirLower {
             scope_stack: Vec::new(),
             moved_slots: HashSet::new(),
                     kept_slots: HashSet::new(),
+            borrowed_param_slots: HashSet::new(),
             unwind_scopes: Vec::new(),
             next_unwind_scope: 0,
             catch_depth: 0,
