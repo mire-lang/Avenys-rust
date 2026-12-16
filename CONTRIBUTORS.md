@@ -77,6 +77,10 @@ reviewed it and with the trailer named above. It covers:
 - the values a struct keeps in one of its fields: they outlive the scope
   that owned them, whether the constructor is written with named fields or
   the field is written after the aggregate was built;
+- the holders of a value that counts them — a string, an atomic cell: a
+  holder releases only the value it owns, whether it received the value
+  from a global, from a parameter, from a field of a struct or from a
+  function that handed it back;
 - the parameters of the externs, which follow the same rule as the
   parameters of a function of Mire: the type of the parameter decides, and
   not the kind of the callee;
