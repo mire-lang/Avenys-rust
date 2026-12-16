@@ -326,6 +326,68 @@
   reaches the functions of `mire::maybe`. Before, the two were looked up in
   the same table, so the methods of a `maybe` were not found.
 
+## 4.4.57 - 2026-12-09
+
+### Added
+- **The methods of a generic implementation are monomorphized.** The same
+  `impl` block serves `Box[i64]` and `Box[str]`: every method is instantiated
+  with the concrete type of the receiver, and the field of the receiver keeps
+  the type of the instantiation it was built with.
+
+## 4.4.56 - 2026-12-09
+
+### Changed
+- **The payloads of a generic type are monomorphized.** Every instantiation of
+  a generic struct or enum has its own layout: the payload is substituted with
+  the arguments of the instantiation before the layout is built, and each
+  instantiation gets its own constructor.
+
+## 4.4.55 - 2026-12-09
+
+### Added
+- **Closures are first-class values.** The type syntax
+  `fn(param_types) :return_type` names a closure type; a value of that type is
+  a function pointer together with the captured environment, so a parameter of
+  that type can be called by its name.
+
+## 4.4.54 - 2026-12-09
+
+### Fixed
+- **A generic enum resolves in a pattern.** The pattern names `Opt[i64]` or
+  `Opt[str]`, the payload is bound at the instantiated type, and each
+  instantiation has its own tagged-struct layout.
+
+## 4.4.53 - 2026-12-09
+
+### Added
+- **The safe pipeline desugars to `try`.** The stage of a safe pipeline may
+  fail: the pipeline is written `value =>? stage`, the stage runs first, the
+  pipeline unwraps what the stage handed back, and the failure is propagated
+  instead of being unwrapped or panicking.
+
+## 4.4.52 - 2026-12-09
+
+### Added
+- **The patterns are evaluated.** An arm of a `match` runs only for the value
+  it names: a literal is compared by its value, a string by its content, a
+  range by its bounds, and the payload of a variant is bound by the arm that
+  matches it.
+
+## 4.4.51 - 2026-12-09
+
+### Changed
+- **The variant takes the double colon.** The paths of the variants are joined
+  with the double colon, next to the spelling of the namespace a name belongs
+  to: `Enum::Variant`.
+
+## 4.4.50 - 2026-12-09
+
+### Added
+- **The arrow arm of `match` and the `@` wildcard.** An arm of a `match` may
+  be written `pattern => value`; the case and the matched value may be written
+  with parentheses, the commas between the arms are optional, and the `@`
+  wildcard is accepted alongside `_`.
+
 ## 4.4.49 - 2026-12-04
 
 ### Added
