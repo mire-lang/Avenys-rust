@@ -1,5 +1,4 @@
 #include "maps_internal.h"
-#include "pal.h"
 #include <string.h>
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -114,7 +113,7 @@ void mire_store_key(MireDict *dict, int64_t entry_index,
             char *existing = *(char **)slot;
             if (existing) {
                 if (rt_managed_is_managed(existing)) rt_managed_free(existing);
-                else pal_free(existing);
+                else free(existing);
             }
         }
         // Store a managed copy owned by the map: remove/replace/free release it.
@@ -143,7 +142,7 @@ void mire_store_value(MireDict *dict, int64_t entry_index,
             char *existing = *(char **)slot;
             if (existing) {
                 if (rt_managed_is_managed(existing)) rt_managed_free(existing);
-                else pal_free(existing);
+                else free(existing);
             }
         }
         // Store a managed copy owned by the map: remove/replace/free release it.
@@ -194,7 +193,7 @@ void mire_clear_buckets(MireDict *dict) {
 }
 
 int mire_rehash(MireDict *dict, int64_t bucket_cap) {
-    int64_t *new_buckets = (int64_t *)pal_alloc(bucket_cap * (int64_t)sizeof(int64_t));
+    int64_t *new_buckets = (int64_t *)rt_malloc(bucket_cap * (int64_t)sizeof(int64_t));
     if (!new_buckets) return 0;
     memset(new_buckets, 0, (size_t)bucket_cap * sizeof(int64_t));
     int64_t *old_buckets = dict->buckets;
@@ -203,20 +202,51 @@ int mire_rehash(MireDict *dict, int64_t bucket_cap) {
     for (int64_t i = 0; i < bucket_cap; i++) dict->buckets[i] = -1;
     for (int64_t i = 0; i < dict->len; i++) {
         uint64_t hash = (uint64_t)dict->entries[i].hash;
-        int64_t bi = (int64_t)(hash % (uint64_t)bucket_cap);
+        int64_t bi = mire_bucket_index(hash, dict->bucket_cap);
         dict->entries[i].next = dict->buckets[bi];
         dict->buckets[bi] = i;
     }
-    if (old_buckets) pal_free(old_buckets);
+    if (old_buckets) free(old_buckets);
     return 1;
 }
 
 int mire_resize_storage(MireDict *dict, int64_t new_cap) {
-    uint8_t *new_key = (uint8_t *)pal_realloc(dict->key_storage, new_cap * dict->key_size);
-    uint8_t *new_val = (uint8_t *)pal_realloc(dict->value_storage, new_cap * dict->value_size);
-    MireDictEntry *new_entries = (MireDictEntry *)pal_realloc(
-        dict->entries, new_cap * (int64_t)sizeof(MireDictEntry));
-    if (!new_key || !new_val || !new_entries) return 0;
+    // The resize has to be all or nothing.
+    //
+    // The three blocks were grown one after the other with `realloc`, and a
+    // failure in the second or the third left the map with the pointers of
+    // the blocks that had already been moved: `realloc` gives the old block
+    // back when it cannot grow it, and it takes the old block away when it
+    // can. The map read memory that had been given back, and the block that
+    // had been moved was never freed.
+    //
+    // The new blocks are allocated first, the old ones are copied into them,
+    // and the old ones are released at the very end: a failure gives the map
+    // back exactly what it had, and the map is never left pointing into a
+    // block that is gone.
+    int64_t old_cap = dict->cap;
+    size_t key_bytes = (size_t)(old_cap * dict->key_size);
+    size_t value_bytes = (size_t)(old_cap * dict->value_size);
+    size_t entry_bytes = (size_t)(old_cap * (int64_t)sizeof(MireDictEntry));
+
+    uint8_t *new_key = (uint8_t *)rt_malloc((int64_t)(new_cap * dict->key_size));
+    uint8_t *new_val = (uint8_t *)rt_malloc((int64_t)(new_cap * dict->value_size));
+    MireDictEntry *new_entries = (MireDictEntry *)rt_malloc(
+        (int64_t)(new_cap * (int64_t)sizeof(MireDictEntry)));
+    if (!new_key || !new_val || !new_entries) {
+        free(new_key);
+        free(new_val);
+        free(new_entries);
+        return 0;
+    }
+
+    if (key_bytes) memcpy(new_key, dict->key_storage, key_bytes);
+    if (value_bytes) memcpy(new_val, dict->value_storage, value_bytes);
+    if (entry_bytes) memcpy(new_entries, dict->entries, entry_bytes);
+
+    free(dict->key_storage);
+    free(dict->value_storage);
+    free(dict->entries);
     dict->key_storage = new_key;
     dict->value_storage = new_val;
     dict->entries = new_entries;
@@ -238,8 +268,7 @@ int mire_maybe_grow_buckets(MireDict *dict) {
 
 int64_t mire_dict_find(MireDict *dict, int64_t key_i64, const void *key_ptr, uint64_t hash) {
     if (!dict || dict->bucket_cap <= 0) return -1;
-    int64_t bi = (int64_t)(hash % (uint64_t)dict->bucket_cap);
-    if (bi < 0) bi = -bi;
+    int64_t bi = mire_bucket_index(hash, dict->bucket_cap);
     int64_t idx = dict->buckets[bi];
     while (idx >= 0) {
         if (dict->entries[idx].hash == (int64_t)hash && mire_key_equals(dict, idx, key_i64, key_ptr))

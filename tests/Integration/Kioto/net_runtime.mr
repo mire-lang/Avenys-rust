@@ -1,5 +1,11 @@
 load kioto
 
+// The platform layer is written in Mire now, in the standard library. The
+// sockets and the listeners it keeps are handles, and a handle that is not
+// one is refused rather than mistaken for a descriptor.
+load mire::pal::socket
+load mire::pal::listener
+
 @[test]
 pub fn pal_net_udp_loopback: () :bool {
     set listener = net::listener::bind::udp(39125 :u16)
@@ -12,4 +18,21 @@ pub fn pal_net_udp_loopback: () :bool {
     net::socket::close(sender)
     net::listener::close(listener)
     return sent == 10 && received == 10 && strings::substr(buffer 0 10) == "avenys-udp"
+}
+
+@[test]
+pub fn pal_net_handles_validate_themselves: () :bool {
+    set buffer = strings::repeat("\0" 8) :str mut
+    set socket_send = socket::send(-1 "x" 1)
+    set socket_recv = socket::recv(-1 buffer 8)
+    set listener_send = listener::send(-1 "x" 1)
+    set listener_recv = listener::recv(-1 buffer 8)
+    set accepted = listener::accept(-1)
+    socket::close(-1)
+    listener::close(-1)
+    return socket_send < 0
+        && socket_recv < 0
+        && listener_send < 0
+        && listener_recv < 0
+        && accepted == 0
 }

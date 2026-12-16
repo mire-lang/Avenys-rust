@@ -663,6 +663,10 @@ fn collect_referenced_blobs(base_dir: &Path) -> Result<HashSet<String>> {
 pub struct IncrementalCache {
     cache_dir: PathBuf,
     settings: CacheSettings,
+    /// The security policy in force when the cache was opened. The keys of
+    /// the cached answers carry it: an answer under another policy is an
+    /// answer to another question.
+    policy: u64,
     // In-memory state (hot cache). Cold entries live as meta files on disk.
     files: HashMap<String, FileMeta>,
     analyses: HashMap<String, AnalysisMeta>,
@@ -695,6 +699,19 @@ impl IncrementalCache {
 
     pub fn load_with_settings(source_path: &Path, settings: CacheSettings) -> Result<Self> {
         let cache_dir = cache_file_path(source_path);
+        Self::load_with_settings_in(settings, &cache_dir)
+    }
+
+    /// Open a cache in the directory the caller names.
+    ///
+    /// `load_with_settings` resolves the directory from the source path and
+    /// from `MIRE_CACHE_DIR`, and the environment wins over the path. A
+    /// caller that owns the directory — a build that was given `--cache-dir`,
+    /// a test that wants a cache of its own — cannot use that constructor:
+    /// it would be handed the ambient directory instead of the one it asked
+    /// for. This constructor takes the directory as it is.
+    pub fn load_with_settings_in(settings: CacheSettings, cache_dir: &Path) -> Result<Self> {
+        let cache_dir = cache_dir.to_path_buf();
 
         // Validate the cache format/version and build the directory structure
         // under an exclusive init lock. See `init_cache` / `wait_for_cache_init`
@@ -718,7 +735,12 @@ impl IncrementalCache {
         let mut analyses = HashMap::new();
         let mut builds = HashMap::new();
         let mut mir_fns = HashMap::new();
-        let mut lru = LruMap::new(max_units);
+        // The order of the entries is not the limit itself: the limit is
+        // enforced by `enforce_capacity`, which removes the entries from the
+        // maps as well. An order that held only as many entries as the limit
+        // allows would drop entries on its own, and the maps would keep
+        // them: the cache would hold more than the limit says.
+        let mut lru = LruMap::new(order_capacity(max_units));
 
         load_file_metas(&cache_dir, &mut files, &mut lru);
         load_analysis_metas(&cache_dir, &mut analyses, &mut lru);
@@ -741,6 +763,7 @@ impl IncrementalCache {
         Ok(Self {
             cache_dir,
             settings,
+            policy: security_fingerprint(),
             files,
             analyses,
             builds,
@@ -750,6 +773,11 @@ impl IncrementalCache {
             needs_checkpoint: !records.is_empty(),
             wal_written: Vec::new(),
         })
+    }
+
+    /// The security policy in force when the cache was opened.
+    pub fn policy(&self) -> u64 {
+        self.policy
     }
 
     pub fn save(&mut self) -> Result<()> {
@@ -933,7 +961,7 @@ impl IncrementalCache {
         }
 
         let key = analysis_cache_key(source_path, source_hash, dep_fingerprint);
-        let latest_key = latest_analysis_key(source_path);
+        let latest_key = latest_analysis_key(source_path, self.policy);
         let units = analysis_units_for_program(program);
         let stored = StoredAnalysisPayload {
             outcome: StoredAnalysisOutcome::Success(StoredAnalyzedProgram {
@@ -1004,7 +1032,7 @@ impl IncrementalCache {
         }
 
         let key = analysis_cache_key(source_path, source_hash, dep_fingerprint);
-        let latest_key = latest_analysis_key(source_path);
+        let latest_key = latest_analysis_key(source_path, self.policy);
         let units = analysis_units_for_program(program);
         let stored = StoredAnalysisPayload {
             outcome: StoredAnalysisOutcome::Error(error.into()),
@@ -1076,7 +1104,7 @@ impl IncrementalCache {
         source_path: &Path,
         _source_hash: u64,
     ) -> Option<CachedAnalysisSnapshot> {
-        let key = latest_analysis_key(source_path);
+        let key = latest_analysis_key(source_path, self.policy);
         let meta = self.analyses.get(&key)?;
         let blob = read_blob(
             &self.cache_dir,
@@ -1244,25 +1272,67 @@ impl IncrementalCache {
 
     fn enforce_capacity(&mut self) {
         let max = self.settings.max_units.unwrap_or(usize::MAX);
-        let mut total =
-            self.files.len() + self.analyses.len() + self.builds.len() + self.mir_fns.len();
-        while total > max {
-            let Some(oldest_key) = self.lru.evict_one() else {
-                break;
-            };
-            if self.files.remove(&oldest_key).is_some()
-                || self.analyses.remove(&oldest_key).is_some()
-                || self.builds.remove(&oldest_key).is_some()
-                || self.mir_fns.remove(&oldest_key).is_some()
-            {
-                self.metrics.evictions += 1;
+        while self.entry_count() > max {
+            match self.lru.evict_one() {
+                Some(oldest_key) => {
+                    // The key may name an entry that was already removed
+                    // from the maps: the order and the maps do not always
+                    // hold the same entries. The count tells the truth, so
+                    // the loop keeps going either way.
+                    self.remove_entry(&oldest_key);
+                }
+                None => {
+                    // The order holds at most as many entries as the order
+                    // can carry, so a cache that holds more has entries the
+                    // order never saw: they are pruned here, oldest first.
+                    if !self.prune_oldest_without_order() {
+                        break;
+                    }
+                }
             }
-            let new_total =
-                self.files.len() + self.analyses.len() + self.builds.len() + self.mir_fns.len();
-            if new_total >= total {
-                break;
-            }
-            total = new_total;
+        }
+    }
+
+    /// The number of entries the cache holds.
+    fn entry_count(&self) -> usize {
+        self.files.len() + self.analyses.len() + self.builds.len() + self.mir_fns.len()
+    }
+
+    /// Remove an entry from every map of the cache.
+    fn remove_entry(&mut self, key: &str) -> bool {
+        let removed = self.files.remove(key).is_some()
+            || self.analyses.remove(key).is_some()
+            || self.builds.remove(key).is_some()
+            || self.mir_fns.remove(key).is_some();
+        if removed {
+            self.metrics.evictions += 1;
+        }
+        removed
+    }
+
+    /// Prune the oldest entry the order of the cache does not know.
+    ///
+    /// The order holds at most as many entries as it can carry, and the
+    /// limit of the cache may be lower than that: a cache that was loaded
+    /// from disk with more entries than the limit has entries the order
+    /// never saw. They are pruned here, the oldest first.
+    fn prune_oldest_without_order(&mut self) -> bool {
+        let mut oldest: Option<(u64, String)> = None;
+        for (key, meta) in &self.files {
+            oldest = older_entry(oldest, meta.last_access_ms, key);
+        }
+        for (key, meta) in &self.analyses {
+            oldest = older_entry(oldest, meta.created_ms, key);
+        }
+        for (key, meta) in &self.builds {
+            oldest = older_entry(oldest, meta.last_access_ms, key);
+        }
+        for (key, meta) in &self.mir_fns {
+            oldest = older_entry(oldest, meta.last_access_ms, key);
+        }
+        match oldest {
+            Some((_, key)) => self.remove_entry(&key),
+            None => false,
         }
     }
 
@@ -1289,7 +1359,7 @@ impl IncrementalCache {
         source_path: &Path,
         _source_hash: u64,
     ) -> Option<Vec<AnalysisUnitMetadata>> {
-        let key = latest_analysis_key(source_path);
+        let key = latest_analysis_key(source_path, self.policy);
         let meta = self.analyses.get(&key)?;
         let blob = read_blob(
             &self.cache_dir,
@@ -1302,6 +1372,24 @@ impl IncrementalCache {
 }
 
 // ── Helper functions ────────────────────────────────────────────────────
+
+/// How many entries the order of the cache can carry.
+///
+/// The order is not the limit of the cache: the limit is enforced by
+/// `enforce_capacity`, which removes the entries from the maps as well. The
+/// order carries more entries than the limit so that it never drops one on
+/// its own and leaves the maps holding an entry nobody can prune.
+fn order_capacity(max_units: usize) -> usize {
+    max_units.saturating_mul(2).saturating_add(64)
+}
+
+/// The older of two entries, by the time they were written.
+fn older_entry(current: Option<(u64, String)>, timestamp: u64, key: &str) -> Option<(u64, String)> {
+    match current {
+        Some((oldest, _)) if oldest <= timestamp => current,
+        _ => Some((timestamp, key.to_string())),
+    }
+}
 
 fn load_file_metas(
     base_dir: &Path,

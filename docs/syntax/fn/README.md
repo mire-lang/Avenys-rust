@@ -1,4 +1,4 @@
-// Functions
+# Functions
 
 ## Declaration
 
@@ -24,30 +24,19 @@ pub fn greet: () {
 - Return type after `:`, `()` or omitted for unit
 - Parameters: `name :type` separated by spaces (commas tolerated)
 
-## Calls
+## Arguments
 
 ```mire
-set result = add(5 3)      // Idiomatic: space-separated
-set result = add(5, 3)     // Commas also accepted
+fn add: (a :i64, b :i64) :i64 { return a + b }
+
+set sum_spaced = add(5 3)      // Idiomatic: space-separated
+set sum_comma = add(5, 3)      // Commas also accepted
 ```
 
 - Arguments separated by spaces (commas parsed but not required)
 - No parentheses for zero-arg: `fn_name()` not `fn_name`
-
-## Named Arguments
-
-```mire
-pub fn greet: (name :str, age :i64) {
-    dasu("Hello {name}, age {age}")
-}
-
-greet(name: "Alice" age: 30)   // Order independent
-greet(age: 30 name: "Bob")
-```
-
-- `param_name: value` syntax
-- Can be in any order
-- All arguments must be named if any are
+- There is no named-argument form: `greet(name: "Alice" age: 30)` is a syntax
+  error. The values are passed in the order the parameters were declared
 
 ## Return
 
@@ -72,11 +61,13 @@ pub fn add: (a :i64, b :i64) :i64 {
 ## Methods (Instance Functions)
 
 ```mire
+load mire::runtime::math
+
 struct Point { x :i64, y :i64 }
 
 impl Point {
     pub fn dist: (self) :f64 {
-        return sqrt((self.x * self.x + self.y * self.y) :f64)
+        return runtime::math::sqrt((self.x * self.x + self.y * self.y) :f64)
     }
     
     pub fn translate: (self dx :i64 dy :i64) {
@@ -90,9 +81,39 @@ impl Point {
 - First parameter is `self` (owned), `&self`, or `&mut self`
 - Called as `point.dist()`, `point.translate(1 2)`
 
+### The Mutable Receiver
+
+A method that writes to the object it is called on says so with `self mut`:
+
+```mire
+struct Counter { value :i64 }
+
+impl Counter {
+    pub fn bump: (self mut) :i64 {
+        set self.value = self.value + 1
+        return self.value
+    }
+}
+
+pub fn main: () {
+    set c = Counter(0)
+    set n = c.bump()
+}
+```
+
+- The receiver of a method is a pointer to the object, so `self mut` says
+  what the method may do with it, not how it is passed
+- The declaration of a skill says the same: a skill whose method writes to
+  the receiver declares `fn next: (self mut) :maybe[Item]`, and an
+  implementation that does not match it is rejected
+- The marker is only allowed on the receiver, and only on the first
+  parameter
+
 ## Static / Associated Functions
 
 ```mire
+struct Point { x :i64, y :i64 }
+
 impl Point {
     pub fn new: (x :i64, y :i64) :Point {
         return Point(x, y)
@@ -103,8 +124,10 @@ impl Point {
     }
 }
 
-set p = Point::new(3, 4)
-set o = Point::origin()
+pub fn main: () {
+    set p = Point::new(3, 4)
+    set o = Point::origin()
+}
 ```
 
 - No `self` parameter
@@ -113,33 +136,76 @@ set o = Point::origin()
 
 ## Nested Functions
 
-```mire
+A function declaration inside the body of another function is not supported:
+the inner name does not resolve, and a call to it is rejected with
+`Unknown function 'inner'`:
+
+```mire no-check
 pub fn outer: (x :i64) :i64 {
     pub fn inner: (y :i64) :i64 {
-        return x + y  // Captures x from outer scope
+        return x + y
     }
     return inner(10)
 }
 ```
 
-- Functions can be defined inside other functions
-- **Flattening pass** promotes to top-level as `outer::inner`
-- Visibility (`pub`/`fn`) preserved
-- Captured variables become implicit parameters
+- A helper belongs next to the function that uses it, at the top level
+- What a closure captures is a different matter, and that is supported; the
+  limitation is the declaration itself
+- A function of another module is reached through `load` and its namespace
 
-## Function Pointers / First-Class Functions
+## Closure Values (First-Class Functions)
+
+A closure is a value: it can be stored in a variable, passed to a function and
+called there. The type of a closure is written `fn(param_types) :return_type`:
 
 ```mire
-set f = add  // Function value (type: fn(i64 i64) :i64)
+// The type of a parameter
+pub fn apply: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
+}
 
-pub fn apply: (f fn(i64 i64) :i64, a :i64, b :i64) :i64 {
-    return f(a b)  // Call via function value
+// A closure literal is a value of that type
+set add = (a :i64, b :i64) => a + b
+set result = apply(add, 2, 3)   // 5
+```
+
+- The type is `fn(param_types) :return_type`; the parameter types are
+  separated by spaces or by commas
+- The type goes after the `:` of a parameter: `operation :fn(i64 i64) :i64`
+- A closure literal — `(a :i64, b :i64) => a + b` — is the value of that type
+- The callee calls it with the ordinary call syntax: `operation(left, right)`
+- A closure keeps the environment it captured, so the value that crosses the
+  boundary is a function pointer together with that environment
+
+### Function Names Are Values Too
+
+A plain function name is a function value as well. It is a closure with an
+empty environment: the signature comes from the declaration, so the value can
+be stored, handed to another function and called like any other closure.
+
+```mire
+pub fn apply: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
+}
+
+fn add: (a :i64, b :i64) :i64 {
+    return a + b
+}
+
+pub fn main: () {
+    set operation = add        // a function value
+    dasu(operation(2 3))       // 5
+    dasu(apply(add 2 3))       // 5 — handed to another function
 }
 ```
 
-- Function names usable as values
-- Type: `fn(param_types) :return_type`
-- Passed to higher-order functions (`vec::map`, etc.)
+- The value carries the declared signature, so a call through it is checked
+  like any other call
+- A generic function has no single signature yet, so it cannot be used as a
+  value: `set f = identity` is rejected
+- An `extern fn` has no environment pointer, so it cannot be used as a value
+  either
 
 ## Generic Functions
 

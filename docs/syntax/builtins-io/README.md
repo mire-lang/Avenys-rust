@@ -1,4 +1,4 @@
-// Built-in I/O Primitives
+# Built-in I/O Primitives
 
 ## dasu (Print)
 
@@ -10,8 +10,11 @@ dasu("Hello World")
 set name = "Alice"
 dasu("Hello {name}!")
 
-// Multiple values
-dasu("x={x}, y={y}, sum={x+y}")
+// Multiple values: bind each expression to a name first
+set x = 1
+set y = 2
+set sum = x + y
+dasu("x={x}, y={y}, sum={sum}")
 
 // No newline by default
 dasu("Line 1")
@@ -42,79 +45,96 @@ dasu("You entered: {input}")
 ## proc::run::output (Capture Command)
 
 ```mire
-set result = proc::run::output("echo" ["hello"])
+load kioto
+
+set result = proc::run::output("echo", ["hello"])
 dasu(result)  // "hello\n"
 ```
 
 - `proc::run::output(cmd, args) :str`
 - argv-safe, NO shell
 - Returns stdout as string
-- Stderr not captured (use `output_cwd` for merge)
+- Stderr not captured (use `output::cwd` for merge)
 
 ## proc::run::spawn (Async Process)
 
 ```mire
-set proc = proc::run::spawn("sleep" ["10"])
-proc::wait(proc)
+load kioto
+
+set exit = proc::run::spawn("true", [] :vec[str])
+// exit is the code the command returned
 ```
 
-- `proc::run::spawn(cmd, args) :Process`
-- Non-blocking spawn
-- Use `proc::wait` to synchronize
+- `proc::run::spawn(cmd, args) :i64`
+- Runs the command to completion without capturing its output, and returns its
+  exit code
+- For a handle whose streams can be read, use `proc::run::create` and
+  `proc::wait`
 
-## proc::run::shell (Explicit Shell)
+## Explicit Shell
 
 ```mire
-set result = proc::run::shell("echo hello | grep hello")
+load kioto
+
+set result = proc::run::output("/bin/sh", ["-c", "echo hello | grep hello"])
 ```
 
-- `proc::run::shell(cmd :str) :str`
-- **Explicit shell escape hatch** - name signals intent
-- Uses `/bin/sh -c`
+- There is no `shell` helper: the explicit shell is `/bin/sh -c`, written out
+  through `proc::run::output`
+- The name of the binary makes the intent visible at the call site
 - Use sparingly (security)
 
-## proc::run::output_cwd (With Working Dir)
+## proc::run::output::cwd (With Working Dir)
 
 ```mire
-set result = proc::run::output_cwd("git" ["status"] "/path/to/repo" true)
+load kioto
+
+set result = proc::run::output::cwd("git", ["status"], "/path/to/repo", true)
 ```
 
-- `proc::run::output_cwd(cmd, args, cwd, merge_err) :str`
+- `proc::run::output::cwd(cmd, args, cwd, merge_err) :str`
 - `cwd` - working directory (optional)
 - `merge_err` - merge stderr into stdout
 
-## proc::run::last_exit (Exit Code)
+## proc::run::last::exit (Exit Code)
 
 ```mire
-proc::run::output("false" [])
-set code = proc::run::last_exit()  // 1
+load kioto
+
+proc::run::output("false", [] :vec[str])
+set code = proc::run::last::exit()  // 1
 ```
 
-- `proc::run::last_exit() :i64`
+- `proc::run::last::exit() :i64`
 - Returns exit code of last `proc::run::*` call
 - Only valid immediately after
 
-## proc::run::read_line (TTY Input)
+## proc::run::read::line (TTY Input)
 
 ```mire
-set answer = proc::run::read_line()  // "y" or "n"
+load kioto
+
+set answer = proc::run::read::line()  // "y" or "n"
 ```
 
-- `proc::run::read_line() :str`
+- `proc::run::read::line() :str`
 - Reads from `/dev/tty` directly
 - Returns `"y"` in non-interactive contexts
 
 ## Channel I/O
 
 ```mire
+load kioto
+
 // Create channel
 set ch = async::channel::create()
 
 // Send
-async::channel::send(ch, "message")
+set sent = async::channel::send(ch, "message")
 
-// Receive
-set msg = async::channel::recv(ch, buf, cap)
+// Receive into a buffer that has room
+set buf = strings::repeat("\0", 16) :str mut
+set msg = async::channel::recv(ch, buf, 16)
 
 // Close
 async::channel::close(ch)
@@ -123,42 +143,55 @@ async::channel::close(ch)
 ## File I/O (via fs module)
 
 ```mire
-load kioto::fs
+load kioto
 
-// Read entire file
+// Read the whole file
 set content = fs::read("file.txt")
 
-// Write file
+// Write the file
 fs::write("file.txt", "content")
 
-// Append
-fs::append("file.txt", "more")
-
-// Binary
-set bytes = fs::read_bytes("file.bin")
-fs::write_bytes("file.bin", bytes)
+// Open a handle for a file under a root
+set root = fs::root::open(".")
+set handle = fs::file::open::create(root, "file.txt")
 ```
+
+- The content of a file is a string, and the reads are binary safe
+- There is no separate "bytes" call: a file is read with `fs::read` and
+  written with `fs::write`
+- `fs::file::open::*` gives a handle that is read or written in pieces, and it
+  takes the root the path is resolved against
+- `fs::open::create` / `fs::open::append` are the **flag constants** of the
+  open calls, not file handles
 
 ## Stdio Channels
 
 ```mire
-load kioto::proc
+load kioto
 
-set proc = proc::create("cat" [])
-set stdin = proc::stdin(proc)
-set stdout = proc::stdout(proc)
-set stderr = proc::stderr(proc)
+// Start a process; the i32 is the argc of the child's argv
+set child = proc::run::create("cat", [] :vec[str], 1 :i32, 0, 0, 0)
 
-// Write to stdin
-proc::write(stdin, "input")
-
-// Read from stdout
-set output = proc::read(stdout)
+// Wait for it and read the exit code
+set code = proc::wait(child)
 ```
+
+- `proc::run::create` hands back a `Process`; `proc::wait` waits for it and
+  returns the exit code
+- The streams of a process are read with `proc::stream::input`,
+  `proc::stream::output` and `proc::stream::error`, each of which takes the
+  process handle
 
 ## Printing Patterns
 
 ```mire
+load mire::str
+
+set result = "done"
+set x = 42
+set y = 3.5
+set flag = true
+
 // Simple
 dasu("Done")
 
@@ -169,9 +202,9 @@ dasu("Result: {result}")
 dasu("Line 1\nLine 2")
 
 // Formatted numbers
-dasu("Value: " + strings::from_i64(x))
-dasu("Value: " + strings::from_f64(y))
-dasu("Flag: " + strings::from_bool(flag))
+dasu("Value: " + str::from::i64(x))
+dasu("Value: " + str::from::f64(y))
+dasu("Flag: " + str::from::bool(flag))
 ```
 
 ## Key Points
@@ -181,4 +214,4 @@ dasu("Flag: " + strings::from_bool(flag))
 3. **Interpolation only** - `{var}`, not `{expr}`
 4. **`ireru` for input** - blocking line read
 5. **proc::run::output for commands** - argv-safe, no shell
-6. **Shell is explicit** - `proc::run::shell` name signals danger
+6. **Shell is explicit** - write `/bin/sh -c` through `proc::run::output`

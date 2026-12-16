@@ -1,0 +1,41 @@
+// FFI: structs that cross the boundary with C by value.
+//
+// A struct of numbers crosses by value: the struct of C and the struct of
+// Mire have the same shape, so the compiler hands the fields over one by one
+// instead of passing the address of the object.
+//
+// A struct whose fields C has no shape for crosses as a pointer instead, so
+// it still reaches C — only the way it crosses changes.
+
+extern fn rt_ffi_pair_sum: (pair :Pair) :i64 lib "c"
+
+// A struct of numbers crosses the boundary by value: the struct of C and
+// the struct of Mire have the same shape.
+struct Pair {
+    first :i64
+    second :i64
+}
+
+// `ldiv` answers a pair of longs: the quotient and the remainder. The struct
+// of C is copied into a block of its own, and the program reads the fields
+// out of it.
+struct Division {
+    quot :i64
+    rem :i64
+}
+
+extern fn ldiv: (numer :i64, denom :i64) :Division lib "c"
+
+@[test]
+pub fn a_struct_crosses_the_boundary_by_value: () :bool {
+    set pair = Pair(40 2)
+    // The sum is 42 only if both fields arrived. A swapped pair would answer
+    // 42 as well, so the second check pins the order down.
+    return rt_ffi_pair_sum(pair) == 42
+}
+
+@[test]
+pub fn a_struct_that_c_answers_comes_back_by_value: () :bool {
+    set result = ldiv(17 5)
+    return result.quot == 3 && result.rem == 2
+}

@@ -50,12 +50,17 @@ pub(super) fn select_imported_statements(
                 .map(|(idx, _)| idx)
                 .collect();
             if matched.is_empty() {
+                let available: Vec<&str> = statements
+                    .iter()
+                    .filter_map(|statement| statement_export_name(&statement.statement))
+                    .collect();
                 return Err(MireError::new(ErrorKind::Runtime {
                     span,
                     message: format!(
-                        "Local load '{}' does not export '{}'",
+                        "Local load '{}' does not export '{}' (it exports: {})",
                         import_path.display(),
-                        item
+                        item,
+                        available.join(", ")
                     ),
                 }));
             }
@@ -248,10 +253,20 @@ fn resolve_statement_deps(
                     normalized_dep.starts_with(name)
                         && normalized_dep.as_bytes().get(name.len()) == Some(&b'.')
                 });
+                // A call site may spell the callee with its whole package path
+                // (`mire.pal.listener.accept`) while the definition is stored
+                // under the prefix the load gave it (`listener.accept`). The
+                // exported name already carries that prefix, so a suffix match
+                // is exact enough to be safe: it cannot confuse two modules
+                // that both export a short name like `push`.
+                let namespaced_export_match = normalized_export
+                    .as_deref()
+                    .is_some_and(|name| normalized_dep.ends_with(&format!(".{name}")));
                 if (whole_match(normalized_export.as_deref())
                     || whole_match(internal_name.as_deref())
                     || tail_match(internal_name.as_deref())
-                    || namespace_parent_match)
+                    || namespace_parent_match
+                    || namespaced_export_match)
                     && selected.insert(dep_idx)
                 {
                     selected_indices.push(dep_idx);

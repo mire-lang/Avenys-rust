@@ -29,6 +29,9 @@ tests/loads/bin/
 .branch
 TODO.md
 owl.lock
+# The scratch files of a session: the programs that were written to try
+# something out, and that are not part of the package
+scratch/
 # Generated `mire test --log` transcripts and fixtures
 tests/log/
 

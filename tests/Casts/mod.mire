@@ -1,0 +1,39 @@
+// `as` is the explicit cast. It is the only form that may lose information;
+// a plain type ascription still refuses a lossy conversion.
+
+@[test]
+pub fn float_to_integer_truncates_toward_zero: () :bool {
+    set positive = 3.9 as i64
+    set negative = -3.9 as i64
+    return positive == 3 && negative == -3
+}
+
+@[test]
+pub fn integer_to_float_is_exact_for_small_values: () :bool {
+    set value = 42 as f64
+    return value == 42.0
+}
+
+@[test]
+pub fn cast_between_integer_widths_truncates: () :bool {
+    set value = 258 as i8
+    return value == 2
+}
+
+@[test]
+pub fn cast_from_char_reads_the_code_point: () :bool {
+    set code = 'A' as i64
+    return code == 65
+}
+
+@[test]
+pub fn cast_binds_to_the_operand: () :bool {
+    set value = 1 + 2.9 as i64
+    return value == 3
+}
+
+@[test]
+pub fn cast_round_trips_through_the_narrower_float: () :bool {
+    set value = 0.5 as f32
+    return value as f64 == 0.5
+}

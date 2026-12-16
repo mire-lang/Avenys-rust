@@ -1,0 +1,25 @@
+// A method of a generic type is monomorphized for the instantiation it is
+// called on: the same `impl` block serves `Box[i64]` and `Box[str]`, and each
+// receiver keeps the concrete type of its own field.
+
+pub struct Box[T] {
+    value :T
+}
+
+impl[T] Box[T] {
+    pub fn get: (self) :T {
+        return self.value
+    }
+}
+
+@[test]
+pub fn generic_impl_method_on_int: () :bool {
+    set b = Box[i64](42)
+    return b.get() == 42
+}
+
+@[test]
+pub fn generic_impl_method_on_str: () :bool {
+    set b = Box[str]("mire")
+    return b.get() == "mire"
+}

@@ -2,15 +2,21 @@ mod typeck_check_expression;
 mod typeck_closures;
 mod typeck_enums;
 mod typeck_expressions;
+mod typeck_ffi;
 mod typeck_generics;
+mod typeck_iteration;
+mod typeck_override;
 mod typeck_resolve;
 mod typeck_returns;
 mod typeck_scope;
 mod typeck_signatures;
+mod typeck_skill_generics;
 mod typeck_statements;
+mod typeck_threads;
 mod typeck_type_parsing;
 mod typeck_types;
 mod typeck_validate;
+mod typeck_visibility;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,8 +31,8 @@ use crate::error::{MireError, Result, type_error_at_span, type_error_code_at_spa
 use crate::incremental::analysis_unit_key;
 use crate::parser::ast::{
     AssignmentTarget, DataType, Expression, Identifier, Literal, Program, Statement, TraitMethodSig,
+    Visibility,
 };
-
 #[cfg(test)]
 #[path = "typeck_tests.rs"]
 mod tests;
@@ -43,6 +49,9 @@ struct ClassFieldSig {
     name: String,
     data_type: DataType,
     has_default: bool,
+    /// Who sees the field: every module, or only the one that declares the
+    /// type. A field that says nothing is private.
+    visibility: Visibility,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +60,9 @@ struct ClassSig {
     type_param_bounds: Vec<(String, Vec<String>)>,
     parent: Option<String>,
     fields: Vec<ClassFieldSig>,
+    /// The file the type was declared in. A private field is visible from
+    /// that file only.
+    origin: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,7 +75,11 @@ struct EnumVariantSig {
 
 #[derive(Debug, Clone)]
 struct TraitSig {
+    /// The type arguments of the skill: `skill Iterable[Item]`.
+    type_params: Vec<String>,
     methods: Vec<TraitMethodSig>,
+    /// The skill this one extends: `skill Detailed super Describable`.
+    parent: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +152,7 @@ struct TypeChecker {
     function_alias_scopes: Vec<HashMap<String, String>>,
     function_value_sig_scopes: Vec<HashMap<String, FunctionSig>>,
     functions: HashMap<String, FunctionSig>,
+    function_origins: HashMap<String, String>,
     function_return_signatures: HashMap<String, FunctionSig>,
     classes: HashMap<String, ClassSig>,
     enum_variants: HashMap<String, EnumVariantSig>,
@@ -145,6 +162,9 @@ struct TypeChecker {
     return_type_stack: Vec<DataType>,
     impl_self_type: Option<DataType>,
     impl_self_name: Option<String>,
+    /// The skill of the implementation being checked, when the implementation
+    /// is of a skill (`impl Printable for Point`).
+    impl_trait_name: Option<String>,
     impl_type_params: Vec<String>,
     current_function_type_params: Vec<String>,
     current_function_type_bounds: Vec<(String, Vec<String>)>,
@@ -164,10 +184,70 @@ struct TypeChecker {
     allowed_builtins: Option<HashSet<String>>,
     security_config: Option<SecurityConfig>,
     extern_fn_names: HashSet<String>,
+    /// The `extern fn` declarations of the program. An extern function has no
+    /// environment pointer, so it cannot be carried by a function value.
+    extern_declared_fns: HashSet<String>,
     constant_scopes: Vec<HashSet<String>>,
 }
 
 impl TypeChecker {
+    /// The skills of the language items.
+    ///
+    /// An operator is the call of a method of a skill, and the skills of the
+    /// operators are known to the compiler. A program may implement one of
+    /// them for its own types without declaring the skill first, which is
+    /// what makes `impl Add for Point` enough to give `Point` an addition.
+    ///
+    /// The other operand and the result are written without a type: the
+    /// implementation of the skill fixes them to the type that implements it,
+    /// the way `Self` does in the other languages.
+    fn lang_item_skills() -> HashMap<String, TraitSig> {
+        let mut skills = HashMap::new();
+        for (skill, method) in crate::types::lang_items::LANG_ITEM_SKILLS {
+            skills.insert(
+                (*skill).to_string(),
+                TraitSig {
+                    type_params: Vec::new(),
+                    methods: vec![TraitMethodSig {
+                        name: (*method).to_string(),
+                        params: vec![
+                            ("self".to_string(), DataType::Unknown),
+                            ("other".to_string(), DataType::Unknown),
+                        ],
+                        return_type: DataType::Unknown,
+                    }],
+                    parent: None,
+                },
+            );
+        }
+        skills
+    }
+
+    /// The skills of iteration: `Iterator` and `Iterable`.
+    ///
+    /// The compiler knows them, the way it knows the skills of the operators,
+    /// so a program does not declare them before implementing them. The type
+    /// argument of both is the item the iteration yields.
+    ///
+    /// `Iterator` advances a cursor: `next` takes the cursor mutably and
+    /// answers `some(item)` while there is an item left, and `none` when the
+    /// cursor is exhausted. `Iterable` hands out a cursor: `iter` takes the
+    /// collection by itself and answers the cursor.
+    fn iteration_skills() -> HashMap<String, TraitSig> {
+        let mut skills = HashMap::new();
+        for (skill, methods) in crate::types::iteration::iteration_skills() {
+            skills.insert(
+                skill.to_string(),
+                TraitSig {
+                    type_params: vec![crate::types::iteration::ITEM.to_string()],
+                    methods,
+                    parent: None,
+                },
+            );
+        }
+        skills
+    }
+
     fn new(source: &str) -> Self {
         let mut ctx = Self {
             scopes: vec![HashMap::new()],
@@ -176,15 +256,21 @@ impl TypeChecker {
             function_alias_scopes: vec![HashMap::new()],
             function_value_sig_scopes: vec![HashMap::new()],
             functions: HashMap::new(),
+            function_origins: HashMap::new(),
             function_return_signatures: HashMap::new(),
             classes: HashMap::new(),
             enum_variants: HashMap::new(),
-            traits: HashMap::new(),
+            traits: {
+                let mut skills = Self::lang_item_skills();
+                skills.extend(Self::iteration_skills());
+                skills
+            },
             impl_traits: HashMap::new(),
             builtin_returns: crate::builtins::default_builtin_returns(),
             return_type_stack: Vec::new(),
             impl_self_type: None,
             impl_self_name: None,
+            impl_trait_name: None,
             impl_type_params: Vec::new(),
             current_function_type_params: Vec::new(),
             current_function_type_bounds: Vec::new(),
@@ -204,34 +290,40 @@ impl TypeChecker {
             allowed_builtins: Self::load_allowed_builtins(),
             security_config: Self::load_security_config(),
             extern_fn_names: HashSet::new(),
+            extern_declared_fns: HashSet::new(),
             constant_scopes: vec![HashSet::new()],
         };
         // PAL panic functions are always available without requiring
         // `load mire::aux::pal`. They are used by the compiler for unreachable
         // code paths and by test infrastructure.
-        ctx.functions.insert(
-            "pal.assert_fail".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![DataType::Str],
-                return_type: DataType::None,
-            },
-        );
-        ctx.functions.insert(
-            "pal.panic_loc".to_string(),
-            FunctionSig {
-                type_params: Vec::new(),
-                type_param_bounds: Vec::new(),
-                params: vec![
-                    DataType::Str,
-                    DataType::I64,
-                    DataType::I64,
-                    DataType::Str,
-                ],
-                return_type: DataType::None,
-            },
-        );
+        //
+        // The names are the canonical ones: the platform layer lives in Mire
+        // under `mire::aux::pal`, and a macro that reaches for the panic hook
+        // names it by that path. The short spelling is the one the module
+        // answers under when it keeps the `pal` namespace, so both are
+        // registered.
+        for name in ["pal.assert.fail", "mire.aux.pal.assert.fail"] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![DataType::Str],
+                    return_type: DataType::None,
+                },
+            );
+        }
+        for name in ["pal.panic.loc", "mire.aux.pal.panic.loc"] {
+            ctx.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![DataType::Str, DataType::I64, DataType::I64, DataType::Str],
+                    return_type: DataType::None,
+                },
+            );
+        }
         ctx
     }
 
@@ -315,6 +407,11 @@ impl TypeChecker {
     }
 
     /// Check if a macro name is allowed in strict mode.
+    ///
+    /// The allowlist names a macro the way the manifest spells it, and a
+    /// hierarchical name is spelled with `::` there (`assert::eq`), while the
+    /// call site arrives in the dotted form the tables carry (`assert.eq`).
+    /// Both sides are canonicalized before they are compared.
     fn is_macro_allowed(&self, name: &str) -> bool {
         let config = match &self.security_config {
             Some(c) => c,
@@ -326,7 +423,7 @@ impl TypeChecker {
         if config.macros.is_empty() {
             return false;
         }
-        config.macros.iter().any(|allowed| allowed == name)
+        macro_is_allowed(&config.macros, name)
     }
 
     /// Check if `unsafe` is allowed in strict mode.
@@ -354,11 +451,40 @@ impl TypeChecker {
                 Statement::Function {
                     name, attributes, ..
                 } if attributes.iter().any(|a| a.name == "macro!") => {
-                    self.macro_names.insert(name.clone());
+                    // The declaration may use the hierarchical separator
+                    // (`pub fn assert::eq`), while a call site arrives dotted
+                    // (`assert::eq!(...)`).
+                    self.macro_names.insert(crate::canonical_fn_name(name));
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Remember which file a function was declared in.
+    ///
+    /// The file of the callee is what tells a call into an imported module
+    /// apart from a call a module makes into itself.
+    pub(super) fn record_function_origin(&mut self, key: &str, index: usize) {
+        if let Some(origin) = self.statement_origins.get(index) {
+            self.function_origins
+                .insert(key.to_string(), origin.clone());
+        }
+    }
+
+    /// Whether a call names a function of the file the call is written in.
+    ///
+    /// A module that calls a group of its own writes the group's name, and
+    /// the loader gives that call the module's namespace — the same
+    /// namespace a call from outside the module would use. The file the
+    /// callee was declared in is what tells the two apart.
+    pub(super) fn call_stays_inside_its_file(&self, name: &str) -> bool {
+        let Some(current) = self.current_filename.as_ref() else {
+            return false;
+        };
+        self.function_origins
+            .get(&canonical_fn_name(name))
+            .is_some_and(|origin| origin == current)
     }
 
     fn collect_global_bindings(&mut self, statements: &[Statement], statement_mask: &[bool]) {
@@ -523,6 +649,12 @@ impl TypeChecker {
                 is_constant,
                 ..
             } => self.check_let_statement(name, data_type, value, *is_mutable, *is_constant),
+            Statement::LetTuple {
+                names,
+                value,
+                is_mutable,
+                ..
+            } => self.check_let_tuple_statement(names, value, *is_mutable),
             Statement::Assignment { target, value, .. } => {
                 self.check_assignment_statement(target, value)
             }
@@ -644,7 +776,13 @@ impl TypeChecker {
                 }
                 Ok(())
             }
-            Statement::ExternFunction { name, lib_name, .. } => {
+            Statement::ExternFunction {
+                name,
+                lib_name,
+                params,
+                return_type,
+                ..
+            } => {
                 self.extern_fn_names.insert(canonical_fn_name(name));
                 if !self.is_extern_allowed(name) {
                     return Err(type_error_code_at_span(
@@ -660,6 +798,11 @@ impl TypeChecker {
                         format!("extern lib '{lib_name}' is not allowed in [security].extern_libs"),
                     ));
                 }
+                // The types of a function of C have a shape in C: a number,
+                // a pointer, or a struct of numbers.
+                let param_types: Vec<DataType> =
+                    params.iter().map(|(_, data_type)| data_type.clone()).collect();
+                self.check_extern_signature(name, &param_types, return_type)?;
                 Ok(())
             }
             Statement::Enum { .. } | Statement::Module { .. } => Ok(()),
@@ -672,4 +815,36 @@ impl TypeChecker {
 
 fn type_error(line: usize, column: usize, message: String) -> MireError {
     crate::error::type_error(line, column, message)
+}
+
+/// Whether an allowlist of macro names covers a macro.
+///
+/// The allowlist is written the way a manifest spells a macro, and a
+/// hierarchical name is spelled with `::` there (`assert::eq`), while the
+/// call site arrives in the dotted form the tables carry (`assert.eq`). Both
+/// sides are canonicalized before they are compared.
+fn macro_is_allowed(allowlist: &[String], name: &str) -> bool {
+    let wanted = canonical_fn_name(name);
+    allowlist
+        .iter()
+        .any(|allowed| canonical_fn_name(allowed) == wanted)
+}
+
+#[cfg(test)]
+mod macro_allowlist_tests {
+    use super::macro_is_allowed;
+
+    #[test]
+    fn a_hierarchical_macro_is_allowed_by_its_manifest_spelling() {
+        let allowlist = vec!["assert".to_string(), "assert::eq".to_string()];
+        assert!(macro_is_allowed(&allowlist, "assert.eq"));
+        assert!(macro_is_allowed(&allowlist, "assert"));
+    }
+
+    #[test]
+    fn a_macro_outside_the_allowlist_is_not_allowed() {
+        let allowlist = vec!["assert::eq".to_string()];
+        assert!(!macro_is_allowed(&allowlist, "assert.ne"));
+        assert!(!macro_is_allowed(&allowlist, "dbg"));
+    }
 }

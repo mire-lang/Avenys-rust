@@ -58,6 +58,10 @@ pub fn check_program_partial_with_origins(
 #[derive(Debug, Clone, Default)]
 struct BindingState {
     is_moved: bool,
+    /// The binding holds a `box[T]`. Leaving the scope releases it, so the
+    /// automatic drop glue has to check that nothing borrowed it first — the
+    /// same check an explicit `drop::` makes (E0011).
+    is_box: bool,
     immutable_borrows: usize,
     mutable_borrow: bool,
     ref_targets: Vec<ReferenceBinding>,
@@ -207,11 +211,20 @@ impl<'a> BorrowChecker<'a> {
 
     fn check_statement_inner(&mut self, statement: &Statement) -> Result<()> {
         match statement {
-            Statement::Let { name, value, .. } => {
+            Statement::Let {
+                name,
+                data_type,
+                value,
+                ..
+            } => {
                 if let Some(value) = value {
                     self.check_expression(value)?;
+                    // A value with a single owner is moved into the new
+                    // binding: the old binding does not own it any more.
+                    self.mark_moved_source(value, data_type)?;
                 }
                 let mut state = BindingState::default();
+                state.is_box = Self::binding_holds_box(data_type, value.as_ref());
                 if let Some(value) = value {
                     let targets = self.collect_ref_targets(value);
                     for target in &targets {
@@ -222,21 +235,56 @@ impl<'a> BorrowChecker<'a> {
                 }
                 self.insert_binding(name.clone(), state);
             }
-            Statement::Assignment { target, value, .. } => {
-                let binding_target = assignment_binding_target(target);
-                self.ensure_can_write(&binding_target)?;
-                if let AssignmentTarget::Index { target, index } = target {
-                    self.check_expression(target)?;
-                    self.check_expression(index)?;
-                }
+            Statement::LetTuple { names, value, .. } => {
                 self.check_expression(value)?;
-                if matches!(target, AssignmentTarget::Variable(name) if name == &binding_target) {
-                    let targets = self.collect_ref_targets(value);
-                    self.rebind_reference_targets(&binding_target, targets.clone())?;
-                    self.promote_temporary_borrows(&targets);
+                for name in names {
+                    self.insert_binding(name.clone(), BindingState::default());
                 }
-                if let Some(state) = self.lookup_binding_mut(&binding_target) {
-                    state.is_moved = false;
+            }
+            Statement::Assignment { target, value, .. } => {
+                // A store through a pointer (`*p = v`) modifies the pointee,
+                // not the binding that holds the address. Treating it as a
+                // rebinding of `*p` looked up a binding literally named `*p`,
+                // which never exists, so a legal store failed with a bogus
+                // "use after move". Check the pointer expression as the read it
+                // is, and leave the binding untouched.
+                if let AssignmentTarget::Dereference { target } = target {
+                    self.check_expression(target)?;
+                    self.check_expression(value)?;
+                } else {
+                    let binding_target = assignment_binding_target(target);
+                    self.ensure_can_write(&binding_target)?;
+                    if let AssignmentTarget::Index { target, index } = target {
+                        self.check_expression(target)?;
+                        self.check_expression(index)?;
+                    }
+                    self.check_expression(value)?;
+                    // A value with a single owner is moved into the binding
+                    // it is stored in: the binding it came from does not own
+                    // it any more. `set w = v` moves `v` when `v` holds a
+                    // vector, a map or a box.
+                    let target_type = self
+                        .semantic_binding(&binding_target)
+                        .map(|binding| binding.data_type.clone())
+                        .unwrap_or(DataType::Unknown);
+                    if !matches!(target, AssignmentTarget::Variable(name) if name == &binding_target)
+                    {
+                        self.mark_moved_source(value, &target_type)?;
+                    }
+                    if matches!(target, AssignmentTarget::Variable(name) if name == &binding_target)
+                    {
+                        let targets = self.collect_ref_targets(value);
+                        self.rebind_reference_targets(&binding_target, targets.clone())?;
+                        self.promote_temporary_borrows(&targets);
+                    }
+                    if let Some(state) = self.lookup_binding_mut(&binding_target) {
+                        state.is_moved = false;
+                        // The binding now holds whatever was assigned. A box
+                        // that is replaced by a plain value stops being one,
+                        // and a plain value that becomes a box starts being
+                        // released when the scope ends.
+                        state.is_box = Self::binding_holds_box(&DataType::Unknown, Some(value));
+                    }
                 }
             }
             Statement::Function {
@@ -247,8 +295,10 @@ impl<'a> BorrowChecker<'a> {
                     .unwrap_or_else(|| self.current_scope_depth() + 1);
                 self.push_scope();
                 self.function_stack.push(FunctionContext { scope_id });
-                for (name, _) in params {
-                    self.insert_binding(name.clone(), BindingState::default());
+                for (name, param_type) in params {
+                    let mut state = BindingState::default();
+                    state.is_box = Self::binding_holds_box(param_type, None);
+                    self.insert_binding(name.clone(), state);
                 }
                 let result = self.check_statements(body);
                 if result.is_ok()
@@ -258,8 +308,12 @@ impl<'a> BorrowChecker<'a> {
                     self.ensure_return_is_safe(expr)?;
                 }
                 self.function_stack.pop();
-                self.pop_scope();
+                // The original error, if there was one, is the one the
+                // programmer has to fix: the scope exit only adds the drop
+                // check on top of it.
+                let scope_result = self.pop_scope();
                 result?;
+                scope_result?;
             }
             Statement::Return(expr) => {
                 if let Some(expr) = expr {
@@ -278,14 +332,14 @@ impl<'a> BorrowChecker<'a> {
 
                 self.push_scope();
                 self.check_statements(then_branch)?;
-                self.pop_scope();
+                self.pop_scope()?;
                 let scopes_after_then = self.scopes.clone();
 
                 let scopes_after_else = if let Some(else_branch) = else_branch {
                     self.scopes = scopes_before.clone();
                     self.push_scope();
                     self.check_statements(else_branch)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                     self.scopes.clone()
                 } else {
                     scopes_before.clone()
@@ -301,7 +355,7 @@ impl<'a> BorrowChecker<'a> {
                 self.check_expression(condition)?;
                 self.push_scope();
                 self.check_statements(body)?;
-                self.pop_scope();
+                self.pop_scope()?;
 
                 let mut moved_vars = Vec::new();
                 for (i, scope) in scopes_before.iter().enumerate() {
@@ -322,7 +376,7 @@ impl<'a> BorrowChecker<'a> {
                     self.check_expression(condition)?;
                     self.push_scope();
                     self.check_statements(body)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                 }
             }
             Statement::For {
@@ -341,7 +395,7 @@ impl<'a> BorrowChecker<'a> {
                     self.insert_binding(index_name.clone(), BindingState::default());
                 }
                 self.check_statements(body)?;
-                self.pop_scope();
+                self.pop_scope()?;
 
                 let mut moved_vars = Vec::new();
                 for (i, scope) in scopes_before.iter().enumerate() {
@@ -365,7 +419,7 @@ impl<'a> BorrowChecker<'a> {
                         self.insert_binding(index_name.clone(), BindingState::default());
                     }
                     self.check_statements(body)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                 }
             }
             Statement::Find {
@@ -380,7 +434,7 @@ impl<'a> BorrowChecker<'a> {
                 self.push_scope();
                 self.insert_binding(variable.clone(), BindingState::default());
                 self.check_statements(body)?;
-                self.pop_scope();
+                self.pop_scope()?;
 
                 let mut moved_vars = Vec::new();
                 for (i, scope) in scopes_before.iter().enumerate() {
@@ -401,7 +455,7 @@ impl<'a> BorrowChecker<'a> {
                     self.push_scope();
                     self.insert_binding(variable.clone(), BindingState::default());
                     self.check_statements(body)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                 }
             }
             Statement::Expression(expr) => {
@@ -421,14 +475,14 @@ impl<'a> BorrowChecker<'a> {
                     self.push_scope();
                     self.insert_match_pattern_bindings(case_expr);
                     self.check_statements(case_body)?;
-                    self.pop_scope();
+                    self.pop_scope()?;
                     branch_scopes.push(self.scopes.clone());
                 }
 
                 self.scopes = scopes_before.clone();
                 self.push_scope();
                 self.check_statements(default)?;
-                self.pop_scope();
+                self.pop_scope()?;
                 branch_scopes.push(self.scopes.clone());
 
                 self.scopes = Self::merge_multiple_scopes(&scopes_before, &branch_scopes);
@@ -460,9 +514,10 @@ impl<'a> BorrowChecker<'a> {
                 self.unsafe_depth += 1;
                 self.push_scope();
                 let result = self.check_statements(body);
-                self.pop_scope();
+                let scope_result = self.pop_scope();
                 self.unsafe_depth = self.unsafe_depth.saturating_sub(1);
                 result?;
+                scope_result?;
             }
             Statement::Asm { instructions } => {
                 for (_, expr) in instructions {
@@ -491,7 +546,9 @@ impl<'a> BorrowChecker<'a> {
                         state.is_moved = true;
                     }
                 }
-                self.insert_binding(target.clone(), BindingState::default());
+                let mut state = BindingState::default();
+                state.is_box = Self::binding_holds_box(&DataType::Unknown, Some(value));
+                self.insert_binding(target.clone(), state);
             }
             Statement::Query { bindings, ops, .. } => {
                 self.push_scope();
@@ -502,7 +559,7 @@ impl<'a> BorrowChecker<'a> {
                 for op in ops {
                     self.check_query_op(op)?;
                 }
-                self.pop_scope();
+                self.pop_scope()?;
             }
             Statement::Break
             | Statement::Continue
@@ -538,7 +595,7 @@ impl<'a> BorrowChecker<'a> {
                 self.push_scope();
                 self.insert_binding(get.target.clone(), BindingState::default());
                 self.check_statements(&get.body)?;
-                self.pop_scope();
+                self.pop_scope()?;
             }
             QueryOp::Export { .. } | QueryOp::Import { .. } => {}
         }
@@ -578,6 +635,18 @@ impl<'a> BorrowChecker<'a> {
             return Err(self.ownership_error(MssError::MoveWhileBorrowed));
         }
         Ok(())
+    }
+
+    /// Does a binding hold a `box[T]`?
+    ///
+    /// The declared type decides when there is one (`let b :box[i64]`); with
+    /// no declaration the value's own type does, which is how `own::(x) :T`
+    /// produces a box.
+    fn binding_holds_box(declared: &DataType, value: Option<&Expression>) -> bool {
+        if matches!(declared, DataType::Box { .. }) {
+            return true;
+        }
+        value.is_some_and(|value| matches!(value.data_type(), DataType::Box { .. }))
     }
 
     fn ensure_can_drop(&self, name: &str) -> Result<()> {
@@ -669,10 +738,7 @@ impl<'a> BorrowChecker<'a> {
     }
 
     fn check_call_argument(&mut self, callee: &str, index: usize, arg: &Expression) -> Result<()> {
-        let Some(function) = self.resolve_semantic_function(callee) else {
-            return Ok(());
-        };
-        let Some(expected) = function.params.get(index) else {
+        let Some(expected) = self.callee_param_type(callee, index) else {
             return Ok(());
         };
 
@@ -716,7 +782,11 @@ impl<'a> BorrowChecker<'a> {
             }
             _ => {
                 if let Some(source) = Self::identifier_name(arg)
-                    && !Self::is_copy_data_type(expected)
+                    // A name that is not a binding is not moved: it may be a
+                    // function used as a value, and a function has no owner to
+                    // give away.
+                    && self.lookup_binding(&source).is_some()
+                    && !Self::is_copy_data_type(&expected)
                 {
                     self.ensure_can_move(&source)?;
                     if let Some(state) = self.lookup_binding_mut(&source) {
@@ -733,6 +803,35 @@ impl<'a> BorrowChecker<'a> {
         self.semantic_binding(name)
             .map(|binding| !Self::is_copy_data_type(&binding.data_type))
             .unwrap_or(false)
+    }
+
+    /// Mark the binding a value reads as moved into its new owner.
+    ///
+    /// A value with a single owner -- a vector, a map, a box -- is moved when
+    /// it is bound to another name: two names for one value would be two
+    /// owners, and the value would be released twice. A string counts its
+    /// holders, so it stays usable in both names.
+    ///
+    /// The move needs an owner on the other side: `set raw = (v :ptr)` only
+    /// reads the vector, and the binding keeps it.
+    fn mark_moved_source(&mut self, value: &Expression, target_ty: &DataType) -> Result<()> {
+        if !crate::compiler::mir::has_single_owner(target_ty) {
+            return Ok(());
+        }
+        let Some(name) = Self::identifier_name(value) else {
+            return Ok(());
+        };
+        let Some(binding) = self.semantic_binding(&name) else {
+            return Ok(());
+        };
+        if !crate::compiler::mir::has_single_owner(&binding.data_type) {
+            return Ok(());
+        }
+        self.ensure_can_move(&name)?;
+        if let Some(state) = self.lookup_binding_mut(&name) {
+            state.is_moved = true;
+        }
+        Ok(())
     }
 
     fn mark_moved_if_non_copy(&mut self, name: &str) {
@@ -782,6 +881,17 @@ impl<'a> BorrowChecker<'a> {
                 | DataType::Ref { .. }
                 | DataType::RefMut { .. }
                 | DataType::Array { .. }
+                // An atomic cell is a handle to a cell that lives on the heap,
+                // and the cell counts its holders: the program may hold the
+                // same cell in more than one place, and the cell frees itself
+                // when the last holder lets go of it. A cell that could only
+                // be used once could not be shared with a thread at all,
+                // which is the one thing it exists for.
+                | DataType::Atomic { .. }
+                // A tuple is a value aggregate. Its representation is copied
+                // into the slot that holds it, so passing it does not move the
+                // binding it came from.
+                | DataType::Tuple { .. }
         )
     }
 
@@ -817,6 +927,30 @@ impl<'a> BorrowChecker<'a> {
             Expression::Identifier(ident) => Some(ident.name.clone()),
             _ => None,
         }
+    }
+
+    /// The type of the parameter at `index` of the callee.
+    ///
+    /// A function of Mire and a function of C answer the question the same
+    /// way: the parameter decides whether the call takes the value over.
+    ///
+    /// The externs were left out of it, and that was a hole: `rt_vecs_push_ptr`
+    /// takes a vector by value and hands the same storage back, and a program
+    /// that used the vector after the call had two owners of one allocation.
+    /// The runtime freed it twice, and said so with `double free detected in
+    /// tcache 2`.
+    fn callee_param_type(&self, callee: &str, index: usize) -> Option<DataType> {
+        if let Some(function) = self.resolve_semantic_function(callee) {
+            return function.params.get(index).cloned();
+        }
+        self.resolve_semantic_extern(callee)?
+            .get(index)
+            .cloned()
+    }
+
+    /// The parameters of the function of C a call reaches.
+    fn resolve_semantic_extern(&self, callee: &str) -> Option<&Vec<DataType>> {
+        self.semantic_model.extern_functions.get(callee)
     }
 
     fn resolve_semantic_function(&self, callee: &str) -> Option<&FunctionInfo> {
@@ -1121,6 +1255,7 @@ mod tests {
                 return_type: DataType::shared_ref(DataType::Unknown),
                 visibility: Visibility::Public,
                 is_method: false,
+                is_override: false,
                 attributes: Vec::new(),
                 name_line: 0,
                 name_column: 0,
@@ -1183,6 +1318,7 @@ mod tests {
                         return_type: DataType::shared_ref(DataType::Unknown),
                         visibility: Visibility::Public,
                         is_method: true,
+                        is_override: false,
                         attributes: Vec::new(),
                         name_line: 0,
                         name_column: 0,
@@ -1214,6 +1350,7 @@ mod tests {
                     return_type: DataType::None,
                     visibility: Visibility::Public,
                     is_method: false,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -1300,6 +1437,7 @@ mod tests {
                     return_type: DataType::None,
                     visibility: Visibility::Public,
                     is_method: false,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -1326,6 +1464,172 @@ mod tests {
 
         let semantic_model = semantic::analyze_program(&program);
         check_program(&program, &semantic_model).expect("copy-like values should remain usable");
+    }
+
+    /// A call whose parameter is a raw pointer does not take the value over.
+    ///
+    /// The parameter decides, and not the argument: `map::keys` takes a
+    /// `ptr` and reads the storage through it, so the program keeps the
+    /// ownership of the map. The lowering has to read the parameter the same
+    /// way, or it empties the slot of the map and the map comes back empty.
+    ///
+    /// This test says that the borrow checker accepts the program. The
+    /// behaviour at runtime is proved by
+    /// `tests/Collections/Map/ownership.mire`, which reads the map through a
+    /// raw pointer and then reads its entries again.
+    #[test]
+    fn passing_through_a_raw_pointer_does_not_consume_the_binding() {
+        let map_type = DataType::Map {
+            key_type: Box::new(DataType::Str),
+            value_type: Box::new(DataType::I64),
+        };
+        let program = Program {
+            file_attributes: vec![],
+            annotations: vec![],
+            statements: vec![
+                Statement::Function {
+                    name: "count".to_string(),
+                    type_params: Vec::new(),
+                    type_param_bounds: Vec::new(),
+                    params: vec![(
+                        "values".to_string(),
+                        DataType::Pointer(Box::new(DataType::Unknown)),
+                    )],
+                    body: vec![],
+                    return_type: DataType::None,
+                    visibility: Visibility::Public,
+                    is_method: false,
+                    is_override: false,
+                    attributes: Vec::new(),
+                    name_line: 0,
+                    name_column: 0,
+                },
+                Statement::Let {
+                    name: "values".to_string(),
+                    data_type: map_type,
+                    value: Some(Expression::Literal {
+                        lit: Literal::None,
+                        line: 0,
+                        column: 0,
+                    }),
+                    is_constant: false,
+                    is_mutable: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    name_line: 1,
+                    name_column: 1,
+                },
+                Statement::Expression(Expression::Call {
+                    name: "count".to_string(),
+                    args: vec![ident("values")],
+                    type_args: Vec::new(),
+                    name_line: 0,
+                    name_column: 0,
+                    data_type: DataType::Unknown,
+                }),
+                Statement::Expression(ident("values")),
+            ],
+        };
+
+        let semantic_model = semantic::analyze_program(&program);
+        check_program(&program, &semantic_model)
+            .expect("a raw pointer does not take the map over");
+    }
+
+    /// A vector has one owner, so binding it to another name moves it.
+    fn vector_program() -> Program {
+        let vector = DataType::Vector {
+            element_type: Box::new(DataType::I64),
+            dynamic: true,
+        };
+        Program {
+            file_attributes: vec![],
+            annotations: vec![],
+            statements: vec![
+                Statement::Let {
+                    name: "values".to_string(),
+                    data_type: vector.clone(),
+                    value: Some(Expression::Literal {
+                        lit: Literal::None,
+                        line: 0,
+                        column: 0,
+                    }),
+                    is_constant: false,
+                    is_mutable: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    name_line: 1,
+                    name_column: 1,
+                },
+                Statement::Let {
+                    name: "other".to_string(),
+                    data_type: vector,
+                    value: Some(ident("values")),
+                    is_constant: false,
+                    is_mutable: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    name_line: 2,
+                    name_column: 1,
+                },
+                Statement::Expression(ident("values")),
+            ],
+        }
+    }
+
+    #[test]
+    fn binding_a_vector_to_another_name_moves_it() {
+        // Two names for one vector would be two owners, and the vector would
+        // be released twice. The second name takes it over.
+        let program = vector_program();
+        let semantic_model = semantic::analyze_program(&program);
+        let err = check_program(&program, &semantic_model).unwrap_err();
+        assert!(format!("{}", err).contains("Use after move"));
+    }
+
+    #[test]
+    fn a_pointer_to_a_vector_does_not_move_it() {
+        // The pointer only reads the vector: the binding keeps the ownership.
+        let vector = DataType::Vector {
+            element_type: Box::new(DataType::I64),
+            dynamic: true,
+        };
+        let program = Program {
+            file_attributes: vec![],
+            annotations: vec![],
+            statements: vec![
+                Statement::Let {
+                    name: "values".to_string(),
+                    data_type: vector.clone(),
+                    value: Some(Expression::Literal {
+                        lit: Literal::None,
+                        line: 0,
+                        column: 0,
+                    }),
+                    is_constant: false,
+                    is_mutable: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    name_line: 1,
+                    name_column: 1,
+                },
+                Statement::Let {
+                    name: "raw".to_string(),
+                    data_type: DataType::Pointer(Box::new(DataType::I64)),
+                    value: Some(ident("values")),
+                    is_constant: false,
+                    is_mutable: true,
+                    is_static: false,
+                    visibility: Visibility::Public,
+                    name_line: 2,
+                    name_column: 1,
+                },
+                Statement::Expression(ident("values")),
+            ],
+        };
+
+        let semantic_model = semantic::analyze_program(&program);
+        check_program(&program, &semantic_model).expect("a pointer does not take the vector over");
     }
 
     #[test]
@@ -1416,6 +1720,7 @@ mod tests {
                             return_type: DataType::None,
                             visibility: Visibility::Public,
                             is_method: true,
+                            is_override: false,
                             attributes: Vec::new(),
                             name_line: 0,
                             name_column: 0,
@@ -1450,6 +1755,7 @@ mod tests {
                             return_type: DataType::None,
                             visibility: Visibility::Public,
                             is_method: true,
+                            is_override: false,
                             attributes: Vec::new(),
                             name_line: 0,
                             name_column: 0,
@@ -1506,6 +1812,7 @@ mod tests {
                     return_type: DataType::shared_ref(DataType::Unknown),
                     visibility: Visibility::Public,
                     is_method: false,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -1527,12 +1834,16 @@ mod tests {
     }
 
     #[test]
-    fn impl_method_returning_local_ref_is_rejected() {
+    fn a_trait_method_returning_local_ref_is_rejected() {
+        // The same refusal in a trait implementation: the trait does not make
+        // the local of the method live longer than the method does. The test
+        // before this one says the same about an implementation of its own,
+        // and it names the exact diagnostic.
         let program = Program {
             file_attributes: vec![],
             annotations: vec![],
             statements: vec![Statement::Impl {
-                trait_name: None,
+                trait_name: Some("Leaky".to_string()),
                 type_name: "Point".to_string(),
                 type_params: Vec::new(),
                 type_param_bounds: Vec::new(),
@@ -1563,6 +1874,7 @@ mod tests {
                     return_type: DataType::shared_ref(DataType::Unknown),
                     visibility: Visibility::Public,
                     is_method: true,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -1572,6 +1884,9 @@ mod tests {
 
         let semantic_model = semantic::analyze_program(&program);
         let err = check_program(&program, &semantic_model).unwrap_err();
-        assert!(format!("{err}").contains("Borrow"), "{err}");
+        assert!(
+            format!("{err}").contains("Borrow outlives owner scope"),
+            "{err}"
+        );
     }
 }

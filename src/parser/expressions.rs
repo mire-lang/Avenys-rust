@@ -65,6 +65,19 @@ impl Parser {
         mut expr: Expression,
         data_type: DataType,
     ) -> Result<Expression> {
+        // A value ascribed to a box type is put in a box: `x :box[T]`
+        // allocates the cell that holds the value. The ascription has to be an
+        // expression of its own, because the step that puts the value on the
+        // heap belongs to the ascription -- a plain identifier carries no
+        // such step, and the value would be read as a box without being one.
+        if matches!(data_type, DataType::Box { .. }) {
+            return Ok(Expression::Ascription {
+                expr: Box::new(expr),
+                target: data_type.clone(),
+                data_type,
+                explicit: false,
+            });
+        }
         match &mut expr {
             Expression::Identifier(ident) => ident.data_type = data_type.clone(),
             Expression::BinaryOp {
@@ -128,6 +141,7 @@ impl Parser {
                     expr: Box::new(expr),
                     target: data_type.clone(),
                     data_type: data_type.clone(),
+                    explicit: false,
                 });
             }
             _ => {}
@@ -181,6 +195,23 @@ impl Parser {
                     Expression::Identifier(Identifier {
                         name, line, column, ..
                     }) => (name.clone(), *line, *column),
+                    // A hierarchical name (`assert::eq`) arrives as a member
+                    // access: the macro is the function at the end of that
+                    // path, and the call carries the whole path.
+                    Expression::MemberAccess { target, .. } => {
+                        let Some(name) = Self::member_access_name(&expr) else {
+                            return Err(
+                                self.error("macro invocation requires a function name before '!'")
+                            );
+                        };
+                        let (line, column) = match target.as_ref() {
+                            Expression::Identifier(Identifier { line, column, .. }) => {
+                                (*line, *column)
+                            }
+                            _ => (0, 0),
+                        };
+                        (name, line, column)
+                    }
                     _ => {
                         return Err(
                             self.error("macro invocation requires a function name before '!'")
@@ -234,16 +265,31 @@ impl Parser {
 
             if self.check(TokenType::Dot) {
                 self.advance();
-                let member = self.expect_member_name()?;
-                expr = Expression::MemberAccess {
-                    target: Box::new(expr),
-                    member,
-                    data_type: DataType::Unknown,
+                // A tuple field is positional: `pair.0`, `pair.1`. The lexer
+                // reads `0.1` after a dot as a float literal, so a chain of
+                // positional fields arrives as one `0.1` and is split here.
+                let member = match self.peek().ttype {
+                    TokenType::IntLit | TokenType::FloatLit => {
+                        self.advance().value.unwrap_or_default()
+                    }
+                    _ => self.expect_member_name()?,
                 };
+                let segments: Vec<String> = if member.contains('.') {
+                    member.split('.').map(ToString::to_string).collect()
+                } else {
+                    vec![member]
+                };
+                for segment in segments {
+                    expr = Expression::MemberAccess {
+                        target: Box::new(expr),
+                        member: segment,
+                        data_type: DataType::Unknown,
+                    };
+                }
                 continue;
             }
 
-            if self.check_double_colon() && Self::is_member_name_token(self.peek_n(2).ttype) {
+            if self.check_double_colon() && self.is_member_name_token(&self.peek_n(2)) {
                 self.advance();
                 self.advance();
                 let member = self.expect_member_name()?;
@@ -272,9 +318,7 @@ impl Parser {
             if self.check(TokenType::Lbracket)
                 && !matches!(
                     expr,
-                    Expression::List { .. }
-                        | Expression::Dict { .. }
-                        | Expression::Literal { .. }
+                    Expression::List { .. } | Expression::Dict { .. } | Expression::Literal { .. }
                 )
             {
                 self.advance();
@@ -285,6 +329,21 @@ impl Parser {
                     target: Box::new(expr),
                     index: Box::new(index),
                     data_type: DataType::Unknown,
+                };
+                continue;
+            }
+
+            // An explicit cast: `value as T`. It is a postfix form, so it
+            // binds to the operand the way a type ascription does:
+            // `a + b as i64` casts `b`, not the sum.
+            if self.check(TokenType::As) {
+                self.advance();
+                let target = self.parse_type()?;
+                expr = Expression::Ascription {
+                    expr: Box::new(expr),
+                    data_type: target.clone(),
+                    target,
+                    explicit: true,
                 };
                 continue;
             }
@@ -469,6 +528,57 @@ impl Parser {
 
     pub(super) fn parse_expression_until_block_open(&mut self) -> Result<Expression> {
         let slice = self.slice_until_block_boundary(super::BlockBoundary::Open);
+        let mut parser = self.subparser_from_slice(slice);
+        parser.parse_expression()
+    }
+
+    /// Parses the guard of a `match` arm (`when` clause).
+    ///
+    /// The guard ends at whichever arm separator comes first: the `{` of a
+    /// block arm or the `=>` of an arrow arm. A guard that itself contains a
+    /// top-level pipeline has to be parenthesised, because `=>` is both the
+    /// pipeline operator and the arrow-arm separator.
+    pub(super) fn parse_match_guard(&mut self) -> Result<Expression> {
+        let start = self.pos;
+        let mut depth_paren = 0usize;
+        let mut depth_bracket = 0usize;
+        let mut depth_brace = 0usize;
+
+        while !self.is_at_end() {
+            match self.peek().ttype {
+                TokenType::Lparen => depth_paren += 1,
+                TokenType::Rparen => depth_paren = depth_paren.saturating_sub(1),
+                TokenType::Lbracket => depth_bracket += 1,
+                TokenType::Rbracket => depth_bracket = depth_bracket.saturating_sub(1),
+                TokenType::Lbrace if depth_paren == 0 && depth_bracket == 0 => {
+                    if depth_brace == 0 {
+                        break;
+                    }
+                    depth_brace += 1;
+                }
+                TokenType::Rbrace if depth_paren == 0 && depth_bracket == 0 => {
+                    if depth_brace == 0 {
+                        break;
+                    }
+                    depth_brace = depth_brace.saturating_sub(1);
+                }
+                TokenType::Pipeline
+                    if depth_paren == 0 && depth_bracket == 0 && depth_brace == 0 =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+
+        let end = self.pos;
+        let mut slice = self.tokens[start..end].to_vec();
+        slice.push(Token::new(
+            TokenType::Eof,
+            self.peek().line,
+            self.peek().column,
+        ));
         let mut parser = self.subparser_from_slice(slice);
         parser.parse_expression()
     }
@@ -764,15 +874,32 @@ impl Parser {
                 self.expect_ident()?
             };
 
+            let mut is_mutable = false;
             let data_type = if self.check(TokenType::Colon) {
                 self.advance();
                 let data_type = self.parse_type()?;
                 if self.check(TokenType::Mut) {
                     self.advance();
+                    is_mutable = true;
                 }
                 data_type
             } else {
                 DataType::Unknown
+            };
+            // `self mut` names a receiver the method may write to. The
+            // receiver is a pointer to the object, so the marker says what the
+            // method is allowed to do with it, not how it is passed.
+            if !is_mutable && self.check(TokenType::Mut) {
+                self.advance();
+                is_mutable = true;
+            }
+
+            let data_type = if is_mutable && name == "self" {
+                DataType::RefMut {
+                    inner: Box::new(DataType::Unknown),
+                }
+            } else {
+                data_type
             };
 
             params.push((name, data_type));
@@ -931,7 +1058,12 @@ impl Parser {
         while self.check(TokenType::Dot) {
             self.advance();
             target.push('.');
-            target.push_str(&self.expect_ident()?);
+            match self.peek().ttype {
+                TokenType::IntLit | TokenType::FloatLit => {
+                    target.push_str(&self.advance().value.unwrap_or_default());
+                }
+                _ => target.push_str(&self.expect_ident()?),
+            }
         }
 
         let base = if target.contains('.') {

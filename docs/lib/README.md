@@ -2,9 +2,9 @@
 
 > Library creation, dependencies, and Owl integration.
 
-Version: **4.4.15**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-12-09**
 
 ---
 
@@ -19,8 +19,8 @@ Mire programs are organized as libraries via `owl.toml`. Owl is the package mana
 | Type | Output | Use Case |
 |------|--------|----------|
 | `bin` | Executable | Applications (default) |
-| `static` / `staticlib` | `.a` | Static linking, embedding |
-| `shared` / `cdylib` / `dylib` | `.so` / `.dylib` / `.dll` | Dynamic linking, plugins |
+| `static` | `.a` | Static linking, embedding |
+| `shared` | `.so` / `.dylib` / `.dll` | Dynamic linking, plugins |
 
 ---
 
@@ -30,15 +30,14 @@ Mire programs are organized as libraries via `owl.toml`. Owl is the package mana
 
 ```toml
 [build]
-libt = "cdylib"    # bin | static | shared
-crate-type = "cdylib"   # hyphenated alias
+artifact = "shared"    # bin | static | shared
 ```
 
 ### Via CLI
 
 ```bash
-mire build --libt shared
-mire build --libt static
+mire build --artifact shared
+mire build --artifact static
 ```
 
 ---
@@ -74,19 +73,24 @@ my-lib/
 
 ## Library Root (`code/mod.mire`)
 
-```mire
+```mire no-check
 @[no_main]
 module mylib
 
-# Load submodules
+// Load submodules
 load mylib::strings
 load mylib::fs
 load mylib::math
-
-# Re-export at top level (optional)
-pub use mylib::strings::{len, upper, lower}
-pub use mylib::fs::{read, write}
 ```
+
+The `@[no_main]` attribute tells the compiler that the library has no `main`
+of its own, so no entry point is generated for it.
+
+There is no `pub use`: re-exporting the symbols of another module is not part
+of the language. `pub use mylib::strings::{len, upper}` is rejected with
+`Expected fn, type, skill, struct, enum, or extern after visibility`. A
+package exposes what it wants through the `[exports]` section of its
+`owl.toml`.
 
 ---
 
@@ -95,19 +99,21 @@ pub use mylib::fs::{read, write}
 ```mire
 module strings
 
-# C runtime externs
+// C runtime externs
 extern fn rt_strings_len: (s :&str) :i64 lib "c"
 extern fn rt_strings_to_upper: (s :&str) :str lib "c"
 
-# Public API
+// Public API
 pub fn len: (s :&str) :i64 { return rt_strings_len(s) }
 pub fn upper: (s :&str) :str { return rt_strings_to_upper(s) }
 
-# Nested namespaces
-pub fn starts: () {
-    pub fn with: (s :&str, prefix :&str) :bool { ... }
-}
+// A nested namespace is a name with a `::` in it
+pub fn starts::with: (s :&str, prefix :&str) :bool { return true }
 ```
+
+- A function declaration inside the body of another function is not part of
+  the language: a nested namespace is spelled with a `::` in the name of the
+  function, and it is called as `strings::starts::with(...)`
 
 ---
 
@@ -131,31 +137,35 @@ Owl manages dependencies through `owl.toml [dependencies]`:
 
 ```toml
 [dependencies]
-kioto = { path = "~/.owl/libs/kioto", version = "2.4.7" }
+kioto = { path = "~/.owl/libs/kioto", version = "3.1.1" }
 mire = { path = "~/.owl/libs/mire" }
 mylib = { path = "../my-lib" }
 ```
 
 ### Loading Dependencies
 
-```mire
-# Package load (from [dependencies]) - direct calls
-load kioto
+```mire no-check
+// Package load (from [dependencies]) - direct calls
+load kioto::strings
 load mire::vec
 load mylib::strings
 
-# All calls are direct (no use! needed):
+// All calls are direct (no use! needed):
 set x = strings::upper("hello")
 ```
 
 ### Local Load (`load!`)
 
-`load!` loads local files without an `owl.toml`:
+`load!` loads a local file of the project:
 
-```mire
-load! /utils/string    # Loads ./utils/string.mire
-load! math             # Loads ./math/main.mire
+```mire no-check
+load! /utils/string    // From the root of the project
+load! math             // From the directory of this file
 ```
+
+The path is written with `/` between bare identifiers. A leading `/` resolves
+it from the root of the project. The target may be a directory (`main.mire`,
+`main.mr`, `mod.mire`, `mod.mr`) or a file (`<name>.mire`, `<name>.mr`).
 
 **Must use `use!` to call**: `set r = use! math::suma(2 3)`
 
@@ -165,13 +175,13 @@ load! math             # Loads ./math/main.mire
 
 ```bash
 # Shared library (.so / .dylib / .dll)
-owl build --crate-type cdylib
+owl build --artifact shared
 
 # Static library (.a)
-owl build --crate-type staticlib
+owl build --artifact static
 
 # Or via mire directly
-mire build code/mod.mire --libt shared --release -O3
+mire build code/mod.mire --artifact shared --release -O3
 ```
 
 ### Output
@@ -193,7 +203,7 @@ mire build code/mod.mire --libt shared --release -O3
 mylib = { path = "../my-lib" }
 ```
 
-```mire
+```mire no-check
 load mylib::strings
 
 pub fn main: () {
@@ -205,7 +215,7 @@ pub fn main: () {
 
 ```c
 void *handle = dlopen("./libmylib.so", RTLD_LAZY);
-int64_t (*len_fn)(const char*) = dlsym(handle, "fn_strings_len");
+int64_t (*len_fn)(const char*) = dlsym(handle, "fn_strings.len");
 len_fn("hello");
 ```
 
@@ -217,34 +227,37 @@ Owl handles all project management:
 
 | Command | Description |
 |---------|-------------|
-| `owl new myproject` | Create new project |
+| `owl new <Name>` | Create new project |
 | `owl build` | Build project |
 | `owl run` | Build and run |
 | `owl test` | Run tests |
-| `owl check` | Analyze only |
-| `owl debug` | Debug output |
-| `owl load <name>` | Load from registry |
-| `owl install <name>` | Install package |
-| `owl checkup` | Check and repair |
-| `owl deps` | View dependencies |
-| `owl lockfile` | Manage lockfile |
+| `owl check` | Validate dependencies, loads and ABI |
+| `owl debug` | Compiler introspection (tokens, AST, IR) |
+| `owl load <name>` | Add a dependency to `owl.toml` |
+| `owl install [<name> [ver]]` | Resolve and install dependencies |
+| `owl checkup` | Project diagnostics and repair |
+| `owl deps --prune` | Remove the unused dependencies |
+| `owl export` | Package and sign |
+| `owl reg add <url>` | Add a package registry |
+| `owl clean` | Remove the build artifacts |
 
 ---
 
 ## Symbol Naming
 
-Mire functions compile to LLVM symbols with mangling:
-- `strings::len` -> `@fn_strings_len` (with `env_ptr` first arg)
-- Use `nm -D libmylib.so | grep strings_len` to find symbols
+Mire functions compile to LLVM symbols with a `fn_` prefix:
 
----
+- A function of the entry module: `show` becomes `fn_show`
+- A function of a loaded module: `str::from::i64` becomes `fn_str.from.i64`
+- A nested namespace: `str::starts::with` becomes `fn_str.starts.with`
+- An extern gets a wrapper: `fn_rt_strings_len_wrapper`
 
-## Versioning & ABI
+The separator between the parts of a name is `.`, and every function takes an
+environment pointer as its first argument.
 
-- Use **ELF symbol versioning** for shared library compatibility
-- Mire ABI v4 symbols use `_M...` mangling scheme
-- Breaking changes = major version bump
-- Compatible changes = minor version bump (new symbols, optional params)
+```bash
+nm -D libmylib.so | grep fn_str
+```
 
 ---
 

@@ -1,7 +1,10 @@
 pub mod borrowck;
+pub mod catch_scan;
 pub mod location;
 pub mod mir;
+pub mod panic_api;
 pub mod semantic;
+pub mod thread_safety;
 pub mod typeck;
 mod warning_diagnostics;
 pub mod warnings;
@@ -18,6 +21,7 @@ pub use semantic::{
 pub use typeck::check_program_types;
 pub use warnings::check_warnings;
 pub use warnings::check_warnings_with_origins;
+pub use panic_api::check_panicking_public_apis;
 
 #[derive(Debug, Clone, Default)]
 pub struct AnalysisSelection {
@@ -50,6 +54,7 @@ pub fn analyze_program(program: &mut Program, source: &str) -> Result<SemanticMo
     typeck::check_program_types(program, source)?;
     let semantic_model = semantic::analyze_program(program);
     borrowck::check_program(program, &semantic_model)?;
+    thread_safety::check_program(program)?;
     Ok(semantic_model)
 }
 
@@ -134,5 +139,9 @@ pub fn analyze_program_with_origins_partial(
         sources,
         selection,
     )?;
+    // The threads are checked last: the pass needs the captures the type
+    // checker resolved and the borrows the borrow checker proved, and a
+    // thread that may not be started is an error of the program itself.
+    thread_safety::check_program_partial(program, Some(&selection.statement_mask))?;
     Ok(semantic_model)
 }

@@ -1,10 +1,15 @@
 #include "runtime.h"
-#include "pal.h"
 #include <stdint.h>
 
 void rt_panic_loc(const char *msg, int64_t line, int64_t col, const char *file) {
     rt_runtime_write_panic_location(msg, line, col, file);
-    pal_process_exit(1);
+    // A build that unwinds lets the panic travel: the values the frames own
+    // are released on the way out, and a catcher may take the panic back.
+    // A build that aborts ends here, as it always did.
+    if (rt_panic_unwinding()) {
+        rt_unwind_run(msg);
+    }
+    exit(1);
 }
 
 int64_t rt_div_i64(int64_t a, int64_t b, int64_t line, int64_t col, const char *file) {
@@ -25,9 +30,9 @@ void rt_check_bounds_i64(int64_t index, int64_t len, int64_t line, int64_t col, 
 
 void *rt_closure_env_alloc(int64_t size) {
     if (size <= 0) return NULL;
-    return pal_alloc(size);
+    return rt_malloc(size);
 }
 
 void rt_closure_env_free(void *env) {
-    if (env) pal_free(env);
+    if (env) free(env);
 }

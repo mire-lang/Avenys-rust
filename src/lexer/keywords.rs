@@ -43,9 +43,15 @@ pub(super) fn token_for(ident: String, start_line: usize, start_col: usize) -> T
         "super" => {
             Token::new(TokenType::Super, start_line, start_col).with_value("super".to_string())
         }
+        "override" => {
+            Token::new(TokenType::Override, start_line, start_col).with_value("override".to_string())
+        }
         "mu" => Token::new(TokenType::NoneLit, start_line, start_col).with_value("mu".to_string()),
         "match" => {
             Token::new(TokenType::Match, start_line, start_col).with_value("match".to_string())
+        }
+        "catch" => {
+            Token::new(TokenType::Catch, start_line, start_col).with_value("catch".to_string())
         }
         "new" => Token::new(TokenType::NewKw, start_line, start_col).with_value("new".to_string()),
         "drop" => {

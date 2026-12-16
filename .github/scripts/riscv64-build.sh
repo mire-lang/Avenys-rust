@@ -16,7 +16,9 @@
 #
 # WHY ubuntu:26.04: apt.llvm.org ships no riscv64 packages, but Ubuntu 26.04
 # (resolute) provides llvm-22 / llvm-22-dev / clang-22 / lld-22 for riscv64 in
-# its ports repo. Inkwell's `llvm22-1` feature requires LLVM >= 22, < 23.
+# its ports repo. The compiler only runs the LLVM tools (`opt`, `llc`,
+# `llvm-ar`); it does not link libLLVM, so the tools' major version is not a
+# build constraint and 22 is fine here.
 
 set -e
 
@@ -48,7 +50,6 @@ if ! command -v rustc >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
-export LLVM_CONFIG_PATH=/usr/bin/llvm-config-22
 
 case "$MODE" in
     compiler)
@@ -69,7 +70,6 @@ case "$MODE" in
             chmod +x /usr/local/bin/mire
             mkdir -p /usr/local/lib/mire
             cp -r "$mdir/compiler/runtime" /usr/local/lib/mire/runtime
-            cp -r "$mdir/compiler/pal" /usr/local/lib/mire/pal
             rm -rf "$mdir"
         fi
         command -v mire >/dev/null 2>&1 || { echo "error: mire is not on PATH" >&2; exit 1; }
@@ -106,11 +106,17 @@ case "$MODE" in
         fi
 
         echo "== riscv64 build: generating avenys config (owl) =="
-        cat > owl-src/native/mire-config.toml <<'EOF'
+        owl_version=$(sed -n 's/^version = "\(.*\)"/\1/p' owl-src/owl.toml | head -1)
+        owl_entry=$(sed -n 's/^entry = "\(.*\)"/\1/p' owl-src/owl.toml | head -1)
+        if [ -z "$owl_version" ] || [ -z "$owl_entry" ]; then
+            echo "error: owl.toml is missing [project] version or entry" >&2
+            exit 1
+        fi
+        cat > owl-src/native/mire-config.toml <<EOF
 [project]
 name = "owl"
-version = "1.3.0"
-entry = "code/main.mire"
+version = "$owl_version"
+entry = "$owl_entry"
 
 [build]
 profile = "release"
@@ -138,7 +144,7 @@ EOF
         cp -a mire-src "$HOME/.owl/libs/mire"
 
         echo "== riscv64 build: compiling owl =="
-        ( cd owl-src && mire build code/main.mire --release -O3 --no-analysis-cache --config native/mire-config.toml --lib-dir "$HOME/.owl/libs" )
+        ( cd owl-src && mire build "$owl_entry" --release -O3 --no-analysis-cache --config native/mire-config.toml --lib-dir "$HOME/.owl/libs" )
         test -x owl-src/bin/main && echo "owl riscv64 OK"
 
         # Bundle the libsodium runtime lib (owl resolves it via its RUNPATH

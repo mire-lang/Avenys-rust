@@ -2,33 +2,233 @@ use super::build_support::{
     apply_cfg_filter, collect_c_sources, collect_used_symbols, dedup_llvm_declarations,
     generate_enum_constructors, generate_runtime_declarations, generate_struct_constructors,
     inject_macros, inject_test_harness, minimal_runtime_c_files, neutralise_ignored_tests,
-    precompile_c_object, progress_phase, runtime_base, runtime_c_file_needs_pal, set_c_defs,
+    precompile_c_object, progress_phase, reachable_symbols, runtime_base, set_c_defs,
 };
+use super::build_ui::BuildUi;
 use super::*;
+use crate::avens::config::PanicStrategy;
 use crate::compiler::check_warnings_with_origins;
+use crate::compiler::check_panicking_public_apis;
 use crate::compiler::mir::{
     codegen::mir_to_llvm_with_filename, lower::lower_program_with_filename, optimize::optimize,
 };
-use crate::error::diagnostic::Diagnostic;
+use crate::error::Span;
+use crate::error::diagnostic::{Diagnostic, DiagnosticCode, Severity};
 use crate::loader::load_program_with_cache;
 use crate::parser::ast::Statement;
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-/// Map a target triple to the PAL platform directory name.
-/// Falls back to "linux" for unknown targets (backward-compatible).
-fn pal_platform_for_target(target: &str) -> &'static str {
-    if target.contains("linux") {
-        "pal/linux"
-    } else if target.contains("darwin") || target.contains("apple") {
-        "pal/darwin"
-    } else if target.contains("windows") || target.contains("mingw") {
-        "pal/windows"
-    } else if target.contains("freebsd") {
-        "pal/freebsd"
-    } else {
-        "pal/linux"
+/// Turn the loader's namespace collisions into diagnostics.
+///
+/// A collision is a warning: the program still compiles, and the module that
+/// lost the short name is still reachable under its canonical path. A build
+/// that denies warnings turns it into an error instead.
+fn namespace_diagnostics(
+    messages: &[String],
+    deny_warnings: &HashSet<DiagnosticCode>,
+) -> Vec<Diagnostic> {
+    messages
+        .iter()
+        .map(|message| {
+            let severity = if deny_warnings.contains(&DiagnosticCode::W0050) {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            Diagnostic::new(
+                severity,
+                DiagnosticCode::W0050,
+                "duplicate namespace",
+                message.clone(),
+                Span::unknown(),
+            )
+        })
+        .collect()
+}
+
+/// Does the module reach libsodium?
+///
+/// The cryptographic categories of the platform layer — the digests, the
+/// secret keys, the public keys — call libsodium through externs, and a
+/// program that loads them has to be linked against it. The marker is the
+/// name of the symbol, not the library: `sodium_` is the family libsodium
+/// names its own functions after, and `crypto_` is the family it names the
+/// digests and the signatures after.
+///
+/// The answer is a guess, and the linker has the last word: a link that
+/// succeeds without the library has proved the guess wrong.
+fn ir_reaches_libsodium(ir: &str) -> bool {
+    ir.lines().any(|line| {
+        let Some(at) = line.find('@') else {
+            return false;
+        };
+        let rest = &line[at + 1..];
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let symbol = &rest[..end];
+        symbol.starts_with("sodium_") || symbol.starts_with("crypto_")
+    })
+}
+
+/// Resolve the `[c]` sources a project declares against the project root.
+///
+/// Returns the sources that exist and the ones that do not. The split lets
+/// the caller decide what a missing source means: the build reports it as an
+/// error, while the freestanding PAL check only looks at what is there.
+fn resolve_user_c_sources(source_path: &Path, sources: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let root = crate::avens::manifest::find_project_root(source_path)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for proj_src in sources {
+        let candidate = if std::path::Path::new(proj_src).is_absolute() {
+            std::path::PathBuf::from(proj_src)
+        } else {
+            root.join(proj_src)
+        };
+        if candidate.exists() {
+            found.push(candidate);
+        } else {
+            missing.push(candidate);
+        }
     }
+    (found, missing)
+}
+
+/// Does this C source define `symbol`?
+///
+/// The freestanding tier links neither the runtime nor the PAL, so a program
+/// that calls a PAL function has to bring its own implementation. The test
+/// looks for a definition: the symbol at an identifier boundary, followed by
+/// `(`, and not introduced by `extern` on the same line.
+fn c_source_defines_symbol(source: &str, symbol: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(offset) = source[search_from..].find(symbol) {
+        let at = search_from + offset;
+        search_from = at + symbol.len();
+        let before = source[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            // Part of a longer identifier (`pal_cpu_count_extra`).
+            continue;
+        }
+        if !source[at + symbol.len()..].starts_with('(') {
+            // Not a function: a field or a variable of the same name.
+            continue;
+        }
+        let line_start = source[..at].rfind('\n').map(|index| index + 1).unwrap_or(0);
+        if source[line_start..at].contains("extern") {
+            // A declaration; the definition is somewhere else.
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// The functions a program defines, as the IR names them.
+///
+/// The standard macros the project declares are injected into the program and
+/// reach the runtime, so they are not roots: a program that never calls them
+/// does not depend on the runtime. Everything the program defines is a root,
+/// because a program without a `main` (`@[no_main]`) is entered from the
+/// outside and the compiler cannot tell which of its functions runs first.
+fn program_entry_points(program: &crate::parser::ast::Program) -> Vec<String> {
+    program
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Function {
+                name, attributes, ..
+            } if !attributes
+                .iter()
+                .any(|attribute| attribute.name == "macro!") =>
+            {
+                Some(format!(
+                    "fn_{}",
+                    crate::compiler::mir::codegen::sanitize_fn_name(name)
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Enforce the freestanding contract: `runtime = "none"` links neither the
+/// runtime nor the C library, so the program has to bring both.
+///
+/// The check runs against the final IR, so it sees every dependency the
+/// compiler itself introduces: a print statement lowers to `printf`, a struct
+/// constructor allocates, and a call into the platform layer of the standard
+/// library names a C library function.
+///
+/// Without it the program reached the linker and failed with
+/// `undefined symbol '...'`, which says nothing about the tier that
+/// caused it.
+fn check_freestanding_contract(
+    source_path: &Path,
+    options: &BuildOptions,
+    program: &crate::parser::ast::Program,
+    ir: &str,
+) -> Result<()> {
+    if !matches!(options.c_defs.runtime, RuntimeTier::None) {
+        return Ok(());
+    }
+    // The contract is about what the link resolves, so it only concerns a
+    // build that produces a binary. `mire debug --ir` still shows the module
+    // a freestanding program generates.
+    if !options.emit_binary {
+        return Ok(());
+    }
+    let used = reachable_symbols(ir, &program_entry_points(program));
+    if !used.runtime.is_empty() {
+        let mut symbols: Vec<&str> = used.runtime.iter().map(|symbol| symbol.as_str()).collect();
+        symbols.sort();
+        return Err(MireError::new(ErrorKind::Runtime {
+            span: crate::error::Span::unknown(),
+            message: format!(
+                "runtime = \"none\" (freestanding) but program uses runtime symbols: {}. \
+                 The freestanding tier links no runtime and no C library: provide these symbols in a [c] source, \
+                 or set [build].runtime = \"minimal\" to link the built-in runtime.",
+                symbols.join(", ")
+            ),
+        }));
+    }
+    if !used.foreign.is_empty() {
+        let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
+        let provided: HashSet<&str> = user_sources
+            .iter()
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .flat_map(|text| {
+                used.foreign
+                    .iter()
+                    .filter(move |symbol| c_source_defines_symbol(&text, symbol))
+                    .map(|symbol| symbol.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut missing: Vec<&str> = used
+            .foreign
+            .iter()
+            .map(|symbol| symbol.as_str())
+            .filter(|symbol| !provided.contains(symbol))
+            .collect();
+        missing.sort();
+        if !missing.is_empty() {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: format!(
+                    "runtime = \"none\" (freestanding) but program calls symbols that no [c] source provides: {}. \
+                     The freestanding tier links neither the runtime nor the C library: implement these symbols in a [c] source, \
+                     or set [build].runtime = \"minimal\" to link the built-in runtime.",
+                    missing.join(", ")
+                ),
+            }));
+        }
+    }
+    Ok(())
 }
 
 pub fn compile_file_with_avenys(source_path: &Path, options: &BuildOptions) -> Result<BuildResult> {
@@ -88,6 +288,8 @@ fn compile_file_inner(
     source_filename: &str,
 ) -> Result<BuildResult> {
     let build_start = std::time::Instant::now();
+    let ui = BuildUi::for_build(options);
+    ui.start(source_path, options);
     let output_dir = default_output_dir(source_path, options.mode);
     fs::create_dir_all(&output_dir).map_err(|err| {
         MireError::new(ErrorKind::Runtime {
@@ -134,24 +336,23 @@ fn compile_file_inner(
         .then(|| output_dir.join(format!("{stem}.opt.ll")));
     let runtime_base = runtime_base();
     set_c_defs(options.c_defs.clone());
-let (mut c_source_files, c_sources_hash) = if options.emit_binary {
+    let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         let mut files: Vec<String> = Vec::new();
         // Tier-aware C file collection:
         //   minimal: collect the runtime sources; after IR generation the set
-        //             is filtered to the files the program actually needs and
-        //             PAL sources are added only when PAL symbols are used.
-        //   none:    compile no runtime/PAL C sources (freestanding; user
+        //             is filtered to the files the program actually needs.
+        //   none:    compile no runtime C sources (freestanding; user
         //             provides their own).
         //
-        // The removed `full` tier compiled every runtime and PAL source here,
+        // The removed `full` tier compiled every runtime source here,
         // except the `_minimal` variants. Measurement on the C2 allocation
         // kernel and the panic diagnostic smoke showed the same output and
         // diagnostics at ~74% of the binary size, so the unconditional
         // inclusion bought size rather than speed.
         let runtime_tier = options.c_defs.runtime;
         if !matches!(runtime_tier, RuntimeTier::None) {
-            // Collect the runtime sources; PAL is added on demand after IR
-            // generation, when a PAL symbol is actually referenced.
+            // Collect the runtime sources; the set is narrowed after IR
+            // generation, when the symbols are known.
             let dir = runtime_base.join("runtime");
             for path in collect_c_sources(&dir).map_err(|err| {
                 MireError::new(ErrorKind::Runtime {
@@ -175,8 +376,8 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             // Also collect C sources from the compiler's runtime directory
             // (standard library). This belongs inside the same guard: it used to
             // sit outside it, so a `none` build still compiled twenty runtime
-            // sources that call `pal_alloc`, and the freestanding tier could not
-            // link because no PAL is present to satisfy them.
+            // sources that allocate, and the freestanding tier could not link
+            // because no runtime was present to satisfy them.
             let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let compiler_runtime = manifest_dir.join("src/runtime");
             if compiler_runtime.exists() {
@@ -204,23 +405,22 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 }
             }
         }
-        for proj_src in &options.c_defs.sources {
-            let root = crate::avens::manifest::find_project_root(source_path)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let p = if std::path::Path::new(proj_src).is_absolute() {
-                std::path::PathBuf::from(proj_src)
-            } else {
-                root.join(proj_src)
-            };
-            if p.exists() {
-                files.push(p.to_string_lossy().into_owned());
-            } else {
-                return Err(MireError::new(ErrorKind::Runtime {
-                    span: crate::error::Span::unknown(),
-                    message: format!("C source '{}' declared in [c] was not found", p.display()),
-                }));
-            }
+        let (user_sources, missing_sources) =
+            resolve_user_c_sources(source_path, &options.c_defs.sources);
+        if let Some(missing) = missing_sources.first() {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::unknown(),
+                message: format!(
+                    "C source '{}' declared in [c] was not found",
+                    missing.display()
+                ),
+            }));
         }
+        files.extend(
+            user_sources
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
         files.sort();
         files.dedup();
         let hash = {
@@ -242,6 +442,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     let cache_settings = CacheSettings::resolve_for(source_path, options.cache)?;
     let mut cache = IncrementalCache::load_with_settings(source_path, cache_settings)?;
     let mut loaded = load_program_with_cache(source_path, &mut cache, options.import_mode)?;
+    ui.tree(&loaded, source_path);
     // An ignored test must not be compiled either, or a test quarantined for a
     // compile error still fails the build through its own body. This has to
     // happen here, before analysis, because the harness that skips the call is
@@ -252,8 +453,10 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
     let phase_load = build_start.elapsed().as_millis() as u64;
     progress_phase("load", source_filename, phase_load, phase_load);
+    ui.phase("load", phase_load, phase_load);
     let source_file_hash = source_hash(source);
-    let dep_fingerprint = dependency_fingerprint(&loaded.files);
+    let policy = cache.policy();
+    let dep_fingerprint = dependency_fingerprint(&loaded.files, policy);
     if options.debug_dump
         && let Some(report) =
             cache.analysis_invalidation_report(source_path, source_file_hash, &loaded.program)
@@ -285,6 +488,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             options.c_defs.cflags,
             options.c_defs.libs,
         ),
+        policy,
     );
 
     if let Some(entry) = cache.build_entry(
@@ -319,6 +523,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 metrics.evictions,
             );
         }
+        ui.cache_hit(build_start.elapsed().as_millis() as u64);
         return Ok(BuildResult {
             binary_path,
             ir_path,
@@ -410,6 +615,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             phase_analyse_time - phase_load,
             phase_analyse_time,
         );
+        ui.phase(
+            "analyse",
+            phase_analyse_time - phase_load,
+            phase_analyse_time,
+        );
         program
     };
 
@@ -432,6 +642,29 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         &loaded.statement_origins,
         source_path,
     );
+    // The loader resolves a short namespace to the first module that declared
+    // it. The modules that lose the race are still reachable by their
+    // canonical path; say so instead of letting the program silently mean one
+    // of them. The diagnostic is always collected, so a build that denies
+    // W0050 turns the collision into an error.
+    let mut warnings = warnings;
+    warnings.extend(namespace_diagnostics(
+        &loaded.namespace_warnings,
+        &options.deny_warnings,
+    ));
+    // The public API of the program and of the packages it loads: a `pub fn`
+    // that can panic is a promise the caller has to recover, and the caller
+    // cannot know unless the compiler says so.
+    warnings.extend(check_panicking_public_apis(
+        &program,
+        source,
+        source_filename,
+        options.warning_filter.clone(),
+        &options.deny_warnings,
+        &loaded.statement_origins,
+        source_path,
+        &loaded.sources,
+    ));
     let mut warning_strs = Vec::new();
     let warnings_raw: Vec<Diagnostic> = warnings.clone();
     for diagnostic in &warnings {
@@ -445,8 +678,36 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
 
     let (mut ir, extern_libs) = {
-        let mut mir =
-            lower_program_with_filename(&program, source_filename, options.c_defs.runtime);
+        // A build that aborts on a panic has no catcher: the process stops
+        // where the panic happened, and a `catch` could never answer. The
+        // build says so instead of compiling a `catch` that cannot work.
+        if matches!(options.c_defs.panic, PanicStrategy::Abort)
+            && let Some((line, col)) = crate::compiler::catch_scan::find_first_catch(&program)
+        {
+            return Err(MireError::new(ErrorKind::Runtime {
+                span: crate::error::Span::new(line, col),
+                message:
+                    "`catch` needs a build that unwinds on a panic: this build aborts. \
+                     Use `panic = \"unwind\"` in the build configuration, or `--panic unwind` \
+                     on the command line."
+                        .to_string(),
+            }));
+        }
+
+        // Every generic function gets a copy per concrete instantiation, so
+        // the body of the copy has the types the call site was checked
+        // against. The type checker resolved the type arguments of the calls,
+        // which is what the copies are built from.
+        crate::compiler::mir::monomorphize::monomorphize_generic_functions(
+            &mut program.statements,
+        );
+
+        let mut mir = lower_program_with_filename(
+            &program,
+            source_filename,
+            options.c_defs.runtime,
+            options.c_defs.panic,
+        );
 
         // Pre-codegen validation: surface calls to symbols the backend cannot
         // resolve (stale bare builtins, removed PAL functions, or unloaded
@@ -533,6 +794,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 phase_mir_time - phase_analyse_time,
                 phase_mir_time,
             );
+            ui.phase("mir", phase_mir_time - phase_analyse_time, phase_mir_time);
             if let Err(e) =
                 cache.store_cached_mir_fn(source_path, "_program", mir_hash, options.opt_level, &ir)
                 && options.debug_dump
@@ -552,31 +814,24 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
     }
     // Scan IR for used symbols (used for both tier enforcement and selective .c compilation).
     let mut used = collect_used_symbols(&ir);
-    // The generated native entry point initializes the sandbox before calling
-    // user code. Keep its runtime source in the selective minimal-runtime set
-    // even though the call is injected below this scan.
+    // The generated native entry point captures the working directory before
+    // calling user code: the sandbox root is the directory the program was
+    // started in, and the platform layer reads it from the runtime. Keep the
+    // runtime source in the selective minimal-runtime set even though the
+    // call is injected below this scan.
     // Not for a freestanding build: there the entry point is emitted without
     // the handshake, so claiming the symbol made every `none` build report a
     // runtime dependency it does not have.
     if !matches!(options.c_defs.runtime, RuntimeTier::None) {
-        used.runtime.insert("rt_sbx_init".to_string());
+        used.runtime.insert("rt_capture_startup_cwd".to_string());
     }
-    // Enforce runtime tier contract: runtime="none" means no rt_* calls are allowed.
-    if matches!(options.c_defs.runtime, RuntimeTier::None) && !used.runtime.is_empty() {
-        let mut symbols: Vec<&str> = used.runtime.iter().map(|s| s.as_str()).collect();
-        symbols.sort();
-        return Err(MireError::new(ErrorKind::Runtime {
-            span: crate::error::Span::unknown(),
-            message: format!(
-                "runtime = \"none\" but program uses runtime symbols: {}. \
-                 Set [c] runtime = \"minimal\" or \"full\", or remove these dependencies.",
-                symbols.join(", ")
-            ),
-        }));
-    }
+    // The tier contract itself is enforced further down, against the final IR:
+    // the struct and enum constructors and the entry-point wrapper are
+    // injected after this scan, and they bring runtime dependencies of their
+    // own (a struct constructor allocates, for instance).
     // R3.2 — Selective .c compilation for minimal tier:
-    // After IR generation, we know which runtime and PAL symbols are actually used.
-    // Filter runtime c_source_files to only needed files, and add PAL files on demand.
+    // After IR generation, we know which runtime symbols are actually used.
+    // Filter runtime c_source_files to only needed files.
     // The c_sources_hash was computed from ALL runtime files (conservative fingerprint).
     if matches!(options.c_defs.runtime, RuntimeTier::Minimal) && !c_source_files.is_empty() {
         let needed = minimal_runtime_c_files(&used.runtime);
@@ -596,60 +851,23 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                     .is_some_and(|relative| needed.contains(&relative))
             })
         });
-        // Add PAL files on demand: when the program's IR uses PAL symbols OR a
-        // retained runtime .c file bridges into PAL at the C level (helpers.c,
-        // thread.c, and pal_bridge.c call pal_* directly, invisible to the IR
-        // symbol scan).
-        let runtime_needs_pal = c_source_files
-            .iter()
-            .any(|path| runtime_c_file_needs_pal(std::path::Path::new(path)));
-        if !used.pal.is_empty() || runtime_needs_pal {
-            let pal_platform = pal_platform_for_target(
-                options
-                    .c_defs
-                    .target
-                    .as_deref()
-                    .unwrap_or("x86_64-unknown-linux-gnu"),
-            );
-            let pal_dirs: Vec<&str> = ["pal/core"]
-                .iter()
-                .chain(std::iter::once(&pal_platform))
-                .copied()
-                .collect();
-            for directory in &pal_dirs {
-                let dir = runtime_base.join(directory);
-                if let Ok(paths) = collect_c_sources(&dir) {
-                    for path in paths {
-                        c_source_files.push(path.to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
         // Always keep user-declared [c] sources
-        for proj_src in &options.c_defs.sources {
-            let root = crate::avens::manifest::find_project_root(source_path)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let p = if std::path::Path::new(proj_src).is_absolute() {
-                std::path::PathBuf::from(proj_src)
-            } else {
-                root.join(proj_src)
-            };
-            if p.exists() {
-                let path_str = p.to_string_lossy().into_owned();
-                if !c_source_files.contains(&path_str) {
-                    c_source_files.push(path_str);
-                }
+        let (user_sources, _) = resolve_user_c_sources(source_path, &options.c_defs.sources);
+        for path in user_sources {
+            let path_str = path.to_string_lossy().into_owned();
+            if !c_source_files.contains(&path_str) {
+                c_source_files.push(path_str);
             }
         }
         c_source_files.sort();
         c_source_files.dedup();
         if options.debug_dump {
             eprintln!(
-                "[R3.2] minimal tier: {} → {} .c files ({} used rt symbols, {} used pal symbols)",
+                "[R3.2] minimal tier: {} → {} .c files ({} used rt symbols, {} used foreign symbols)",
                 before,
                 c_source_files.len(),
                 used.runtime.len(),
-                used.pal.len(),
+                used.foreign.len(),
             );
         }
     }
@@ -720,21 +938,38 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
                 .find(|line| line.contains("define") && line.contains("@fn_main("))
                 .map(|line| line.split_whitespace().nth(1) == Some("void"))
                 .unwrap_or(false);
-            // The sandbox handshake and the argc/argv globals belong to the
+            // The startup handshake and the argc/argv globals belong to the
             // runtime. Emitting them for every tier made `none` unusable: each
-            // program referenced rt_sbx_init, and a tier that links no runtime
-            // sources could never resolve it. A freestanding build gets a bare
-            // entry point that calls user code and nothing else.
+            // program referenced rt_capture_startup_cwd, and a tier that links no
+            // runtime sources could never resolve it. A freestanding build gets a
+            // bare entry point that calls user code and nothing else.
             let freestanding = matches!(options.c_defs.runtime, RuntimeTier::None);
+            let unwinding = matches!(options.c_defs.panic, PanicStrategy::Unwind);
             if !freestanding {
-                ir.push_str("\ndeclare void @rt_sbx_init()\n");
+                ir.push_str("\ndeclare void @rt_capture_startup_cwd()\n");
+                ir.push_str("\ndeclare void @rt_capture_startup_args(i32, ptr)\n");
+                if unwinding {
+                    ir.push_str("\ndeclare void @rt_set_panic_strategy(i64)\n");
+                }
             }
             ir.push_str("\n\ndefine i32 @main(i32 %argc, ptr %argv) {\n");
             if !freestanding {
-                // Capture the sandbox root before user code can perform any host
-                // filesystem operation. The runtime bridge preserves the PAL's
-                // fail-closed NULL semantics while binding the process to cwd.
-                ir.push_str("  call void @rt_sbx_init()\n");
+                // Tell the runtime what a panic has to do before any user code
+                // runs: a build that unwinds releases what the frames own on
+                // the way out, and a catcher may take the panic back.
+                if unwinding {
+                    ir.push_str("  call void @rt_set_panic_strategy(i64 1)\n");
+                }
+                // Capture the working directory before user code can perform any
+                // host filesystem operation: the sandbox root is the directory
+                // the program was started in.
+                ir.push_str("  call void @rt_capture_startup_cwd()\n");
+                // Capture the command line the same way, so `env::args()` and
+                // the platform layer report the arguments the program was
+                // started with — not an empty list because /proc was not
+                // mounted, and not the arguments of the process that loaded a
+                // shared library.
+                ir.push_str("  call void @rt_capture_startup_args(i32 %argc, ptr %argv)\n");
                 ir.push_str("  store i32 %argc, ptr @.argc\n");
                 ir.push_str("  store ptr %argv, ptr @.argv\n");
             }
@@ -750,6 +985,10 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         }
         ir = dedup_llvm_declarations(&ir);
     }
+    // The freestanding contract is checked against the finished module: the
+    // struct and enum constructors and the entry-point wrapper are injected
+    // above, and they carry runtime dependencies the first scan did not see.
+    check_freestanding_contract(source_path, options, &program, &ir)?;
     if let Some(path) = &ir_path {
         fs::write(path, &ir).map_err(|err| {
             MireError::new(ErrorKind::Runtime {
@@ -770,6 +1009,7 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         phase_llvm - phase_mir_time,
         phase_llvm,
     );
+    ui.phase("llvm", phase_llvm - phase_mir_time, phase_llvm);
 
     if let Some(path) = &optimized_ir_path {
         fs::write(path, &final_ir).map_err(|err| {
@@ -834,12 +1074,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
             }
             results
         };
-        let has_pal_objects = c_source_files.iter().any(|f| f.contains("pal/"));
-        let needs_sodium = has_pal_objects
-            || used
-                .runtime
-                .iter()
-                .any(|symbol| symbol.starts_with("rt_crypto_"));
+        // The cryptographic categories of the platform layer reach libsodium
+        // through externs, and a program that loads them has to be linked
+        // against it. A program that does not should not pay for it: the
+        // library is only added when the module asks for it.
+        let needs_sodium = ir_reaches_libsodium(&final_ir);
         compile_binary_from_ir(
             &final_ir,
             &c_objects,
@@ -851,9 +1090,11 @@ let (mut c_source_files, c_sources_hash) = if options.emit_binary {
         )?;
         let phase_link = build_start.elapsed().as_millis() as u64;
         progress_phase("link", source_filename, phase_link - phase_llvm, phase_link);
+        ui.phase("link", phase_link - phase_llvm, phase_link);
     }
     let phase_done = build_start.elapsed().as_millis() as u64;
     progress_phase("done", source_filename, 0, phase_done);
+    ui.done(phase_done);
 
     cache.store_build(
         source_path,
@@ -934,6 +1175,22 @@ mod tests {
             test_mode,
             ..BuildOptions::default()
         }
+    }
+
+    #[test]
+    fn a_namespace_collision_is_a_warning_unless_warnings_are_denied() {
+        let message = "namespace 'fs' is declared by both 'a.fs' and 'b.fs'".to_string();
+
+        let warnings = namespace_diagnostics(std::slice::from_ref(&message), &HashSet::new());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, DiagnosticCode::W0050);
+        assert_eq!(warnings[0].severity, Severity::Warning);
+        assert!(warnings[0].message.contains("namespace 'fs'"));
+
+        let denied = HashSet::from([DiagnosticCode::W0050]);
+        let errors = namespace_diagnostics(&[message], &denied);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].severity, Severity::Error);
     }
 
     #[test]

@@ -81,6 +81,10 @@ pub enum ErrorKind {
         span: Span,
         kind: MssError,
     },
+    NativeDependency {
+        message: String,
+        code: DiagnosticCode,
+    },
     Cli {
         message: String,
     },
@@ -315,6 +319,18 @@ impl MireError {
         format_diagnostic(&self.diagnostic, true)
     }
 
+    pub fn format_for(&self, format: format::ErrorFormat, color: bool) -> String {
+        format::format_diagnostic_for(&self.diagnostic, format, color)
+    }
+
+    pub fn format_for_policy(
+        &self,
+        format: format::ErrorFormat,
+        color: format::ColorPolicy,
+    ) -> String {
+        self.format_for(format, color.enabled())
+    }
+
     fn context_mut(&mut self) -> &mut MireErrorContext {
         self.context
             .get_or_insert_with(|| Box::new(MireErrorContext::default()))
@@ -392,6 +408,13 @@ impl MireError {
             span: Span::new(line, column),
             kind,
         })
+    }
+
+    /// A native dependency is missing (`E0404`) or does not match the expected
+    /// hash (`E0403`). Both are link-stage failures, so they carry no source
+    /// span.
+    pub fn native_dependency(message: String, code: DiagnosticCode) -> Self {
+        Self::new(ErrorKind::NativeDependency { message, code })
     }
 }
 
@@ -472,11 +495,22 @@ mod tests {
     }
 
     #[test]
-    fn span_is_always_present() {
+    fn a_runtime_error_without_a_place_has_the_unknown_span() {
         let err = MireError::runtime("test".to_string());
-        assert!(!err.span.is_unknown() || err.span.is_unknown());
+        // The error always carries a span: there is no "no span" case. An
+        // error that was raised without a place carries the unknown one, and
+        // the unknown one reads as 0:0.
+        assert!(err.span.is_unknown());
         assert_eq!(err.span.line, 0);
         assert_eq!(err.span.column, 0);
+    }
+
+    #[test]
+    fn a_runtime_error_with_a_place_carries_it() {
+        let err = MireError::runtime_at(7, 3, "test".to_string());
+        assert!(!err.span.is_unknown());
+        assert_eq!(err.span.line, 7);
+        assert_eq!(err.span.column, 3);
     }
 
     #[test]
@@ -644,21 +678,36 @@ mod tests {
     #[test]
     fn error_chain_all_have_positions() {
         let errors = vec![
-            MireError::type_error_at(1, 1, "err1".to_string()),
-            MireError::runtime("err2".to_string()),
+            MireError::type_error_at(1, 1, "err1".to_string()).with_filename("a.mire".to_string()),
+            MireError::runtime("err2".to_string()).with_filename("b.mire".to_string()),
             MireError::new(ErrorKind::Lexer {
                 span: Span::new(5, 3),
                 message: "err3".to_string(),
-            }),
+            })
+            .with_filename("c.mire".to_string()),
         ];
 
         let chain = super::format_error_chain(&errors, false);
-        // Every error should have the ╭─[ pattern indicating a position header
-        let header_count = chain.matches("╭─[").count();
-        assert_eq!(
-            header_count, 3,
-            "Expected 3 position headers in error chain, got {}",
-            header_count
+        // The errors that know where they happened say so: the position is
+        // in the header, next to the name of the file. Counting the headers
+        // would not say that: every error has a header.
+        assert!(
+            chain.contains("a.mire:1:1"),
+            "the first error lost its position:\n{chain}"
+        );
+        assert!(
+            chain.contains("c.mire:5:3"),
+            "the third error lost its position:\n{chain}"
+        );
+        // The second one was raised without a place: it says so instead of
+        // making up one.
+        assert!(
+            chain.contains("b.mire"),
+            "the second error lost its file:\n{chain}"
+        );
+        assert!(
+            chain.contains("<no source location available>"),
+            "the error without a place does not say that it has none:\n{chain}"
         );
     }
 

@@ -7,6 +7,7 @@ use crate::compiler::typeck::typeck_returns::{
 };
 use crate::compiler::typeck::typeck_type_parsing::data_type_name_for_diag;
 use crate::compiler::typeck::{TypeChecker, type_error};
+use std::collections::HashMap;
 impl TypeChecker {
     pub(super) fn check_expression(&mut self, expression: &mut Expression) -> Result<DataType> {
         let span = super::location::expression_location(expression);
@@ -18,9 +19,58 @@ impl TypeChecker {
                 expr,
                 target,
                 data_type,
+                explicit,
             } => {
                 let inner = self.check_expression(expr)?;
+                // `value :box` leaves the payload implicit: complete it from
+                // the value, so the box knows what it stores (and how much to
+                // allocate/free).
+                if let DataType::Box { inner: target_inner } = target
+                    && **target_inner == DataType::Unknown
+                {
+                    *target_inner = Box::new(inner.clone());
+                    *data_type = target.clone();
+                    return Ok(target.clone());
+                }
+                // `value as T` is the explicit cast. It may narrow or change
+                // representation on purpose, so it skips the assignability
+                // check; the lowering knows how to convert the scalar kinds.
+                if *explicit {
+                    if inner != DataType::Unknown && *target != DataType::Unknown {
+                        let castable = |ty: &DataType| {
+                            crate::types::unify::is_numeric(ty)
+                                || matches!(
+                                    ty,
+                                    DataType::Char
+                                        | DataType::Bool
+                                        | DataType::Pointer(_)
+                                )
+                        };
+                        if !castable(&inner) || !castable(target) {
+                            return Err(type_error_at_span(
+                                span,
+                                format!(
+                                    "Cannot cast {:?} as {:?}: a cast converts a scalar or a pointer",
+                                    inner, target
+                                ),
+                            ));
+                        }
+                    }
+                    *data_type = target.clone();
+                    return Ok(target.clone());
+                }
                 if inner != DataType::Unknown && *target != DataType::Unknown {
+                    // A value ascribed to a box type is put in a box: the
+                    // payload of the box is the value, and the ascription is
+                    // a coercion the checker accepts when the value fits the
+                    // payload.
+                    let boxing_ok = match target {
+                        DataType::Box { inner: expected_inner } => {
+                            **expected_inner != DataType::Unknown
+                                && self.is_assignable(expected_inner, &inner)
+                        }
+                        _ => false,
+                    };
                     let literal_ok = match &**expr {
                         Expression::Literal {
                             lit: Literal::Int(v),
@@ -38,10 +88,16 @@ impl TypeChecker {
                         } => {
                             matches!(target, DataType::F32 | DataType::F64)
                         }
+                        // The unit literal is the empty `maybe`: it has no
+                        // payload to carry, so it fits a `maybe[T]` whatever
+                        // the payload type is.
+                        Expression::Literal {
+                            lit: Literal::None, ..
+                        } => matches!(target, DataType::Maybe { .. }),
                         Expression::Literal { .. } => self.is_assignable(target, &inner),
                         _ => false,
                     };
-                    if !literal_ok && !self.is_assignable(target, &inner) {
+                    if !literal_ok && !boxing_ok && !self.is_assignable(target, &inner) {
                         if crate::types::unify::is_numeric(target)
                             && crate::types::unify::is_numeric(&inner)
                         {
@@ -89,23 +145,33 @@ impl TypeChecker {
                     }
                     return Ok(ident.data_type.clone());
                 }
-                if self.functions.contains_key(&ident.name) || {
-                    let mut stripped = ident.name.clone();
-                    let mut found = false;
-                    while let Some(next) = Self::strip_root_namespace(&stripped) {
-                        if next == stripped {
-                            break;
-                        }
-                        if self.functions.contains_key(&next) {
-                            found = true;
-                            break;
-                        }
-                        stripped = next;
+                if let Some(function_name) = self.lookup_function_name(&ident.name) {
+                    if self.extern_declared_fns.contains(&function_name) {
+                        return Err(type_error(
+                            ident.line,
+                            ident.column,
+                            format!(
+                                "Function '{}' is an extern declaration and cannot be used as a value",
+                                ident.name
+                            ),
+                        ));
                     }
-                    found
-                } {
-                    ident.data_type = DataType::Function;
-                    return Ok(DataType::Function);
+                    // A function used as a value is a closure with an empty
+                    // environment: the signature comes from the declaration,
+                    // so the value can be stored, handed to another function and
+                    // called like any other closure.
+                    let value_type = self.function_value_type(&function_name).ok_or_else(|| {
+                        type_error(
+                            ident.line,
+                            ident.column,
+                            format!(
+                                "Function '{}' cannot be used as a value: a generic function has no single signature",
+                                ident.name
+                            ),
+                        )
+                    })?;
+                    ident.data_type = value_type.clone();
+                    return Ok(value_type);
                 }
                 Err(type_error(
                     ident.line,
@@ -134,6 +200,28 @@ impl TypeChecker {
                 } else {
                     self.check_expression(right)?
                 };
+                // An operator is the call of a method of a skill. A type of
+                // the program may implement the skill of the operator, and
+                // then the operator reaches that implementation.
+                if let Some(resolved) =
+                    self.resolve_lang_item_binary(operator, &left_type, &right_type)?
+                {
+                    let resolved = if explicit_type == DataType::Unknown {
+                        resolved
+                    } else if self.is_assignable(&explicit_type, &resolved) {
+                        explicit_type
+                    } else {
+                        return Err(crate::types::errors::type_mismatch(
+                            span.line,
+                            span.column,
+                            &explicit_type,
+                            &resolved,
+                            "type ascription",
+                        ));
+                    };
+                    *data_type = resolved.clone();
+                    return Ok(resolved);
+                }
                 let inferred = self.resolve_binary_type(operator, &left_type, &right_type)?;
                 let resolved = if explicit_type == DataType::Unknown {
                     inferred
@@ -290,6 +378,11 @@ impl TypeChecker {
                 // A qualified call into a `load!`-imported module is only
                 // allowed when wrapped in `use!`. The qualifier may appear
                 // with `::` (source) or `.` (after renaming).
+                //
+                // A call a module makes into itself is not a call into an
+                // imported module: the loader gives the call the module's own
+                // namespace, which is the namespace a call from outside would
+                // use. The file the callee lives in tells the two apart.
                 if !self.in_use_macro {
                     let qualifier = name
                         .split_once("::")
@@ -297,6 +390,7 @@ impl TypeChecker {
                         .map(|(q, _)| q.to_string());
                     if let Some(qualifier) = qualifier
                         && self.load_local_modules.contains(&qualifier)
+                        && !self.call_stays_inside_its_file(name)
                     {
                         return Err(type_error_at_span(
                             self.current_span,
@@ -335,6 +429,15 @@ impl TypeChecker {
 
                 if name == "lists.fold" || name == "lists.map" || name == "lists.filter" {
                     return self.check_list_hof(name, args, data_type);
+                }
+                // The threads are compiler built-ins: the machine wants a
+                // plain function pointer, and a closure is a function pointer
+                // together with an environment the compiler allocates.
+                if name == "thread.spawn" {
+                    return self.check_thread_spawn(args, data_type);
+                }
+                if name == "thread.join" {
+                    return self.check_thread_join(args, data_type);
                 }
                 if name == "call" {
                     if args.is_empty() {
@@ -419,7 +522,9 @@ impl TypeChecker {
                                     ));
                                 }
                             }
-                            ident.data_type = DataType::Function;
+                            ident.data_type = self
+                                .function_value_type(&callback_name)
+                                .unwrap_or(DataType::Function);
                             *data_type = callback_sig.return_type.clone();
                             return Ok(callback_sig.return_type);
                         }
@@ -428,6 +533,7 @@ impl TypeChecker {
                             body,
                             return_type,
                             capture,
+                            capture_modes,
                         } => {
                             if params.len() != callback_args.len() {
                                 return Err(type_error_at_span(
@@ -456,8 +562,12 @@ impl TypeChecker {
                                 }
                             }
                             self.push_scope();
-                            let captures = self.collect_captures(body, params, capture);
-                            *capture = captures;
+                            self.resolve_closure_captures(
+                                body,
+                                params,
+                                capture,
+                                capture_modes,
+                            )?;
                             for (name, data_type) in capture.iter() {
                                 self.insert_var(name.clone(), data_type.clone(), true);
                             }
@@ -560,11 +670,7 @@ impl TypeChecker {
                 if let Some((receiver_name, method)) = name.split_once('.')
                     && let Some((receiver_ty, _)) = self.lookup_var(receiver_name)
                 {
-                    let base_method = method
-                        .split_once('.')
-                        .map(|(base, _)| base)
-                        .unwrap_or(method);
-                    if let Some(target) = Self::builtin_method_target(&receiver_ty, base_method) {
+                    if let Some(target) = Self::builtin_method_target(&receiver_ty, method) {
                         let receiver = Expression::Identifier(Identifier {
                             name: receiver_name.to_string(),
                             data_type: receiver_ty.clone(),
@@ -580,6 +686,10 @@ impl TypeChecker {
                     .iter_mut()
                     .map(|arg| self.check_expression(arg))
                     .collect::<Result<_>>()?;
+
+                // A callback that crosses the boundary with C is a function
+                // pointer, and a function pointer carries no environment.
+                self.check_c_callbacks(name, args)?;
 
                 if name == "__if_expr" {
                     if args.len() != 3 {
@@ -645,6 +755,29 @@ impl TypeChecker {
                                 .collect();
                         }
                     }
+                    // An omitted type argument list is inferred from the
+                    // constructor's field values, the way a generic function's
+                    // arguments infer its parameters.
+                    if nominal_type_args.is_empty()
+                        && !class_sig.type_params.is_empty()
+                        && class_sig.fields.len() == arg_types.len()
+                    {
+                        let mut inferred = HashMap::new();
+                        for (field, arg) in class_sig.fields.iter().zip(arg_types.iter()) {
+                            self.infer_generic_from_pair(&field.data_type, arg, &mut inferred)?;
+                        }
+                        if class_sig
+                            .type_params
+                            .iter()
+                            .all(|param| inferred.contains_key(param))
+                        {
+                            nominal_type_args = class_sig
+                                .type_params
+                                .iter()
+                                .map(|param| inferred[param].clone())
+                                .collect();
+                        }
+                    }
                     let bindings = self.bindings_for_nominal_type_args(
                         &class_sig.type_params,
                         &nominal_type_args,
@@ -660,15 +793,7 @@ impl TypeChecker {
                     let typed_name = if nominal_type_args.is_empty() {
                         base_name.to_string()
                     } else {
-                        format!(
-                            "{}[{}]",
-                            base_name,
-                            nominal_type_args
-                                .iter()
-                                .map(data_type_name_for_diag)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        )
+                        crate::types::generics::instantiation_name(base_name, &nominal_type_args)
                     };
                     *data_type = DataType::StructNamed(typed_name.clone());
                     return Ok(DataType::StructNamed(typed_name));
@@ -676,18 +801,42 @@ impl TypeChecker {
 
                 let canonical_variant = Self::canonical_enum_variant_name(name);
                 if let Some(variant_sig) = self.enum_variants.get(&canonical_variant).cloned() {
-                    let call_type_args = name
+                    let mut call_type_args = name
                         .split_once('.')
                         .map(|(n, _)| Self::split_nominal_type_args(n).1)
                         .unwrap_or_default();
-                    let bindings = self.bindings_for_nominal_type_args(
-                        &variant_sig.type_params,
-                        &call_type_args,
-                    )?;
                     let enum_base = canonical_variant
                         .split_once('.')
                         .map(|(e, _)| e)
                         .unwrap_or(canonical_variant.as_str());
+                    // `Opt.Some(42)` names the instantiation through its
+                    // payload, matching the inference a generic function gets
+                    // from its arguments.
+                    if call_type_args.is_empty()
+                        && !variant_sig.type_params.is_empty()
+                        && variant_sig.payload_types.len() == arg_types.len()
+                    {
+                        let mut inferred = HashMap::new();
+                        for (payload, arg) in variant_sig.payload_types.iter().zip(arg_types.iter())
+                        {
+                            self.infer_generic_from_pair(payload, arg, &mut inferred)?;
+                        }
+                        if variant_sig
+                            .type_params
+                            .iter()
+                            .all(|param| inferred.contains_key(param))
+                        {
+                            call_type_args = variant_sig
+                                .type_params
+                                .iter()
+                                .map(|param| inferred[param].clone())
+                                .collect();
+                        }
+                    }
+                    let bindings = self.bindings_for_nominal_type_args(
+                        &variant_sig.type_params,
+                        &call_type_args,
+                    )?;
                     self.validate_nominal_generic_bounds(
                         enum_base,
                         &variant_sig.type_param_bounds,
@@ -699,10 +848,15 @@ impl TypeChecker {
                         &bindings,
                         &arg_types,
                     )?;
-                    let enum_name = name
+                    let written_name = name
                         .split_once('.')
                         .map(|(enum_name, _)| enum_name.to_string())
                         .unwrap_or_else(|| name.clone());
+                    let enum_name = if call_type_args.is_empty() {
+                        written_name
+                    } else {
+                        crate::types::generics::instantiation_name(enum_base, &call_type_args)
+                    };
                     *data_type = DataType::EnumNamed(enum_name.clone());
                     return Ok(DataType::EnumNamed(enum_name));
                 }
@@ -739,6 +893,16 @@ impl TypeChecker {
                         }
                         *data_type = return_type.as_ref().clone();
                         return Ok(return_type.as_ref().clone());
+                    }
+                    // The binding carries the opaque `:function` type, so the
+                    // signature is not written down in the type. The binding
+                    // remembers the signature of the function it was given,
+                    // and the call is checked against that one.
+                    if let Some(sig) = self.lookup_function_value_signature(name) {
+                        let mut type_args = Vec::new();
+                        let resolved = self.resolve_function_call(name, &sig, &arg_types, &mut type_args)?;
+                        *data_type = resolved.clone();
+                        return Ok(resolved);
                     }
                 }
 
@@ -799,11 +963,15 @@ impl TypeChecker {
                 elements,
                 data_type,
             } => {
+                let mut element_types = Vec::with_capacity(elements.len());
                 for element in elements.iter_mut() {
-                    self.check_expression(element)?;
+                    element_types.push(self.check_expression(element)?);
                 }
-                *data_type = DataType::Tuple;
-                Ok(DataType::Tuple)
+                let tuple_type = DataType::Tuple {
+                    elements: element_types,
+                };
+                *data_type = tuple_type.clone();
+                Ok(tuple_type)
             }
             Expression::Index {
                 target,
@@ -850,7 +1018,7 @@ impl TypeChecker {
                     }
                     DataType::Str => DataType::Str,
                     DataType::Vector { element_type, .. } => *element_type,
-                    DataType::List | DataType::Tuple | DataType::Dict => DataType::Anything,
+                    DataType::List | DataType::Tuple { .. } | DataType::Dict => DataType::Anything,
                     DataType::Map { value_type, .. } => *value_type,
                     // A raw pointer has no element type of its own, so a slot
                     // is one machine word. This is what makes `p[i]` usable in
@@ -882,6 +1050,31 @@ impl TypeChecker {
                     DataType::Ref { inner } | DataType::RefMut { inner } => (**inner).clone(),
                     other => other.clone(),
                 };
+                if let DataType::Tuple { elements } = &target_type {
+                    // A tuple field is positional: `.0`, `.1`. The index is
+                    // written, not a name, and it must pick an existing field.
+                    let index: usize = member.parse().map_err(|_| {
+                        type_error_at_span(
+                            self.current_span,
+                            format!(
+                                "Tuple field must be a number, got '.{}'",
+                                member
+                            ),
+                        )
+                    })?;
+                    if let Some(element_type) = elements.get(index) {
+                        *data_type = element_type.clone();
+                        return Ok(element_type.clone());
+                    }
+                    return Err(type_error_at_span(
+                        self.current_span,
+                        format!(
+                            "Tuple of {} element(s) has no field '.{}'",
+                            elements.len(),
+                            index
+                        ),
+                    ));
+                }
                 if target_type.is_struct_like() {
                     if let Some(struct_name) = self
                         .struct_name_for_expr(target)
@@ -893,15 +1086,31 @@ impl TypeChecker {
                                 &class_sig.type_params,
                                 &type_args,
                             )?;
-                            let field = class_sig.fields.iter().find(|f| f.name == *member);
-                            let field = field.or_else(|| {
-                                class_sig.parent.as_ref().and_then(|parent_name| {
-                                    self.classes.get(parent_name).and_then(|parent_sig| {
-                                        parent_sig.fields.iter().find(|f| f.name == *member)
-                                    })
-                                })
-                            });
-                            if let Some(field) = field {
+                            // The field may belong to the type or to the
+                            // parent it extends: the visibility is the one
+                            // of the type that declares it.
+                            let mut found: Option<(
+                                crate::compiler::typeck::ClassFieldSig,
+                                Option<String>,
+                            )> = None;
+                            if let Some(field) = class_sig.fields.iter().find(|f| f.name == *member) {
+                                found = Some((field.clone(), class_sig.origin.clone()));
+                            } else if let Some(parent_name) = class_sig.parent.as_ref()
+                                && let Some(parent_sig) = self.classes.get(parent_name)
+                                && let Some(field) =
+                                    parent_sig.fields.iter().find(|f| f.name == *member)
+                            {
+                                found = Some((field.clone(), parent_sig.origin.clone()));
+                            }
+                            if let Some((field, origin)) = found {
+                                // A private field is seen from the module that
+                                // declares the type only.
+                                self.check_field_visibility(
+                                    base_name,
+                                    member,
+                                    field.visibility,
+                                    origin.as_deref(),
+                                )?;
                                 let resolved_field =
                                     self.substitute_generics(&field.data_type, &bindings);
                                 if *data_type == DataType::Unknown {
@@ -965,8 +1174,11 @@ impl TypeChecker {
                         format!("Unknown enum variant '{}'", full_name),
                     ));
                 }
-                *data_type = DataType::EnumNamed(enum_name.clone());
-                Ok(DataType::EnumNamed(enum_name.clone()))
+                let instantiated_name =
+                    crate::types::generics::canonical_instantiation_name(enum_name);
+                *enum_name = instantiated_name.clone();
+                *data_type = DataType::EnumNamed(instantiated_name.clone());
+                Ok(DataType::EnumNamed(instantiated_name))
             }
             Expression::EnumVariant {
                 enum_name,
@@ -983,20 +1195,79 @@ impl TypeChecker {
                         format!("Unknown enum variant '{}'", typed_name),
                     )
                 })?;
-                self.normalize_enum_variant_payloads(&typed_name, &variant_sig, payloads)?;
-                *data_type = DataType::EnumNamed(enum_name.clone());
-                Ok(DataType::EnumNamed(enum_name.clone()))
+                // The instantiation carries the concrete types of the enum's
+                // parameters (`Opt[i64]` binds `T -> i64`), so the payloads are
+                // checked against the instantiated types, not the declared
+                // generic ones.
+                let (_, mut call_type_args) = Self::split_nominal_type_args(enum_name);
+                let enum_base = full_name
+                    .split_once('.')
+                    .map(|(base, _)| base)
+                    .unwrap_or(full_name.as_str())
+                    .to_string();
+                // An omitted type argument list is inferred from the payloads,
+                // mirroring `Opt.Some(42)` in the enum reference.
+                if call_type_args.is_empty()
+                    && !variant_sig.type_params.is_empty()
+                    && payloads.len() == variant_sig.payload_types.len()
+                    && payloads
+                        .iter()
+                        .all(|payload| !matches!(payload, Expression::NamedArg { .. }))
+                {
+                    let mut arg_types = Vec::with_capacity(payloads.len());
+                    for payload in payloads.iter_mut() {
+                        arg_types.push(self.check_expression(payload)?);
+                    }
+                    let mut inferred = HashMap::new();
+                    for (payload_type, arg_type) in
+                        variant_sig.payload_types.iter().zip(arg_types.iter())
+                    {
+                        self.infer_generic_from_pair(payload_type, arg_type, &mut inferred)?;
+                    }
+                    if variant_sig
+                        .type_params
+                        .iter()
+                        .all(|param| inferred.contains_key(param))
+                    {
+                        call_type_args = variant_sig
+                            .type_params
+                            .iter()
+                            .map(|param| inferred[param].clone())
+                            .collect();
+                    }
+                }
+                let bindings =
+                    self.bindings_for_nominal_type_args(&variant_sig.type_params, &call_type_args)?;
+                self.validate_nominal_generic_bounds(
+                    &enum_base,
+                    &variant_sig.type_param_bounds,
+                    &bindings,
+                )?;
+                self.normalize_enum_variant_payloads(
+                    &typed_name,
+                    &variant_sig,
+                    &bindings,
+                    payloads,
+                )?;
+                let instantiated_name = if call_type_args.is_empty() {
+                    enum_name.clone()
+                } else {
+                    crate::types::generics::instantiation_name(&enum_base, &call_type_args)
+                };
+                *enum_name = instantiated_name.clone();
+                *data_type = DataType::EnumNamed(instantiated_name.clone());
+                Ok(DataType::EnumNamed(instantiated_name))
             }
             Expression::Closure {
                 params,
                 body,
                 return_type,
                 capture,
+                capture_modes,
             } => {
                 self.push_scope();
 
-                let captures = self.collect_captures(body, params, capture);
-                *capture = captures;
+                self.resolve_closure_captures(body, params, capture, capture_modes)?;
 
                 for (name, data_type) in capture.iter() {
                     self.insert_var(name.clone(), data_type.clone(), true);
@@ -1019,6 +1290,22 @@ impl TypeChecker {
                     params: params.iter().map(|(_, t)| t.clone()).collect(),
                     return_type: Box::new(return_type.clone()),
                 })
+            }
+            Expression::Catch { body, data_type } => {
+                // The body of a `catch` is a block of the enclosing function.
+                // It sees the bindings around it and may assign to them, so
+                // it is checked in a scope of its own that sits on top of the
+                // one around it.
+                self.push_scope();
+                self.check_statements(body)?;
+                self.pop_scope();
+                // The answer is a `maybe[str]`: `None` when the body finished
+                // on its own, `Some(message)` when a panic was caught.
+                let result = DataType::Maybe {
+                    inner: Box::new(DataType::Str),
+                };
+                *data_type = result.clone();
+                Ok(result)
             }
             Expression::Reference {
                 expr,
@@ -1053,6 +1340,7 @@ impl TypeChecker {
                     DataType::Ref { .. } | DataType::RefMut { .. } => self
                         .referenced_type_for_expr(expr)
                         .unwrap_or(DataType::Unknown),
+                    DataType::Box { inner } => *inner,
                     DataType::Unknown => DataType::Unknown,
                     other => {
                         return Err(type_error_at_span(
@@ -1065,9 +1353,12 @@ impl TypeChecker {
                 Ok(resolved)
             }
             Expression::Box { value, data_type } => {
-                self.check_expression(value)?;
-                *data_type = DataType::Box;
-                Ok(DataType::Box)
+                let inner = self.check_expression(value)?;
+                let result = DataType::Box {
+                    inner: Box::new(inner),
+                };
+                *data_type = result.clone();
+                Ok(result)
             }
             Expression::Pipeline {
                 input,
@@ -1081,12 +1372,12 @@ impl TypeChecker {
                     body,
                     return_type,
                     capture,
+                    capture_modes,
                 } = stage.as_mut()
                 {
                     let elem_type = self.pipeline_input_element_type(&input_type);
                     self.push_scope();
-                    let captures = self.collect_captures(body, params, capture);
-                    *capture = captures;
+                    self.resolve_closure_captures(body, params, capture, capture_modes)?;
                     for (name, data_type) in capture.iter() {
                         self.insert_var(name.clone(), data_type.clone(), true);
                     }
@@ -1143,7 +1434,26 @@ impl TypeChecker {
                     }
                     stage_check
                 };
-                let _ = safe;
+                // The safe pipeline (`value =>? stage`) runs the stage and then
+                // unwraps its outcome: the stage has to hand back a `result` or
+                // a `maybe`, and the pipeline carries the value it carries.
+                let resolved = if *safe {
+                    match &resolved {
+                        DataType::Result { ok, .. } => *ok.clone(),
+                        DataType::Maybe { inner } => *inner.clone(),
+                        other => {
+                            return Err(type_error_at_span(
+                                self.current_span,
+                                format!(
+                                    "Safe pipeline stage must return a result or a maybe, got {:?}",
+                                    other
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    resolved
+                };
                 if *data_type == DataType::Unknown {
                     *data_type = resolved.clone();
                 } else if resolved != DataType::Unknown && !self.is_assignable(data_type, &resolved)
@@ -1197,13 +1507,15 @@ impl TypeChecker {
                 self.validate_match_expr_coverage(&value_type, cases, default)?;
                 let mut resolved_type = DataType::Unknown;
                 for (case_expr, case_body) in cases.iter_mut() {
-                    if !Self::is_match_identifier_pattern(case_expr) {
-                        let _ = self.check_match_pattern(case_expr)?;
-                    }
-
                     self.push_scope();
 
-                    self.insert_match_pattern_bindings(case_expr);
+                    // The names of the pattern are bound before the pattern
+                    // and its guard are checked: a guard may read the names
+                    // the pattern introduces.
+                    self.insert_match_pattern_bindings(case_expr, &value_type);
+
+                    let _ = self.check_match_pattern(case_expr, &value_type)?;
+                    self.check_match_guards(case_expr)?;
 
                     let case_type = self.check_expression(case_body)?;
                     self.pop_scope();

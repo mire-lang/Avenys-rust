@@ -44,7 +44,12 @@ pub(super) fn hash_data_type(data_type: &DataType, hasher: &mut FxHasher) {
             name.hash(hasher);
         }
         DataType::Db => hasher.write_u8(22),
-        DataType::Tuple => hasher.write_u8(23),
+        DataType::Tuple { elements } => {
+            hasher.write_u8(23);
+            for element in elements {
+                hash_data_type(element, hasher);
+            }
+        }
         DataType::Set => hasher.write_u8(24),
         DataType::Datetime => hasher.write_u8(25),
         DataType::Unknown => hasher.write_u8(26),
@@ -56,15 +61,24 @@ pub(super) fn hash_data_type(data_type: &DataType, hasher: &mut FxHasher) {
             hasher.write_u8(28);
             hash_data_type(inner, hasher);
         }
-        DataType::Box => hasher.write_u8(29),
+        DataType::Box { inner } => {
+            hasher.write_u8(29);
+            hash_data_type(inner, hasher);
+        }
         DataType::Enum => hasher.write_u8(30),
         DataType::EnumNamed(name) => {
             hasher.write_u8(31);
             name.hash(hasher);
         }
-        DataType::DynTrait { trait_name } => {
+        DataType::DynTrait {
+            trait_name,
+            type_args,
+        } => {
             hasher.write_u8(32);
             trait_name.hash(hasher);
+            for arg in type_args {
+                hash_data_type(arg, hasher);
+            }
         }
         DataType::Array { element_type, size } => {
             hasher.write_u8(33);
@@ -98,6 +112,10 @@ pub(super) fn hash_data_type(data_type: &DataType, hasher: &mut FxHasher) {
         }
         DataType::Maybe { inner } => {
             hasher.write_u8(41);
+            hash_data_type(inner, hasher);
+        }
+        DataType::Atomic { inner } => {
+            hasher.write_u8(42);
             hash_data_type(inner, hasher);
         }
     }

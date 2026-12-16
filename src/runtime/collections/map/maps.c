@@ -1,6 +1,5 @@
 #include "runtime.h"
 #include "maps_internal.h"
-#include "pal.h"
 #include <string.h>
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -11,12 +10,12 @@
 
 void *rt_dict_ensure(void *dict_ptr) {
     if (dict_ptr) return (MireDict *)dict_ptr;
-    MireDict *dict = (MireDict *)pal_alloc((int64_t)sizeof(MireDict));
+    MireDict *dict = (MireDict *)rt_malloc((int64_t)sizeof(MireDict));
     if (!dict) return NULL;
     memset(dict, 0, sizeof(MireDict));
     dict->bucket_cap = 8;
-    dict->buckets = (int64_t *)pal_alloc((int64_t)(8 * sizeof(int64_t)));
-    if (!dict->buckets) { pal_free(dict); return NULL; }
+    dict->buckets = (int64_t *)rt_malloc((int64_t)(8 * sizeof(int64_t)));
+    if (!dict->buckets) { free(dict); return NULL; }
     memset(dict->buckets, 0, 8 * sizeof(int64_t));
     for (int64_t i = 0; i < 8; i++) dict->buckets[i] = -1;
     return dict;
@@ -71,8 +70,7 @@ void *rt_dict_set_i64(void *dict_ptr, int64_t key_kind, int64_t value_kind,
     mire_store_key(dict, idx, key_i64, key_ptr, 0);
     mire_store_value(dict, idx, value, NULL, 0);
     dict->len++;
-    int64_t bi = (int64_t)(h % (uint64_t)dict->bucket_cap);
-    if (bi < 0) bi = -bi;
+    int64_t bi = mire_bucket_index(h, dict->bucket_cap);
     dict->entries[idx].next = dict->buckets[bi];
     dict->buckets[bi] = idx;
     mire_maybe_grow_buckets(dict);
@@ -111,8 +109,7 @@ void *rt_dict_set_ptr(void *dict_ptr, int64_t key_kind, int64_t value_kind,
     mire_store_key(dict, idx, key_i64, key_ptr, 0);
     mire_store_value(dict, idx, 0, value, 0);
     dict->len++;
-    int64_t bi = (int64_t)(h % (uint64_t)dict->bucket_cap);
-    if (bi < 0) bi = -bi;
+    int64_t bi = mire_bucket_index(h, dict->bucket_cap);
     dict->entries[idx].next = dict->buckets[bi];
     dict->buckets[bi] = idx;
     mire_maybe_grow_buckets(dict);
@@ -126,12 +123,34 @@ int64_t rt_dict_has(void *dict_ptr, int64_t key_kind, int64_t key_i64, void *key
     return mire_dict_find(dict, key_i64, key_ptr, h) >= 0 ? 1 : 0;
 }
 
+// Release the strings an entry owns.
+//
+// A map of strings owns the key and the value of every entry it holds: the
+// map copied them in, and the map gives them back when the entry goes away.
+static void mire_release_entry_strings(MireDict *dict, int64_t idx) {
+    if (dict->key_kind == MIRE_KIND_STR) {
+        char *old_key = *(char **)mire_key_slot(dict, idx);
+        if (old_key) {
+            if (rt_managed_is_managed(old_key)) rt_managed_free(old_key);
+            else free(old_key);
+            *(char **)mire_key_slot(dict, idx) = NULL;
+        }
+    }
+    if (dict->value_kind == MIRE_KIND_STR) {
+        char *old_val = *(char **)mire_value_slot(dict, idx);
+        if (old_val) {
+            if (rt_managed_is_managed(old_val)) rt_managed_free(old_val);
+            else free(old_val);
+            *(char **)mire_value_slot(dict, idx) = NULL;
+        }
+    }
+}
+
 void *rt_dict_remove(void *dict_ptr, int64_t key_kind, int64_t key_i64, void *key_ptr) {
     if (!dict_ptr) return dict_ptr;
     MireDict *dict = (MireDict *)dict_ptr;
     uint64_t h = mire_hash_key(key_kind, key_i64, key_ptr);
-    int64_t bi = (int64_t)(h % (uint64_t)dict->bucket_cap);
-    if (bi < 0) bi = -bi;
+    int64_t bi = mire_bucket_index(h, dict->bucket_cap);
     int64_t prev = -1;
     int64_t idx = dict->buckets[bi];
     while (idx >= 0) {
@@ -139,26 +158,32 @@ void *rt_dict_remove(void *dict_ptr, int64_t key_kind, int64_t key_i64, void *ke
             if (prev < 0) dict->buckets[bi] = dict->entries[idx].next;
             else dict->entries[prev].next = dict->entries[idx].next;
             dict->len--;
+            // The entry that is going away owns its key and its value, and
+            // they go with it. The release has to happen in both cases: the
+            // entry that was removed may be the last one, and then nothing is
+            // moved over its place — releasing only when a tail entry takes
+            // the place leaked the key and the value of every removal of the
+            // last entry.
+            mire_release_entry_strings(dict, idx);
             if (idx != dict->len) {
-                if (dict->key_kind == MIRE_KIND_STR) {
-                    char *old_key = *(char **)mire_key_slot(dict, idx);
-                    if (old_key) {
-                        if (rt_managed_is_managed(old_key)) rt_managed_free(old_key);
-                        else pal_free(old_key);
-                    }
-                }
-                if (dict->value_kind == MIRE_KIND_STR) {
-                    char *old_val = *(char **)mire_value_slot(dict, idx);
-                    if (old_val) {
-                        if (rt_managed_is_managed(old_val)) rt_managed_free(old_val);
-                        else pal_free(old_val);
-                    }
-                }
                 dict->entries[idx] = dict->entries[dict->len];
                 memcpy(mire_key_slot(dict, idx), mire_key_slot(dict, dict->len), (size_t)dict->key_size);
                 memcpy(mire_value_slot(dict, idx), mire_value_slot(dict, dict->len), (size_t)dict->value_size);
-                int64_t moved_bi = (int64_t)((uint64_t)dict->entries[idx].hash % (uint64_t)dict->bucket_cap);
-                if (moved_bi < 0) moved_bi = -moved_bi;
+                // The tail entry now lives in the place of the one that was
+                // removed. Its old slot still holds the address, and the
+                // address is now owned by the entry that took its place: the
+                // slot is emptied so that a walk of the entries cannot give
+                // the same string back twice.
+                if (dict->key_kind == MIRE_KIND_STR) {
+                    *(char **)mire_key_slot(dict, dict->len) = NULL;
+                }
+                if (dict->value_kind == MIRE_KIND_STR) {
+                    *(char **)mire_value_slot(dict, dict->len) = NULL;
+                }
+                int64_t moved_bi = mire_bucket_index(
+                    (uint64_t)dict->entries[idx].hash,
+                    dict->bucket_cap
+                );
                 int64_t *cursor = &dict->buckets[moved_bi];
                 while (*cursor >= 0 && *cursor != dict->len) cursor = &dict->entries[*cursor].next;
                 if (*cursor == dict->len) *cursor = idx;
@@ -184,7 +209,7 @@ static char *format_key(const MireDict *dict, int64_t entry_index) {
         const char *s = *(const char **)mire_key_slot((MireDict *)dict, entry_index);
         size_t len = strlen(s);
         if (len > (size_t)INT64_MAX - 3) return rt_strdup_raw("");
-        char *out = (char *)pal_alloc((int64_t)(len + 3));
+        char *out = (char *)rt_malloc((int64_t)(len + 3));
         if (!out) return rt_strdup_raw("");
         out[0] = '"';
         memcpy(out + 1, s, len);
@@ -198,7 +223,7 @@ static char *format_key(const MireDict *dict, int64_t entry_index) {
 static void free_repr(char *repr) {
     if (!repr) return;
     if (rt_managed_contains(repr)) rt_managed_free(repr);
-    else pal_free(repr);
+    else free(repr);
 }
 
 char *rt_dict_to_string(void *dict_ptr) {
@@ -213,7 +238,7 @@ char *rt_dict_to_string(void *dict_ptr) {
             const char *s = *(const char **)mire_value_slot(dict, i);
             size_t slen = strlen(s);
             if (slen <= (size_t)INT64_MAX - 3)
-                v = (char *)pal_alloc((int64_t)(slen + 3));
+                v = (char *)rt_malloc((int64_t)(slen + 3));
             if (v) { v[0] = '"'; memcpy(v + 1, s, slen); v[slen + 1] = '"'; v[slen + 2] = '\0'; }
         } else if (dict->value_kind == MIRE_KIND_MAP) {
             void *sub = mire_read_ptr(dict, i);
@@ -238,7 +263,7 @@ char *rt_dict_to_string(void *dict_ptr) {
             const char *s = *(const char **)mire_value_slot(dict, i);
             size_t slen = strlen(s);
             if (slen <= (size_t)INT64_MAX - 3)
-                v = (char *)pal_alloc((int64_t)(slen + 3));
+                v = (char *)rt_malloc((int64_t)(slen + 3));
             if (v) { v[0] = '"'; memcpy(v + 1, s, slen); v[slen + 1] = '"'; v[slen + 2] = '\0'; }
         } else if (dict->value_kind == MIRE_KIND_MAP) {
             v = rt_dict_to_string(mire_read_ptr(dict, i));
@@ -295,7 +320,7 @@ void rt_dict_free(void *dict_ptr) {
             char *key = *(char **)(dict->key_storage + i * dict->key_size);
             if (key) {
                 if (rt_managed_is_managed(key)) rt_managed_free(key);
-                else pal_free(key);
+                else free(key);
             }
         }
     }
@@ -304,21 +329,23 @@ void rt_dict_free(void *dict_ptr) {
             char *val = *(char **)(dict->value_storage + i * dict->value_size);
             if (val) {
                 if (rt_managed_is_managed(val)) rt_managed_free(val);
-                else pal_free(val);
+                else free(val);
             }
         }
     }
-    pal_free(dict->buckets);
-    pal_free(dict->entries);
-    pal_free(dict->key_storage);
-    pal_free(dict->value_storage);
-    pal_free(dict);
+    free(dict->buckets);
+    free(dict->entries);
+    free(dict->key_storage);
+    free(dict->value_storage);
+    free(dict);
 }
 
 // ── Dicts module aliases (rt_dicts_*) ────────────────────────────────
 int64_t rt_dicts_len(void *dict) { return rt_dict_len(dict); }
+// The same rule as `rt_maps_get`: the value belongs to the map, and the
+// caller gets a reference of its own.
 void *rt_dicts_get(void *dict, const char *key) {
-    return rt_dict_get_ptr(dict, 3, 0, (void *)key, NULL);
+    return rt_maps_get(dict, key);
 }
 int64_t rt_dicts_get_i64(void *dict, const char *key) {
     return rt_dict_get_i64(dict, 3, 0, (void *)key, 0);
@@ -386,8 +413,29 @@ int64_t rt_dicts_is_empty(void *dict) { return rt_dict_len(dict) <= 0 ? 1 : 0; }
 
 // ── Maps module aliases (rt_maps_*) ──────────────────────────────────
 int64_t rt_maps_len(void *map) { return rt_dict_len(map); }
+
+// The value of a key, as a string the caller owns.
+//
+// The map owns the value it stores: `mire_store_value` copies the string into
+// the map, and the map gives it back when the entry goes away. Handing the
+// caller that address gave it a borrowed pointer: Mire treats the result of a
+// `:str` call as the caller's property and releases it when the binding goes
+// out of scope, so the release dropped the map's own reference, the block was
+// freed, and the map was left pointing at storage the allocator had already
+// given back. A read after the removal of the key, or after the end of the
+// scope of the map, then read whatever had taken the place of the value.
+//
+// Give the caller a reference of its own: one more holder of a managed
+// string, or a copy of a string the arena does not manage. The cost is one
+// refcount increment; a use-after-free is not a trade worth making.
 void   *rt_maps_get(void *map, const char *key) {
-    return rt_dict_get_ptr(map, 3, 0, (void *)key, NULL);
+    char *stored = (char *)rt_dict_get_ptr(map, 3, 0, (void *)key, NULL);
+    if (!stored) return NULL;
+    if (rt_managed_is_managed(stored)) {
+        rt_managed_retain(stored);
+        return stored;
+    }
+    return rt_managed_from_cstr(stored);
 }
 int64_t rt_maps_get_i64(void *map, const char *key) {
     return rt_dict_get_i64(map, 3, 0, (void *)key, 0);

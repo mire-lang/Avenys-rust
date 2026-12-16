@@ -1,19 +1,74 @@
-// Range boundary matching verifies value falls within inclusive limits
+// Ranges: `start..end` matches every value between its bounds, inclusive on
+// both ends.
 
 @[test]
-pub fn range_lower_inclusive: () :bool {
-    set value = 3
-    set in_range = value >= 1
-
-    // Tests lower bound (inclusive) check
-    return in_range && value <= 5
+pub fn lower_bound_is_inclusive: () :bool {
+    set value = 1
+    match value {
+        1..5 => { return true }
+        _ => { return false }
+    }
+    return false
 }
 
 @[test]
-pub fn range_upper_inclusive: () :bool {
-    set value = 3
-    set in_range = value <= 5
+pub fn upper_bound_is_inclusive: () :bool {
+    set value = 5
+    match value {
+        1..5 => { return true }
+        _ => { return false }
+    }
+    return false
+}
 
-    // Tests upper bound (inclusive) check
-    return in_range && value >= 1
+@[test]
+pub fn inside_the_range_matches: () :bool {
+    set value = 3
+    match value {
+        1..5 => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn below_the_range_does_not_match: () :bool {
+    set value = 0
+    match value {
+        1..5 => { return false }
+        _ => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn above_the_range_does_not_match: () :bool {
+    set value = 9
+    match value {
+        1..5 => { return false }
+        _ => { return true }
+    }
+    return false
+}
+
+@[test]
+pub fn a_later_range_can_match: () :bool {
+    set value = 50
+    match value {
+        1..10 => { return false }
+        11..100 => { return true }
+        _ => { return false }
+    }
+    return false
+}
+
+@[test]
+pub fn ranges_in_a_match_expression: () :bool {
+    set value = 7
+    set result = match value {
+        1..5 => { 10 }
+        6..10 => { 20 }
+        _ => { 30 }
+    }
+    return result == 20
 }

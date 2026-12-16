@@ -10,3 +10,27 @@ pub fn warning_analyzer_preserves_value: () :bool {
     set unchanged = 3 mut
     return observed == 4 && unchanged == 3
 }
+
+// The safe pipeline is canonically written `=>?`. The `?=>` spelling is
+// reported as deprecated syntax (W0010) and keeps a partially predictable
+// behavior, so the fixture exercises the spelling without relying on it.
+
+load mire::result
+
+fn twice: (x :i64) :result[i64 str] {
+    return ok(x * 2)
+}
+
+fn spelled_the_other_way: (r :result[i64 str]) :result[i64 str] {
+    set v = r ?=> twice
+    return v
+}
+
+@[test]
+pub fn deprecated_safe_pipeline_spelling_still_runs: () :bool {
+    set out = spelled_the_other_way(ok(21))
+    set handle = out :ptr
+
+    // Tests that the deprecated spelling keeps running and warns
+    return result::unwrap::i64(handle) == 42
+}

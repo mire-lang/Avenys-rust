@@ -133,13 +133,27 @@ impl Parser {
             TokenType::Load => {
                 if self.peek_n(1).ttype == TokenType::Bang {
                     self.parse_load_bang_statement()
+                } else if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
                 } else {
                     self.parse_load_statement()
                 }
             }
             TokenType::Module => self.parse_module_statement(),
-            TokenType::Set => self.parse_set_statement(),
-            TokenType::Cons => self.parse_cons_statement(),
+            TokenType::Set => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_set_statement()
+                }
+            }
+            TokenType::Cons => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_cons_statement()
+                }
+            }
             TokenType::Use => {
                 // use always produces an expression statement (side-effect call).
                 // use dasu("hello"), use foo(), use pipeline => ...
@@ -160,13 +174,20 @@ impl Parser {
                 }
             }
             TokenType::Fn => self.parse_fn_statement(Visibility::Private),
+            TokenType::Override => self.parse_fn_statement(Visibility::Private),
             TokenType::Type => self.parse_type_statement(Visibility::Private),
             TokenType::Skill => self.parse_skill_statement(Visibility::Private),
             TokenType::Struct => self.parse_struct_statement(Visibility::Private),
             TokenType::Impl => self.parse_impl_statement(),
             TokenType::Enum => self.parse_enum_statement(Visibility::Private),
             TokenType::Extern => self.parse_extern_statement(),
-            TokenType::Unsafe => self.parse_unsafe_statement(),
+            TokenType::Unsafe => {
+                if self.keyword_heads_path() {
+                    Ok(Statement::Expression(self.parse_expression()?))
+                } else {
+                    self.parse_unsafe_statement()
+                }
+            }
             TokenType::Asm => self.parse_asm_statement(),
             TokenType::If => self.parse_if_statement(),
             TokenType::While => self.parse_while_statement(),
@@ -203,8 +224,62 @@ impl Parser {
         )
     }
 
+    /// Whether the keyword at the head of the statement heads a path.
+    ///
+    /// `set` is the assignment keyword and `load` the loader, but the standard
+    /// library also has a `set` namespace, so `set::error(...)` is a call. The
+    /// `::` tells the two apart: an assignment target is a name, never a path.
+    fn keyword_heads_path(&self) -> bool {
+        self.peek_n(1).ttype == TokenType::Colon && self.peek_n(2).ttype == TokenType::Colon
+    }
+
     fn parse_set_statement(&mut self) -> Result<Statement> {
         self.expect(TokenType::Set)?;
+
+        // `set (a b) = pair` destructures a structural tuple: the names take
+        // the elements in order. The parenthesised form is a pattern, not an
+        // expression; the tuple itself is built with the same parentheses.
+        if self.check(TokenType::Lparen) {
+            let pattern_token = self.peek();
+            self.advance();
+            let mut names = Vec::new();
+            loop {
+                self.skip_newlines();
+                while self.check(TokenType::Comma) {
+                    self.advance();
+                    self.skip_newlines();
+                }
+                if self.check(TokenType::Rparen) || self.is_at_end() {
+                    break;
+                }
+                names.push(self.expect_ident()?);
+            }
+            self.expect(TokenType::Rparen)?;
+            if names.is_empty() {
+                return Err(self.error("A tuple pattern needs at least one name"));
+            }
+            let op = self.advance();
+            if op.ttype != TokenType::Assign {
+                return Err(self.error("Expected '=' after a tuple pattern"));
+            }
+            let value = self.parse_expression()?;
+            let is_mutable = if self.check(TokenType::Mut) {
+                self.advance();
+                true
+            } else {
+                false
+            };
+            for name in &names {
+                self.declare(name);
+            }
+            return Ok(Statement::LetTuple {
+                names,
+                value,
+                is_mutable,
+                line: pattern_token.line,
+                column: pattern_token.column,
+            });
+        }
 
         let var_token = self.peek();
         let target = self.parse_assignment_target()?;
@@ -656,12 +731,14 @@ impl Parser {
                     body,
                     return_type: DataType::None,
                     capture: Vec::new(),
+                    capture_modes: Vec::new(),
                 },
                 Expression::Closure {
                     params: Vec::new(),
                     body: vec![Statement::Return(Some(condition))],
                     return_type: DataType::Bool,
                     capture: Vec::new(),
+                    capture_modes: Vec::new(),
                 },
             ],
             type_args: Vec::new(),

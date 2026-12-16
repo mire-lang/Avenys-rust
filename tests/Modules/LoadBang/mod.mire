@@ -1,5 +1,6 @@
 // Module LoadBang: external load + use! invocation
 load! /tests/Modules/LoadBang/helper
+load! /tests/Modules/LoadBang/nested_group
 
 @[test]
 pub fn loadbang_helper_loaded: () :bool {
@@ -7,4 +8,14 @@ pub fn loadbang_helper_loaded: () :bool {
 
     // Verifies loaded helper symbol is accessible
     return value == 42
+}
+
+@[test]
+pub fn loaded_module_calls_a_group_of_its_own: () :bool {
+    // The loaded module calls `list::total` from inside its own `mean`. The
+    // call and the declaration name the same symbol, so the call resolves.
+    set value = use! nested_group::mean(3, 4)
+
+    // Verifies the in-module call to a nested group produced the right number
+    return value == 3.5
 }

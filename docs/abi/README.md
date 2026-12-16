@@ -2,9 +2,9 @@
 
 > Stable Application Binary Interface for the Mire programming language.
 
-Version: **4.4.15**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-05**
+Date: **2026-12-09**
 
 ---
 
@@ -29,7 +29,7 @@ The following are **language semantics**, not ABI concerns:
 - Generic type representation (monomorphized internally)
 - Async state machine layout
 - Panic/unwind mechanics (v1 = abort)
-- PAL internals (separate PAL ABI v4)
+- The platform layer (it is Mire code in the standard library)
 
 ---
 
@@ -38,8 +38,12 @@ The following are **language semantics**, not ABI concerns:
 Mire provides **full C ABI compatibility** at the FFI boundary. When you declare:
 
 ```mire
-extern fn printf: (fmt :*const i8, ...) :i32 lib "c"
+extern fn printf: (fmt :*const i8, value :i64) :i32 lib "c"
 ```
+
+- A variadic C function is declared with the arguments the program passes:
+  the `...` spelling is not part of the language, so `printf` above is declared
+  for one `i64` argument
 
 The call uses the **target platform's C calling convention** (System V AMD64, AArch64, Windows x64). No Mire ABI conventions apply at this boundary.
 
@@ -47,9 +51,13 @@ The call uses the **target platform's C calling convention** (System V AMD64, AA
 
 - `extern fn ... lib "c"` emits LLVM `declare` with C calling convention
 - Scalar types map to exact-width C counterparts (`i64` <-> `int64_t`, `f64` <-> `double`, `bool` <-> `int`)
-- Strings passed as `char*` (NUL-terminated) or `{ ptr: *const u8, len: usize }` for sized strings
-- Structs passed by value (registers/sret per C ABI) or by pointer
-- Callbacks C -> Mire and Mire -> C supported via function pointers and environment
+- A `str` reaches C as the pointer to its bytes
+- A struct whose fields are all numbers or raw pointers crosses the boundary
+  by value, with the same shape on both sides
+- A C function can call back into the program: the callback is written as a
+  function type in the declaration, and the compiler writes a trampoline with
+  the signature C expects. A callback carries no environment, so it has to be
+  a function of the program or a closure that captures nothing
 
 ---
 
@@ -73,7 +81,8 @@ The call uses the **target platform's C calling convention** (System V AMD64, AA
 ### Composite Types
 
 - **Structs**: C-style field order, standard padding, trailing padding to alignment multiple
-- **Enums**: Discriminant (smallest integer fitting all variants) + payload union
+- **Enums**: Discriminant + payload union
+- **A `maybe[T]`**: a one-bit tag and the payload, `{ i1, T }`
 - **Arrays**: `[N x T]` - contiguous, no metadata
 - **Str**: `{ ptr: *const u8, len: usize }` - fat pointer
 - **Slices**: `{ ptr: *const T, len: usize }` - fat pointer
@@ -107,31 +116,32 @@ fn_name(env_ptr, arg0, arg1, arg2, arg3, arg4, arg5, ...)
 
 ## Symbol Naming
 
+Every function is emitted with the `fn_` prefix, and the parts of a name are
+separated by a `.`:
+
 ```
-Function:  _M<module_len><module><func_len><func><types>
-Example:   _M5Math3addI64I64I64
+Function:  fn_<name>
+Example:   fn_show
 
-Method:    _M<module_len><module><type_len><type><method_len><method><types>
-Closure:   _C<capture_hash><func_len><func><types>
+Module:    fn_<module>.<name>
+Example:   fn_str.from.i64
+
+Namespace: fn_<module>.<group>.<name>
+Example:   fn_str.starts.with
+
+Closure:   fn_closure_<n>
+Example:   fn_closure_0
+
+Extern:    fn_<extern>_wrapper
+Example:   fn_rt_strings_len_wrapper
 ```
 
-### Type Encodings
+The name of the entry module carries no prefix: a function of the file that is
+being compiled is `fn_show`, and a function of a module that was loaded is
+`fn_str.show`.
 
-| Code | Meaning |
-|------|---------|
-| I8, I16, I32, I64, U8, U16, U32, U64 | Integers |
-| F32, F64 | Floats |
-| B | Bool |
-| P | Pointer |
-| S | Str (fat pointer) |
-| V | Vec |
-| M | Map |
-| R | Ref (&T) |
-| Q | Mut Ref (&mut T) |
-| X | Box |
-| T<types> | Tuple |
-| A<count><type> | Array |
-| Z | Zero-sized |
+The types do not appear in the name. A generic function is monomorphized, so
+each instantiation is a function of its own with the name of the generic one.
 
 **No lifetimes, no ownership markers, no borrowing metadata in symbols.**
 
@@ -151,33 +161,42 @@ Closure:   _C<capture_hash><func_len><func><types>
 | Aspect | Mire ABI | C ABI (via FFI) |
 |--------|----------|-----------------|
 | Calling convention | Custom (implicit env_ptr) | Target C ABI |
-| Symbol naming | Mangled (`_M...`) | Unmangled / `#[no_mangle]` |
+| Symbol naming | `fn_` prefixed | The name of the extern |
 | Type layout | Specified in this doc | C standard layout |
 | Return convention | Registers/sret per this ABI | Per C ABI |
 
-### Attributes
+### The boundary
 
-- `#[export_c]` - emits C symbol, C calling convention
-- `extern "C" { ... }` - C calling convention, no env_ptr
-- `#[no_mangle]` - disable mangling
+- An `extern fn` declaration names a C symbol. The declaration is the only
+  place where the C ABI applies: the call uses the target platform's C
+  calling convention and the name of the extern is the name of the symbol
+- A Mire function that is called from C is a function of the library. It
+  takes the environment pointer as its first argument, so a C caller has to
+  pass `NULL` there
+- A closure is a pair of a function pointer and an environment pointer. It
+  is not a C function pointer, so it cannot be handed to a C function that
+  expects one
 
 ---
 
 ## Runtime Tiers & ABI
 
-| Tier | Runtime Symbols | PAL Symbols |
-|------|-----------------|-------------|
-| `minimal` (default) | Demand-driven (used only) | Demand-driven |
-| `none` | None (user provides) | User provides |
+| Tier | Runtime Symbols |
+|------|-----------------|
+| `minimal` (default) | Demand-driven (used only) |
+| `none` | None (user provides) |
 
 The legacy configuration value `full` aliases `minimal`; it does not select a
 separate runtime or expand the linked ABI surface.
+
+The platform layer has no ABI of its own: it is Mire code in the standard
+library, and what it reaches is the C ABI of the C library.
 
 ---
 
 ## Object and Library Production
 
-Mire IR is lowered to native objects by LLVM tooling. Static Mire libraries use `llc` for IR-to-object lowering and `llvm-ar` for archive creation. PAL and runtime C sources remain separate inputs: they are compiled as C objects and linked into the final library using their documented C ABI.
+Mire IR is lowered to native objects by LLVM tooling. Static Mire libraries use `llc` for IR-to-object lowering and `llvm-ar` for archive creation. The runtime C sources remain a separate input: they are compiled as C objects and linked into the final library using their documented C ABI.
 
 Shared-library linking uses `ld.lld` directly. Executable linking uses the Clang driver only as a target-aware CRT/libc/native-library link stage; Mire IR has already been lowered to an object by `llc`.
 
@@ -193,7 +212,6 @@ Documentation is not sufficient to establish ABI compatibility. A release is ABI
 
 ```bash
 cargo test --release --test abi_consistency
-cargo test --release --test pal_conformance
 # Expected: 126 symbols (128 compiler-emitted minus 2 struct-return)
 ```
 
@@ -202,7 +220,7 @@ cargo test --release --test pal_conformance
 ## Related
 
 - [Runtime Config](../rt/README.md)
-- [PAL v4](../pal/README.md)
+- [The platform layer](../pal/README.md)
 - [Avenys Doc Index](../README.md)
 
 ---

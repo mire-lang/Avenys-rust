@@ -75,6 +75,7 @@ fn flatten_one_child(parent_name: &str, child: Statement, out: &mut Vec<Statemen
         return_type,
         visibility,
         is_method,
+        is_override,
         name_line,
         name_column,
     } = child
@@ -95,6 +96,7 @@ fn flatten_one_child(parent_name: &str, child: Statement, out: &mut Vec<Statemen
                 return_type: crate::parser::ast::DataType::None,
                 visibility: crate::parser::ast::Visibility::Public,
                 is_method: false,
+                is_override: false,
                 name_line: 0,
                 name_column: 0,
             });
@@ -114,6 +116,7 @@ fn flatten_one_child(parent_name: &str, child: Statement, out: &mut Vec<Statemen
                 return_type,
                 visibility,
                 is_method,
+                is_override,
                 name_line,
                 name_column,
             });
@@ -244,8 +247,14 @@ pub fn standalone: () { return 42 }
 pub fn other: () { return 10 }
 ";
         let mut program = parse(source).expect("parse should succeed");
+        // The tree before the flattening: the flattening is a no-op, so it
+        // has to give back the same tree. The names alone would not say so:
+        // the bodies could have changed on the way.
+        let before = format!("{:?}", program.statements);
         flatten_nested_functions(&mut program.statements);
+        let after = format!("{:?}", program.statements);
 
+        assert_eq!(before, after, "the flattening changed the program");
         let fns: Vec<_> = find_functions(&program);
         assert_eq!(fns.len(), 2);
         assert_eq!(fn_name(fns[0]), "standalone");
@@ -268,7 +277,7 @@ pub fn unwrap::str: (ptr :ptr) :ptr { return ptr }
     }
 
     #[test]
-    fn preserves_visibility_and_attributes() {
+    fn preserves_visibility() {
         let source = "\
 pub fn group: () {
     fn private_child: () { return 1 }
@@ -290,6 +299,58 @@ pub fn group: () {
         }
         if let Statement::Function { visibility, .. } = public.unwrap() {
             assert_eq!(*visibility, crate::parser::ast::Visibility::Public);
+        }
+    }
+
+    #[test]
+    fn preserves_the_attributes_of_a_nested_function() {
+        // The attributes of a function are read at the top level, and a
+        // nested function carries none of its own when it is written down.
+        // The flattening moves the child out of its parent, and what it
+        // moves has to keep its attributes: a nested test is still a test
+        // once it is lifted out.
+        let child = Statement::Function {
+            name: "child".to_string(),
+            attributes: vec![crate::parser::ast::Attribute {
+                name: "test".to_string(),
+                args: vec![],
+            }],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body: vec![Statement::Return(None)],
+            return_type: crate::parser::ast::DataType::None,
+            visibility: crate::parser::ast::Visibility::Public,
+            is_method: false,
+            is_override: false,
+            name_line: 0,
+            name_column: 0,
+        };
+        let parent = Statement::Function {
+            name: "group".to_string(),
+            attributes: vec![],
+            type_params: vec![],
+            type_param_bounds: vec![],
+            params: vec![],
+            body: vec![child],
+            return_type: crate::parser::ast::DataType::None,
+            visibility: crate::parser::ast::Visibility::Public,
+            is_method: false,
+            is_override: false,
+            name_line: 0,
+            name_column: 0,
+        };
+
+        let mut statements = vec![parent];
+        flatten_nested_functions(&mut statements);
+
+        let child = statements
+            .iter()
+            .find(|s| fn_name(s) == "group::child")
+            .expect("the child was lifted out of its parent");
+        if let Statement::Function { attributes, .. } = child {
+            assert_eq!(attributes.len(), 1, "the child kept its attribute");
+            assert_eq!(attributes[0].name, "test");
         }
     }
 

@@ -1,0 +1,108 @@
+// The holders of a value count it, and a holder releases only its own.
+//
+// A string and an atomic cell count their holders: two bindings may hold the
+// same one, and the last holder to let go is the one that frees it. A holder
+// that takes a value from somebody else takes a reference of its own, because
+// the holder it took it from keeps its own.
+//
+// Four ways of breaking that rule were found while the tools of the
+// documentation were written in Mire. Each of them freed a value that
+// somebody else was still reading, and the reader saw the hole the allocator
+// left behind instead of the value.
+
+load mire::str
+
+// The global the first two tests read.
+set alias_global = "alias-" + "global" :str mut
+
+// The global the last test writes.
+set param_global = "param-" + "global" :str mut
+
+// A local that aliases the global and lets go of it at the end of its scope.
+fn alias_of_a_global: () :i64 {
+    set alias = alias_global
+    return 42
+}
+
+@[test]
+pub fn a_local_that_aliases_a_global_leaves_the_global_alone: () :bool {
+    set answer = alias_of_a_global()
+    // Churn the allocator so a released block is reused and the damage shows
+    // instead of surviving by allocator luck.
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    // Before the fix the global was released with the alias that pointed at
+    // it, and the global read as the noise the churn wrote over it.
+    return answer == 42 && alias_global == "alias-global"
+}
+
+// A function that rebinds its parameter.
+fn rebinds_its_parameter: (text :str) :str {
+    set text = text + "!"
+    return text
+}
+
+@[test]
+pub fn a_rebound_parameter_leaves_the_callers_string_alone: () :bool {
+    set text = str::concat("caller", "-string")
+    set changed = rebinds_its_parameter(text)
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    // Before the fix the rebind released the value the slot held -- the value
+    // of the caller -- and the caller read a hole where its string was.
+    return text == "caller-string" && changed == "caller-string!"
+}
+
+// A function that hands its parameter back.
+fn hands_the_parameter_back: (text :str) :str {
+    return text
+}
+
+@[test]
+pub fn a_returned_alias_is_not_released_by_the_scope_that_holds_it: () :bool {
+    set text = str::concat("returned", "-alias")
+    set i = 0 :i64 mut
+    while i < 4 {
+        // The scope of the body of the loop ends with the iteration, and it
+        // released the value the call handed back -- a value the caller was
+        // still reading.
+        set same = hands_the_parameter_back(text)
+        if str::len(same) == 0 { return false }
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    return text == "returned-alias"
+}
+
+// A function that stores the value of its parameter in a global.
+fn stores_the_parameter_in_the_global: (text :str) :i64 {
+    set param_global = text
+    return str::len(text)
+}
+
+// A function whose scope ends before the global is read again.
+fn in_a_scope_of_its_own: () :i64 {
+    set text = str::concat("kept", "-by-the-global")
+    set answer = stores_the_parameter_in_the_global(text)
+    return answer
+}
+
+@[test]
+pub fn a_global_that_takes_the_value_of_a_parameter_keeps_it: () :bool {
+    set answer = in_a_scope_of_its_own()
+    set i = 0 :i64 mut
+    while i < 8 {
+        set noise = str::concat("churn-" str::from::i64(i))
+        set i += 1
+    }
+    // Before the fix the global took the value of the parameter without a
+    // reference of its own, and the release of the scope that held the
+    // parameter freed the value the global still held.
+    return answer == 18 && param_global == "kept-by-the-global"
+}

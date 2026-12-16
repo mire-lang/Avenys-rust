@@ -6,8 +6,9 @@ struct Point { x :i64, y :i64 }
 pub fn struct_constructs_with_two_fields: () :bool {
     set point = Point(20 22)
 
-    // Tests struct can be created with two integer fields
-    return true
+    // The construction puts the values in the fields, in the order the
+    // declaration named them.
+    return point.x == 20 && point.y == 22
 }
 
 @[test]

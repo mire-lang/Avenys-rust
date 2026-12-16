@@ -204,6 +204,8 @@ fn replace_value_in_op(op: &mut MirOp, copies: &HashMap<usize, MirValue>) -> usi
             replace(val, copies, &mut count);
         }
         MirOp::Alloca(_) => {}
+        // The registration of a scope names the scope, not a value.
+        MirOp::UnwindPush { .. } | MirOp::UnwindPop | MirOp::UnwindPopAll { .. } => {}
     }
     count
 }

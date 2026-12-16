@@ -11,7 +11,7 @@ pub fn main: () :i32 {
     set patterns = vec::with::capacity::str(8) mut
     set i = 0 :i64 mut
     while i < 8 {
-        set patterns = vec::push::str(patterns str::concat_literal_i64("pattern" i))
+        set patterns = vec::push::str(patterns str::concat::literal::i64("pattern" i))
         set i += 1
     }
     // Also add some literal patterns that exist/do not exist

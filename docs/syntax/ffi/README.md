@@ -1,4 +1,4 @@
-// Foreign Function Interface (FFI)
+# Foreign Function Interface (FFI)
 
 ## Overview
 
@@ -6,7 +6,7 @@ Mire supports calling C functions from dynamic libraries and the standard C runt
 
 ## Declaration
 
-```mire
+```mire no-check
 // Library declaration
 extern lib "SDL2"
 extern lib "mylib" "/usr/lib/libmylib.so"
@@ -15,9 +15,13 @@ extern lib "mylib" "/usr/lib/libmylib.so"
 extern fn function_name: (params) :return_type lib "library"
 ```
 
-- `extern lib "name"` - single token, uses `-lname`
-- `extern lib "name" "/path"` - two tokens, adds `-L/path -lname`
+- `extern lib "name"` - single token, links with `-lname`
+- `extern lib "name" "/path/to/lib.so"` - two tokens. When the path exists, the
+  linker is given the file itself and the directory that holds it. When it
+  does not exist, the linker is given `-lname`
 - `extern fn ... lib "library"` - declares external function
+- The name of a library may carry a module prefix: `extern lib "pal.fs"` links
+  with `-lfs`
 
 ## Type Mapping
 
@@ -43,7 +47,7 @@ extern fn function_name: (params) :return_type lib "library"
 
 ## Examples
 
-##// libc
+### libc
 
 ```mire
 extern fn puts: (msg :*mut i8) :i32 lib "c"
@@ -53,7 +57,7 @@ pub fn main: () {
 }
 ```
 
-##// SDL2
+### SDL2
 
 ```mire
 module sdl2
@@ -72,25 +76,130 @@ pub fn quit: () {
 }
 ```
 
-## Binding to PAL (kioto Pattern)
+## Binding to the platform layer
+
+The platform layer is Mire code in the standard library, so a program that
+wants the filesystem does not declare externs of its own: it loads the
+category.
 
 ```mire
-// kioto/core/fs/mod.mire
-extern fn pal_root_remove: (root :i64, path :&str) :bool lib "c"
-extern fn pal_last_error: () :i64 lib "c"
+// kioto/modules/fs/mod.mr
+load mire::pal::root
 
-pub fn remove: (path :&str) :bool {
-    set root = pal_root_open(fs::path::dir(path))
-    if root <= 0 { return false }
-    set ok = pal_root_remove(root, fs::path::name(path))
-    pal_root_close(root)
+pub fn remove: (name :&str) :bool {
+    set root = mire::pal::root::open(".")
+    if root == 0 { return false }
+    set ok = mire::pal::root::remove(root name)
+    mire::pal::root::close(root)
     return ok
 }
 ```
 
-- Declare exactly needed PAL primitives
-- Wrap in safe Mire functions
-- Compose recursion in Mire, not PAL
+- Load the category, not a pile of `extern fn` declarations
+- Wrap the calls in functions with names the package wants
+- Keep the platform layer's vocabulary; the package's vocabulary is its own
+
+The canonical path is used here because the package has a module of its own
+called `fs`: the short name of a category follows the order the modules were
+loaded in, and the canonical path always names the category it spells. A
+category is published once, under that path.
+
+A program that declares its own `extern fn ... lib "c"` still has to allowlist
+those symbols, and the symbols the platform layer reaches, when its manifest
+says `mode = "strict"`.
+
+## Structs by value
+
+A struct whose fields are all numbers or raw pointers crosses the boundary by
+value: the struct of C and the struct of Mire have the same shape, so the
+compiler hands the fields over one by one instead of passing the address of the
+object.
+
+```mire no-check
+struct Pair {
+    first :i64
+    second :i64
+}
+
+extern fn rt_ffi_pair_sum: (pair :Pair) :i64 lib "c"
+
+pub fn main: () {
+    set pair = Pair(40 2)
+    return rt_ffi_pair_sum(pair) == 42
+}
+```
+
+A struct that C answers with comes back by value as well: the value is copied
+into a block of its own, and the program reads the fields out of it.
+
+```mire
+struct Division {
+    quot :i64
+    rem :i64
+}
+
+extern fn ldiv: (numer :i64, denom :i64) :Division lib "c"
+
+pub fn main: () {
+    set result = ldiv(17 5)
+    return result.quot == 3 && result.rem == 2
+}
+```
+
+A struct whose fields C has no shape for — a string, a vector, a `maybe` —
+crosses as a pointer instead. It still reaches C; only the way it crosses
+changes. The checker refuses the struct only when it is not a pointer at all.
+
+The fields have to be numbers or raw pointers. A `char` and an `i128` are
+numbers too, but their layout is not the one C has, so they are not allowed in
+a struct that crosses by value.
+
+## Callbacks
+
+C can call back into the program. The callback is written as a function type
+in the declaration of the function of C:
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+fn compare_i64: (left :ptr, right :ptr) :i32 {
+    // ...
+    return 0 :i32
+}
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, compare_i64)
+}
+```
+
+C holds a plain function pointer, and a function pointer carries no
+environment. The compiler writes a trampoline with the signature C expects and
+hands over its address; the trampoline calls the function of Mire behind it
+with an empty environment, which is what a function of the program has.
+
+A closure that captures nothing crosses the same way:
+
+```mire
+load mire::pal::mem
+
+extern fn qsort: (base :ptr, count :i64, size :i64, compar :fn(ptr ptr) :i32) lib "c"
+
+pub fn main: () {
+    set buffer = mire::pal::mem::alloc(24)
+    qsort(buffer, 3, 8, (left :ptr, right :ptr) => 0 :i32)
+}
+```
+
+A closure that captures something cannot cross: the function pointer of C has
+nowhere to keep what it captured, so the compiler refuses it. A callback held
+in a variable is refused for the same reason — the variable could be a
+closure, and the pointer of C cannot carry one.
+
+The answer of a function of C cannot be a callback: C calls a callback, it
+does not hand one back.
 
 ## How It Works
 
@@ -99,20 +208,24 @@ pub fn remove: (path :&str) :bool {
 3. **Codegen**: `MirExternFunction` -> LLVM `declare`
 4. **Linking**: `toolchain.rs` adds `-L/path -lname` for linker
 
+A struct that crosses by value is reached through a wrapper: the wrapper is
+what reads the fields of the struct and hands them over one by one. A callback
+is reached through a trampoline, written per call site.
+
 ## Limitations
 
-1. **No struct passing by value** between Mire and C
-2. **No callbacks** (C calling Mire functions)
-3. **No Rust interop** (separate effort needed)
-4. **Scalar types only** - exact-width C counterparts
-5. **`extern lib` names module-prefixed** (stripped at link time)
+1. **Scalar types only** - exact-width C counterparts, plus the pointers
+2. **A callback carries no environment** - it has to be a function of the
+   program, or a closure that captures nothing
+3. **A struct that crosses by value has the fields of numbers** - a struct
+   with any other field crosses as a pointer
 
 ## C ABI vs Mire ABI
 
 | Aspect | Mire ABI | C ABI (via FFI) |
 |--------|----------|-----------------|
 | Calling convention | Custom (env_ptr first) | Target C ABI |
-| Symbol naming | Mangled (`_M...`) | Unmangled / `#[no_mangle]` |
+| Symbol naming | `fn_` prefixed | The name of the extern |
 | Type layout | Specified in ABI doc | C standard layout |
 | Return convention | Registers/sret per ABI | Per C ABI |
 
@@ -120,25 +233,42 @@ pub fn remove: (path :&str) :bool {
 
 ## Exporting Mire Functions to C
 
+A library built with `artifact = "shared"` exports its functions under their
+Mire names:
+
 ```mire
-// In library (libt = "cdylib")
-@[export_c]
+// In library (artifact = "shared")
+@[no_main]
+module mylib
+
 pub fn add: (a :i64, b :i64) :i64 {
     return a + b
 }
 ```
 
-- `#[export_c]` emits C symbol with C calling convention
-- No implicit `env_ptr` parameter
-- Symbol not mangled
+The symbol is `fn_add`:
+
+```bash
+nm -D libmylib.so | grep fn_add
+```
+
+A Mire function takes the environment pointer as its first argument, so a C
+caller passes `NULL` there:
+
+```c
+int64_t (*add_fn)(void *, int64_t, int64_t) = dlsym(handle, "fn_add");
+add_fn(NULL, 20, 22);
+```
+
+There is no attribute that turns a Mire function into a C one: the
+`#[export_c]`, `extern "C" { ... }` and `#[no_mangle]` spellings are not part
+of the language.
 
 ## Attributes
 
 | Attribute | Effect |
 |-----------|--------|
-| `#[export_c]` | C symbol, C calling convention |
-| `extern "C" { ... }` | C calling convention block |
-| `#[no_mangle]` | Disable symbol mangling |
+| `@[no_main]` | The library has no entry point of its own |
 
 ## Safety
 

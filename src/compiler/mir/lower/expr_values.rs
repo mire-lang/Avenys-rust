@@ -57,11 +57,7 @@ impl MirLower {
         let is_neg = self.new_temp();
         self.func.blocks[pre_block].push(
             Some(is_neg),
-            MirOp::ICmp(
-                MirCmp::Lt,
-                index.clone(),
-                MirValue::Const(MirConst::Int(0)),
-            ),
+            MirOp::ICmp(MirCmp::Lt, index.clone(), MirValue::Const(MirConst::Int(0))),
             loc,
         );
         self.func.blocks[pre_block].terminator =

@@ -1,0 +1,62 @@
+// A tuple is structural: `(i64 str)` is just the pair of an `i64` and a
+// `str`, with no declaration behind it. Its fields are positional and are
+// read with `.0` and `.1`.
+
+fn make: () :(i64 str) {
+    return (7 "seven")
+}
+
+fn first_of: (pair :(i64 str)) :i64 {
+    return pair.0
+}
+
+fn second_of: (pair :(i64 str)) :str {
+    return pair.1
+}
+
+@[test]
+pub fn a_tuple_holds_values_in_order: () :bool {
+    set pair = (1 "one")
+    return pair.0 == 1 && pair.1 == "one"
+}
+
+@[test]
+pub fn a_tuple_crosses_a_function_boundary: () :bool {
+    set pair = make()
+    return first_of(pair) == 7 && second_of(pair) == "seven"
+}
+
+@[test]
+pub fn tuple_fields_are_nested: () :bool {
+    set nested = ((1 2) "outer")
+    return nested.0.1 == 2 && nested.1 == "outer"
+}
+
+@[test]
+pub fn set_destructures_a_tuple: () :bool {
+    set (number word) = (42 "answer")
+    return number == 42 && word == "answer"
+}
+
+@[test]
+pub fn match_destructures_a_tuple: () :bool {
+    set pair = (3 "three")
+    match pair {
+        (number word) => { return number == 3 && word == "three" }
+    }
+    return false
+}
+
+@[test]
+pub fn tuple_keeps_its_types_in_a_list_of_fields: () :bool {
+    set pair = (1 2)
+    set other = (3 4)
+    return pair.0 + other.1 == 5
+}
+
+@[test]
+pub fn tuple_field_can_be_assigned: () :bool {
+    set pair = (1 2) mut
+    set pair.0 = 5
+    return pair.0 == 5 && pair.1 == 2
+}

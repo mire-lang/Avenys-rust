@@ -92,7 +92,18 @@ pub(super) fn collect_program_dependency_candidates(program: &Program) -> HashSe
     let mut candidates = HashSet::new();
     let mut local_bindings = HashSet::new();
     for statement in &program.statements {
-        if matches!(statement, Statement::Load { .. }) {
+        // The path of a load is a path, not a reference. Its segments are file
+        // names, and a file name is free to look like a symbol: owl's
+        // `load! /src/_externs` put the name `_externs` into the candidate
+        // scope, where it matched the `_externs` namespace export of every
+        // kioto module that loads one — and the selection then asked those
+        // modules for an export they do not have. The symbols a load brings
+        // in are named by the calls that use them, and those calls are
+        // dependencies of their own.
+        if matches!(
+            statement,
+            Statement::Load { .. } | Statement::LoadLocal { .. }
+        ) {
             continue;
         }
         let mut deps = Vec::new();

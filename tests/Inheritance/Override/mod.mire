@@ -1,0 +1,52 @@
+// The replacement of a method of the parent, and the call to it.
+//
+// A type that extends another inherits its methods. A method of the child
+// that has the same name as a method of the parent replaces it, and it has
+// to say so with `override`. The implementation of the child reaches the one
+// of the parent with `super.method()`.
+
+pub struct Animal {
+    name :str
+}
+
+impl Animal {
+    pub fn speak: (self) :str {
+        return "..."
+    }
+
+    pub fn describe: (self) :str {
+        return "an animal"
+    }
+}
+
+pub struct Dog extends Animal {
+    breed :str
+}
+
+impl Dog {
+    override fn speak: (self) :str {
+        return super.speak() + " woof"
+    }
+
+    pub fn kind: (self) :str {
+        return "dog"
+    }
+}
+
+@[test]
+pub fn the_method_of_the_parent_is_inherited: () :bool {
+    set dog = Dog("Rex" "Labrador")
+    return dog.describe() == "an animal"
+}
+
+@[test]
+pub fn the_method_that_replaces_the_one_of_the_parent_is_used: () :bool {
+    set dog = Dog("Rex" "Labrador")
+    return dog.speak() == "... woof"
+}
+
+@[test]
+pub fn the_method_of_the_parent_still_works_for_the_parent: () :bool {
+    set animal = Animal("Generic")
+    return animal.speak() == "..."
+}

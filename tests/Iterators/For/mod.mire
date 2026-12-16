@@ -1,0 +1,69 @@
+// The loop over an iterable. A collection that implements `Iterable` hands
+// out a cursor, and the cursor implements `Iterator`: the loop asks the
+// cursor for the next item until it answers that there is none.
+
+load mire::alloc::vec
+
+pub struct Cursor {
+    items :vec[i64]
+    index :i64
+}
+
+impl Iterator for Cursor {
+    fn next: (self mut) :maybe[i64] {
+        if self.index >= vec::len(self.items) {
+            return mu
+        }
+        set value = self.items[self.index]
+        set self.index = self.index + 1
+        return some(value)
+    }
+}
+
+pub struct Numbers {
+    items :vec[i64]
+}
+
+impl Iterable for Numbers {
+    fn iter: (self) :Cursor {
+        return Cursor(self.items 0)
+    }
+}
+
+pub fn make: (items :vec[i64]) :Numbers {
+    return Numbers(items)
+}
+
+@[test]
+pub fn the_loop_reaches_the_items: () :bool {
+    set numbers = make([1 2 3])
+    set total = 0 mut
+    for value in numbers {
+        set total = total + value
+    }
+    return total == 6
+}
+
+@[test]
+pub fn the_loop_does_not_consume_the_iterable: () :bool {
+    set numbers = make([1 2 3])
+    set first = 0 mut
+    for value in numbers {
+        set first = value
+    }
+    set second = 0 mut
+    for value in numbers {
+        set second = value
+    }
+    return first == 3 && second == 3
+}
+
+@[test]
+pub fn the_loop_binds_the_index: () :bool {
+    set numbers = make([10 20 30])
+    set total = 0 mut
+    for value, index in numbers {
+        set total = total + value + index
+    }
+    return total == 63
+}

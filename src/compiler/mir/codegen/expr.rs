@@ -1,4 +1,4 @@
-use super::builtins::{builtin_to_pal, compile_pal_builtin};
+use super::builtins::{builtin_pal_target, compile_pal_builtin};
 use super::resolve::{coerce_to, coerce_to_bool, resolve_named_call, resolve_typed};
 use super::types::{llvm_type_str, render_struct_llvm_type};
 use super::{LlvmCtx, VEC_GROW_PUSH_I64, sanitize_fn_name, tmp_extra, tmp_result};
@@ -19,6 +19,51 @@ fn float_result_ty(lt: &str, rt: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The fields of an LLVM aggregate type, in order.
+///
+/// The type spells the fields of a struct in the order they are declared, so
+/// the fields can be read back from the type. A type that is not an
+/// aggregate has no fields.
+fn aggregate_fields(ty: &str) -> Option<Vec<String>> {
+    let inner = ty.strip_prefix('{')?.strip_suffix('}')?;
+    let mut fields = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                fields.push(inner[start..index].trim().to_string());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(inner[start..].trim().to_string());
+    Some(fields)
+}
+
+/// The type of the field an `extractvalue` picks out of an aggregate.
+///
+/// The MIR does not carry the type of the extracted field, and the LLVM type
+/// of the aggregate spells its fields in order, so the field is read from
+/// the type. An aggregate whose fields cannot be read keeps the type of the
+/// whole aggregate.
+fn extracted_field_type(aggregate: &str, indices: &[usize]) -> String {
+    let mut current = aggregate.to_string();
+    for index in indices {
+        let Some(fields) = aggregate_fields(&current) else {
+            return aggregate.to_string();
+        };
+        let Some(field) = fields.get(*index) else {
+            return aggregate.to_string();
+        };
+        current = field.clone();
+    }
+    current
 }
 
 pub(crate) enum InstCompile {
@@ -49,6 +94,36 @@ fn call_target_name(callee: &MirValue) -> Option<&str> {
         MirValue::FunctionRef { name, .. } => Some(name.as_str()),
         _ => None,
     }
+}
+
+/// Lower a simple integer math leaf call to the LLVM arithmetic instruction
+/// that computes it directly. `rt_math_leaf_add(a, b) : i64` is pure `a + b`,
+/// `rt_math_leaf_mul(a, b) : i64` is pure `a * b`, and so on, so the call to the
+/// runtime leaf disappears and the compiler emits the instruction at the call
+/// site. Returns `None` for anything that is not a known leaf, which keeps the
+/// compiler on the PAL extern path.
+fn math_leaf_instruction(
+    inst: &MirInst,
+    ctx: &mut LlvmCtx,
+    name: &str,
+    args: &[MirValue],
+) -> Option<String> {
+    let (opcode, ty) = match name {
+        "rt_math_leaf_add" => ("add", "i64"),
+        "rt_math_leaf_sub" => ("sub", "i64"),
+        "rt_math_leaf_mul" => ("mul", "i64"),
+        _ => return None,
+    };
+    if args.len() != 2 {
+        return None;
+    }
+    let (a_s, a_t) = resolve_typed(&args[0], ctx);
+    let (b_s, b_t) = resolve_typed(&args[1], ctx);
+    if a_t != ty || b_t != ty {
+        return None;
+    }
+    let result = tmp_result(ctx, ty, inst.result);
+    Some(format!("%t{} = {} i64 {}, {}", result, opcode, a_s, b_s))
 }
 
 pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
@@ -88,6 +163,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
         if name == "rt_memcpy_fast" && args.len() == 3 {
             return compile_memcpy_fast(inst, ctx, args);
         }
+        // Simple math leaves: lower to LLVM arithmetic instead of a runtime call.
+        // `rt_math_leaf_add(a, b) : i64` is pure `a + b`; the other integer
+        // leaves share the shape, so the substitution drops the runtime call and
+        // its frame from hot paths while the C leaf stays behind the curtain.
+        if let Some(instr) = math_leaf_instruction(inst, ctx, &name, args) {
+            return InstCompile::Normal(vec![instr]);
+        }
         let _ = ret_ty;
     }
 
@@ -111,7 +193,10 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
             if llty == "ptr" {
                 // Zero-initialize string pointer vars so first Store doesn't free garbage
                 extra.push(format!("store ptr null, ptr %t{}", result));
-            } else if llty == "{ ptr, ptr }" {
+            } else if llty.starts_with('{') {
+                // An aggregate starts empty. A `maybe[T]` reads its tag and
+                // its payload out of the aggregate, so the memory it starts
+                // in has to hold the zero value of both fields.
                 extra.push(format!("store {llty} zeroinitializer, ptr %t{result}"));
             }
             String::new()
@@ -187,23 +272,13 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                     "%t{} = call ptr @rt_string_concat(ptr {}, ptr {})",
                     result, lhs, rhs
                 );
-                // A left operand that is a temporary is an intermediate in a
-                // concat chain, and `rt_string_concat` copies the bytes, so
-                // the allocation can be released after use.
-                //
-                // The condition must match `MirOp::Concat`'s lowering, which
-                // decides with `concat_operand_is_owned`: a fresh allocation
-                // whose result is a pointer. Testing the LLVM type name here
-                // instead would free a borrowed variable that happens to be
-                // held in a `ptr`-typed slot — LLVM's `ptr` does not
-                // distinguish a string from a vector, a map, or a borrow, so
-                // the type name cannot answer the ownership question.
-                let free_lhs = if lt == "ptr" && l_str.starts_with('%') {
-                    format!("\n  call void @rt_managed_free(ptr {})", lhs)
-                } else {
-                    String::new()
-                };
-                format!("{}{}", concat_call, free_lhs)
+                // Operand provenance is not represented by the LLVM pointer
+                // type: `%tN` can be a borrowed local, a vector, or a fresh
+                // managed string. Releasing it here can free a still-live
+                // mutable string binding (and later double-free it). The MIR
+                // ownership pass emits explicit Drop operations for owned
+                // values, so this lowering must leave both operands alone.
+                concat_call
             } else {
                 let ty = float_result_ty(&lt, &rt).unwrap_or("i64");
                 let result = tmp_result(ctx, ty, inst.result);
@@ -582,17 +657,14 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 ));
                 extra.push("call i32 @fflush(ptr null)".to_string());
                 String::new()
-            } else if name_opt == Some("env_args") {
-                // env_args() builtin — delegate to runtime
+            } else if name_opt == Some("env.args") {
+                // env::args() builtin — the command line the program was
+                // started with, from the capture the entry point made. The
+                // runtime holds it, so the answer is the program's own
+                // arguments even when /proc is not mounted and even when the
+                // program was started by another program.
                 let result = tmp_result(ctx, "ptr", inst.result);
-                let argc = tmp_extra(ctx, "i32");
-                let argv = tmp_extra(ctx, "ptr");
-                extra.push(format!("{} = load i32, ptr @.argc", argc));
-                extra.push(format!("{} = load ptr, ptr @.argv", argv));
-                format!(
-                    "%t{} = call ptr @rt_get_args(i32 {}, ptr {})",
-                    result, argc, argv
-                )
+                format!("%t{} = call ptr @rt_process_args()", result)
             } else if name_opt == Some("thread.spawn") {
                 if args.is_empty() {
                     String::new()
@@ -650,22 +722,27 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                     }
                 }
             } else if name_opt == Some("thread.join") {
+                // The join of a thread is the compiler's own: it is the one
+                // that reads the value the thread returned. The platform
+                // layer has a join of its own for the threads it starts
+                // itself, and that one is reached through its canonical
+                // path — the short name `thread::join` is the language's.
                 if args.is_empty() {
                     let result = tmp_result(ctx, "i64", inst.result);
-                    format!("%t{result} = call i64 @pal_thread_join(i64 0, ptr null)")
+                    format!("%t{result} = call i64 @rt_thread_join(i64 0, ptr null)")
                 } else {
                     let (tid_val, tid_ty) = resolve_typed(&args[0], ctx);
                     let ret_storage = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_storage} = alloca ptr"));
                     extra.push(format!(
-                        "call i64 @pal_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
+                        "call i64 @rt_thread_join({tid_ty} {tid_val}, ptr {ret_storage})"
                     ));
                     let ret_ptr = tmp_extra(ctx, "ptr");
                     extra.push(format!("{ret_ptr} = load ptr, ptr {ret_storage}"));
                     let result_id = tmp_result(ctx, "i64", inst.result);
                     format!("%t{result_id} = ptrtoint ptr {ret_ptr} to i64")
                 }
-            } else if let Some(llvm_name) = builtin_to_pal(name_opt.unwrap_or("")) {
+            } else if let Some(llvm_name) = builtin_pal_target(name_opt.unwrap_or(""), ctx) {
                 compile_pal_builtin(inst, args, llvm_name, ctx, &mut extra)
             } else if name_opt == Some("call") {
                 // Indirect call via function pointer
@@ -678,17 +755,49 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 } else {
                     Some(tmp_result(ctx, &ll_ret, inst.result))
                 };
-                let (fn_ptr, fn_ptr_ty) = resolve_typed(&args[0], ctx);
-                // Ensure fn_ptr is ptr-typed for the bitcast
-                let fn_ptr_final: String = if fn_ptr_ty != "ptr" {
-                    let tmp = tmp_extra(ctx, "ptr");
+                let (fn_ptr_value, fn_ptr_ty) = resolve_typed(&args[0], ctx);
+                // A function value is a `{ fn_ptr, env_ptr }` pair: the code
+                // pointer travels with the environment it captured. A bare
+                // pointer is a callback that carries no environment.
+                let (fn_ptr_final, env_arg) = if fn_ptr_ty == "{ ptr, ptr }" {
+                    let fn_ptr = tmp_extra(ctx, "ptr");
+                    let env_ptr = tmp_extra(ctx, "ptr");
                     extra.push(format!(
-                        "{} = inttoptr {} {} to ptr",
-                        tmp, fn_ptr_ty, fn_ptr
+                        "{fn_ptr} = extractvalue {{ ptr, ptr }} {fn_ptr_value}, 0"
                     ));
-                    tmp
+                    extra.push(format!(
+                        "{env_ptr} = extractvalue {{ ptr, ptr }} {fn_ptr_value}, 1"
+                    ));
+                    (fn_ptr, format!("ptr {env_ptr}"))
                 } else {
-                    fn_ptr.clone()
+                    // Ensure fn_ptr is ptr-typed for the bitcast
+                    let fn_ptr: String = if fn_ptr_ty != "ptr" {
+                        let tmp = tmp_extra(ctx, "ptr");
+                        extra.push(format!(
+                            "{} = inttoptr {} {} to ptr",
+                            tmp, fn_ptr_ty, fn_ptr_value
+                        ));
+                        tmp
+                    } else {
+                        fn_ptr_value.clone()
+                    };
+                    let env = match &args[0] {
+                        MirValue::FunctionRef { env, .. } => {
+                            let (env_str, env_ty) = resolve_typed(env, ctx);
+                            if env_ty == "ptr" {
+                                format!("ptr {}", env_str)
+                            } else {
+                                let tmp = tmp_extra(ctx, "ptr");
+                                extra.push(format!(
+                                    "{} = inttoptr {} {} to ptr",
+                                    tmp, env_ty, env_str
+                                ));
+                                format!("ptr {}", tmp)
+                            }
+                        }
+                        _ => "ptr null".to_string(),
+                    };
+                    (fn_ptr, env)
                 };
                 let mut arg_strs = Vec::new();
                 let mut param_tys = Vec::new();
@@ -696,19 +805,6 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 // so it always receives an implicit environment pointer as the first argument.
                 // If the callee value carries an environment (e.g. a capturing closure),
                 // pass it through; otherwise pass null.
-                let env_arg = match &args[0] {
-                    MirValue::FunctionRef { env, .. } => {
-                        let (env_str, env_ty) = resolve_typed(env, ctx);
-                        if env_ty == "ptr" {
-                            format!("ptr {}", env_str)
-                        } else {
-                            let tmp = tmp_extra(ctx, "ptr");
-                            extra.push(format!("{} = inttoptr {} {} to ptr", tmp, env_ty, env_str));
-                            format!("ptr {}", tmp)
-                        }
-                    }
-                    _ => "ptr null".to_string(),
-                };
                 arg_strs.push(env_arg);
                 param_tys.push("ptr".to_string());
                 for a in &args[1..] {
@@ -1022,7 +1118,10 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let result = tmp_result(ctx, &at, inst.result);
+            // The extracted value has the type of the field, not the type of
+            // the aggregate it came out of.
+            let field_ty = extracted_field_type(&at, indices);
+            let result = tmp_result(ctx, &field_ty, inst.result);
             format!("%t{} = extractvalue {} {}, {}", result, at, a, idx_str)
         }
         MirOp::InsertValue(agg, val, indices) => {
@@ -1054,11 +1153,31 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
             match ownership {
                 Ownership::ManagedString => format!("call void @rt_managed_free(ptr {})", v),
                 Ownership::List => format!("call void @rt_list_free(ptr {})", v),
+                Ownership::VectorOfStrings => {
+                    format!("call void @rt_vecs_free_strings(ptr {})", v)
+                }
                 Ownership::Dict => format!("call void @rt_dict_free(ptr {})", v),
+                Ownership::Box => format!("call void @rt_free(ptr {})", v),
+                Ownership::Atomic => format!("call void @rt_atomic_release(ptr {})", v),
                 Ownership::Borrowed | Ownership::None => String::new(),
             }
         }
         MirOp::Phi(_, _) => String::new(),
+        MirOp::UnwindPush { scope } => {
+            // The registration of a scope: the release of the scope and the
+            // table of the slots it keeps its values in.
+            let table = ctx
+                .unwind_table
+                .clone()
+                .unwrap_or_else(|| "ptr null".to_string());
+            let owner = ctx.current_func_name.clone().unwrap_or_default();
+            let thunk = format!("@fn_{}_unwind_{}", sanitize_fn_name(&owner), scope);
+            format!("call void @rt_unwind_push(ptr {thunk}, ptr {table})")
+        }
+        MirOp::UnwindPop => "call void @rt_unwind_pop()".to_string(),
+        MirOp::UnwindPopAll { count } => {
+            format!("call void @rt_unwind_pop_n(i64 {count})")
+        }
     };
     let mut result = Vec::with_capacity(extra.len() + 1);
     result.extend(extra);
@@ -1098,11 +1217,7 @@ fn compile_vec_len(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> Ins
     ])
 }
 
-fn compile_vec_get_i64(
-    _inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_vec_get_i64(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (vec_s, _) = resolve_typed(&args[0], ctx);
     let (idx_s, _) = resolve_typed(&args[1], ctx);
     let result = tmp_result(ctx, "i64", _inst.result);
@@ -1169,14 +1284,8 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let done_ref = format!("%{}", done_label);
 
     let is_null = tmp_extra(ctx, "i1");
-    let before = vec![format!(
-        "{} = icmp eq ptr {}, null",
-        is_null, vec_s
-    )];
-    let term = format!(
-        "br i1 {}, label {}, label {}",
-        is_null, null_ref, free_ref
-    );
+    let before = vec![format!("{} = icmp eq ptr {}, null", is_null, vec_s)];
+    let term = format!("br i1 {}, label {}, label {}", is_null, null_ref, free_ref);
 
     // A list pointer addresses the length word, so the block the PAL owns is
     // one word below it.
@@ -1191,8 +1300,16 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
         before,
         term,
         successors: vec![
-            (null_label, Vec::new(), Some(format!("br label {}", done_ref))),
-            (free_label, free_lines, Some(format!("br label {}", done_ref))),
+            (
+                null_label,
+                Vec::new(),
+                Some(format!("br label {}", done_ref)),
+            ),
+            (
+                free_label,
+                free_lines,
+                Some(format!("br label {}", done_ref)),
+            ),
             (done_label, Vec::new(), None),
         ],
     }
@@ -1200,11 +1317,7 @@ fn compile_vec_free(ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
 
 // Fast memory copy: lower to LLVM memcpy intrinsic for vectorized memcpy.
 // Args: dst ptr, src ptr, size in bytes (i64).
-fn compile_memcpy_fast(
-    _inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_memcpy_fast(_inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (dst_s, _) = resolve_typed(&args[0], ctx);
     let (src_s, _) = resolve_typed(&args[1], ctx);
     let (size_s, _) = resolve_typed(&args[2], ctx);
@@ -1217,7 +1330,13 @@ fn compile_memcpy_fast(
     );
     // The result is void; the instruction result is just a dummy if needed.
     if let Some(result) = _inst.result {
-        let dummy = format!("%t{} = call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)", tmp_result(ctx, "void", Some(result)), dst_s, src_s, size_s);
+        let dummy = format!(
+            "%t{} = call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
+            tmp_result(ctx, "void", Some(result)),
+            dst_s,
+            src_s,
+            size_s
+        );
         return InstCompile::Normal(vec![dummy]);
     } else {
         return InstCompile::Normal(vec![call]);
@@ -1241,11 +1360,7 @@ fn compile_memcpy_fast(
 // The alternative -- open-coding the realloc in IR -- multiplied basic blocks
 // per push site for no gain and made every program that pushes in a loop
 // carry the allocation path in its inner loop.
-fn compile_vec_push_i64(
-    inst: &MirInst,
-    ctx: &mut LlvmCtx,
-    args: &[MirValue],
-) -> InstCompile {
+fn compile_vec_push_i64(inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) -> InstCompile {
     let (vec_s, _) = resolve_typed(&args[0], ctx);
     let (val_s, _) = resolve_typed(&args[1], ctx);
     let result = format!("%t{}", tmp_result(ctx, "ptr", inst.result));
@@ -1323,10 +1438,7 @@ fn compile_vec_push_i64(
         full_tmp, len_tmp, cap_tmp
     ));
 
-    let term = format!(
-        "br i1 {}, label {}, label {}",
-        full_tmp, slow_ref, fast_ref
-    );
+    let term = format!("br i1 {}, label {}, label {}", full_tmp, slow_ref, fast_ref);
 
     // Fast path: capacity available. Append and return the same pointer.
     let data_tmp = tmp_extra(ctx, "ptr");

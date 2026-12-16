@@ -38,7 +38,7 @@ if [ "$panic_status" -ne 1 ] || \
     exit 1
 fi
 
-printf 'Runtime input, output, timing, and panic diagnostics passed through the minimal PAL runtime.\n'
+printf 'Runtime input, output, timing, and panic diagnostics passed through the minimal runtime.\n'
 
 # The `full` runtime tier was removed: measurement showed `minimal` produces the
 # same output and diagnostics in ~74% of the binary size. This step keeps the

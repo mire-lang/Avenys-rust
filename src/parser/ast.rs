@@ -45,7 +45,13 @@ pub enum DataType {
     Struct,
     StructNamed(String),
     Db,
-    Tuple,
+    /// A structural tuple: `(i64 str)`. Its fields are positional, not named,
+    /// and two tuples are the same type when their elements are the same types
+    /// in the same order. The bare `tuple` spelling, with no elements written,
+    /// is the opaque form kept for compatibility.
+    Tuple {
+        elements: Vec<DataType>,
+    },
     Set,
     Datetime,
     Unknown,
@@ -55,11 +61,27 @@ pub enum DataType {
     RefMut {
         inner: Box<DataType>,
     },
-    Box,
+    /// An owned heap value: `box[T]`. The payload is stored on the heap and the
+    /// box itself is a pointer-sized handle. A bare `box` keeps the payload
+    /// type unknown until an ascription or `own::` supplies it.
+    Box {
+        inner: Box<DataType>,
+    },
+    /// An atomic cell: `atomic[T]`. The payload sits behind a lock the
+    /// runtime holds, so a read of the cell and a write of it cannot happen
+    /// at the same time as another thread's read or write. The cell is a
+    /// pointer-sized handle; the payload lives behind it.
+    Atomic {
+        inner: Box<DataType>,
+    },
     Enum,
     EnumNamed(String),
+    /// A trait object: `dyn Skill`, or `dyn Skill[T]` for a skill that takes
+    /// type arguments. The type arguments are the ones of the skill, and they
+    /// say what the methods of the object answer.
     DynTrait {
         trait_name: String,
+        type_args: Vec<DataType>,
     },
     Array {
         element_type: Box<DataType>,
@@ -86,6 +108,18 @@ pub enum DataType {
         return_type: Box<DataType>,
     },
     Generic(String),
+}
+
+/// How a closure takes hold of an enclosing binding named in its `with` clause.
+///
+/// Without a clause a closure captures by value, which is the same as `move`.
+/// `&` and `&mut` make the closure share or mutate the binding in place
+/// instead of taking a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CaptureMode {
+    Move,
+    Ref,
+    RefMut,
 }
 
 impl DataType {
@@ -126,10 +160,17 @@ impl DataType {
             "any" | "anything" => DataType::Anything,
             "function" => DataType::Function,
             "db" => DataType::Db,
-            "tuple" => DataType::Tuple,
+            "tuple" => DataType::Tuple {
+                elements: Vec::new(),
+            },
             "set" => DataType::Set,
             "datetime" => DataType::Datetime,
-            "box" => DataType::Box,
+            "box" => DataType::Box {
+                inner: Box::new(DataType::Unknown),
+            },
+            "atomic" => DataType::Atomic {
+                inner: Box::new(DataType::Unknown),
+            },
             _ => DataType::Unknown,
         }
     }
@@ -308,6 +349,9 @@ pub enum Expression {
         body: Vec<Statement>,
         return_type: DataType,
         capture: Vec<(String, DataType)>,
+        /// The capture modes named by an explicit `with (...)` clause. Empty
+        /// when the closure captured implicitly by value.
+        capture_modes: Vec<(String, CaptureMode)>,
     },
     Reference {
         expr: Box<Expression>,
@@ -371,9 +415,24 @@ pub enum Expression {
     /// validates assignability / emits the required conversion; the lower emits a
     /// real `Trunc`/`ZExt`/`SExt`/`Sitofp`/`Fptosi`/`Fptrunc`/`Fpext` when the
     /// inner type differs from `target`.
+    /// A value written with its type: `value :T` or, when `explicit` is set,
+    /// the cast `value as T`. A cast truncates on purpose; an ascription
+    /// refuses a lossy conversion unless the value is a literal that fits.
     Ascription {
         expr: Box<Expression>,
         target: DataType,
+        data_type: DataType,
+        explicit: bool,
+    },
+    /// `catch { ... }` — the body runs under a catcher.
+    ///
+    /// The value is a `maybe[str]`: `None` when the body finished on its own,
+    /// and `Some(message)` when a panic was caught on the way. The body is a
+    /// block of the enclosing function, not a closure of its own: a panic has
+    /// to unwind through the frames that hold the values the body owns, and
+    /// the catcher has to come back to the frame that opened it.
+    Catch {
+        body: Vec<Statement>,
         data_type: DataType,
     },
     /// `use!` wrapper required around calls into `load!`-imported modules.
@@ -387,6 +446,65 @@ pub enum Expression {
     MacroCall {
         inner: Box<Expression>,
     },
+}
+
+impl Expression {
+    /// The type this expression carries.
+    ///
+    /// The type checker writes the resolved type into the node, so this is the
+    /// answer once the program has been analysed and `Unknown` before it. The
+    /// literals are the exception: they carry no slot, so their type is the
+    /// one the literal itself implies.
+    pub fn data_type(&self) -> DataType {
+        match self {
+            Expression::Literal { lit, .. } => match lit {
+                Literal::Int(_) => DataType::I64,
+                Literal::Float(_) => DataType::F64,
+                Literal::Bool(_) => DataType::Bool,
+                Literal::Str(_) => DataType::Str,
+                Literal::Char(_) => DataType::Char,
+                Literal::None => DataType::None,
+                Literal::List(_) => DataType::List,
+                Literal::Dict(..) => DataType::Dict,
+                Literal::Tuple(_) => DataType::Tuple {
+                    elements: Vec::new(),
+                },
+            },
+            Expression::Identifier(id) => id.data_type.clone(),
+            Expression::BinaryOp { data_type, .. } => data_type.clone(),
+            Expression::UnaryOp { data_type, .. } => data_type.clone(),
+            Expression::NamedArg { data_type, .. } => data_type.clone(),
+            Expression::Call { data_type, .. } => data_type.clone(),
+            Expression::List { data_type, .. } => data_type.clone(),
+            Expression::Dict { data_type, .. } => data_type.clone(),
+            Expression::Tuple { data_type, .. } => data_type.clone(),
+            Expression::Index { data_type, .. } => data_type.clone(),
+            Expression::MemberAccess { data_type, .. } => data_type.clone(),
+            Expression::Closure {
+                params,
+                return_type,
+                ..
+            } => DataType::Closure {
+                params: params.iter().map(|(_, ty)| ty.clone()).collect(),
+                return_type: Box::new(return_type.clone()),
+            },
+            Expression::Reference { data_type, .. } => data_type.clone(),
+            Expression::Dereference { data_type, .. } => data_type.clone(),
+            Expression::Box { data_type, .. } => data_type.clone(),
+            Expression::Pipeline { data_type, .. } => data_type.clone(),
+            Expression::Try { data_type, .. } => data_type.clone(),
+            Expression::Ok { data_type, .. } => data_type.clone(),
+            Expression::Err { data_type, .. } => data_type.clone(),
+            Expression::Some { data_type, .. } => data_type.clone(),
+            Expression::Match { data_type, .. } => data_type.clone(),
+            Expression::EnumVariantPath { data_type, .. } => data_type.clone(),
+            Expression::EnumVariant { data_type, .. } => data_type.clone(),
+            Expression::Ascription { data_type, .. } => data_type.clone(),
+            Expression::Catch { data_type, .. } => data_type.clone(),
+            Expression::UseMacro { inner } => inner.data_type(),
+            Expression::MacroCall { inner } => inner.data_type(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -611,6 +729,14 @@ pub enum Statement {
         name_line: usize,
         name_column: usize,
     },
+    /// `set (a b) = pair`: the names take the elements of a tuple in order.
+    LetTuple {
+        names: Vec<String>,
+        value: Expression,
+        is_mutable: bool,
+        line: usize,
+        column: usize,
+    },
     Assignment {
         target: AssignmentTarget,
         value: Expression,
@@ -631,6 +757,10 @@ pub enum Statement {
         return_type: DataType,
         visibility: Visibility,
         is_method: bool,
+        /// The method replaces the method of the same name of the parent, and
+        /// says so: `override fn speak: (self) :str`.
+        #[serde(default)]
+        is_override: bool,
         name_line: usize,
         name_column: usize,
     },
@@ -688,6 +818,9 @@ pub enum Statement {
         name: String,
         visibility: Visibility,
         parent: Option<String>,
+        /// The type arguments of the skill: `skill Iterator[Item]`.
+        #[serde(default)]
+        type_params: Vec<String>,
         methods: Vec<TraitMethodSig>,
     },
     Impl {

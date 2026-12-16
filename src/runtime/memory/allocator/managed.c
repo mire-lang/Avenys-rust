@@ -2,25 +2,89 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "pal.h"
+
+#if !defined(__wasm__)
+#include <pthread.h>
+#endif
+
+// ── The lock of the allocator ────────────────────────────────────────────
+//
+// The runtime starts threads, and the allocator is shared state: the place
+// in the arena, the lists of the free blocks and the counters. Two threads
+// that allocate at the same time grew the arena at the same time: the
+// second thread was given the bytes the first one had reserved for its own
+// string, and the string of the first thread came back with the bytes of
+// the second one.
+//
+// The lock is held for the short part of the work — the place in the arena,
+// the list of the free blocks, the counters — and not for the copy of the
+// bytes of the string, which belongs to the block that was just handed out.
+//
+// A WebAssembly program in the WASI preview 1 profile has the one thread it
+// was given: there is nothing to lock there.
+
+#if defined(__wasm__)
+
+static void allocator_lock_take(void) {}
+static void allocator_lock_give(void) {}
+
+#else
+
+static pthread_mutex_t allocator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void allocator_lock_take(void) { pthread_mutex_lock(&allocator_lock); }
+static void allocator_lock_give(void) { pthread_mutex_unlock(&allocator_lock); }
+
+#endif
 
 // ── Arena allocator with refcounting and size-class free lists ────────────────
 //
 // All managed strings are allocated from a single contiguous arena.
 // Each string has a reference count in its header. When the refcount
 // reaches zero, the string is added to a size-class free list for reuse.
-// The arena reserves its full address range through the PAL to avoid pointer
-// invalidation on growth (which would invalidate free-list pointers). Hosts
-// without lazy virtual-memory reservation use a different runtime tier.
-// The entire arena is released at program exit via rt_managed_cleanup_all().
+// The arena reserves its full address range up front, through the machine,
+// to avoid pointer invalidation on growth (which would invalidate free-list
+// pointers). Hosts without lazy virtual-memory reservation use a different
+// runtime tier. The entire arena is released at program exit via
+// rt_managed_cleanup_all().
 
 #define ARENA_MAX_SIZE     (1024 * 1024 * 1024) // 1 GB cap
 #define NUM_SIZE_CLASSES 9
 
-// Size classes: 16, 32, 64, 128, 256, 512, 1024, 2048, 4096 bytes
-static const size_t SIZE_CLASSES[NUM_SIZE_CLASSES] = {
-    16, 32, 64, 128, 256, 512, 1024, 2048, 4096
-};
+#if defined(__wasm__)
+
+// A WebAssembly program cannot reserve an address range: its memory is the
+// one the host gave it. The arena is therefore unavailable here, and the
+// minimal allocator is the one that fits.
+
+static void *arena_reserve(size_t size) {
+    (void)size;
+    return NULL;
+}
+
+static void arena_release(void *region, size_t size) {
+    (void)region;
+    (void)size;
+}
+
+#else
+
+#include <sys/mman.h>
+
+// The reservation is not backed by anything: the pages come into being
+// when they are written to, so a program that uses a hundred strings does
+// not pay for a gigabyte.
+static void *arena_reserve(size_t size) {
+    void *region = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return region == MAP_FAILED ? NULL : region;
+}
+
+static void arena_release(void *region, size_t size) {
+    (void)munmap(region, size);
+}
+
+#endif
 
 typedef struct FreeBlock {
     size_t size;      // total block size (including header)
@@ -39,11 +103,10 @@ static int64_t mem_alloc_bytes = 0;
 static int64_t mem_free_bytes = 0;
 static int64_t mem_peak_bytes = 0;
 static int64_t mem_current_bytes = 0;
-static int mem_stats_printed = 0;
 
 static int arena_ensure_initialized(void) {
     if (arena_base) return 1;
-    arena_base = (char *)pal_memory_reserve((int64_t)ARENA_MAX_SIZE);
+    arena_base = (char *)arena_reserve(ARENA_MAX_SIZE);
     if (!arena_base) return 0;
     arena_cap = ARENA_MAX_SIZE;
     arena_pos = 0;
@@ -89,27 +152,6 @@ static inline char *free_list_pop_fast(int idx) {
     return header_ptr;
 }
 
-static char *free_list_find(size_t need) {
-    int idx = size_class_index(need);
-    // Fast path: if there's a block in the exact size class, use it without size check
-    char *fast = free_list_pop_fast(idx);
-    if (fast) return fast;
-    // Slow path: search for a block that fits (for oversized allocations)
-    char **prev = (char **)&free_lists[idx];
-    while (*prev) {
-        char *header_ptr = *prev;
-        MireManagedString *hdr = (MireManagedString *)header_ptr;
-        char *data_area = (char *)(hdr + 1);
-        FreeBlock *curr = (FreeBlock *)data_area;
-        if (curr->size >= need) {
-            *prev = curr->next;
-            return header_ptr;
-        }
-        prev = &curr->next;
-    }
-    return NULL;
-}
-
 // ── Managed pointer detection ─────────────────────────────────────────
 
 // The address has to be the START of a block, not merely somewhere inside the
@@ -120,15 +162,33 @@ static char *free_list_find(size_t need) {
 // size, which is how a perfectly ordinary `strings::replace::all(s ".mr" "")`
 // produced an empty string and eventually a double free.
 //
-// The flags word is the discriminator: only rt_managed_alloc() ever sets
-// MIRE_STR_MANAGED, and it sets it on the block header. The offset is checked
-// against the arena first so a pointer near the base cannot read before it.
+// The mark of the allocator is the discriminator: only rt_managed_alloc()
+// ever writes MIRE_STR_MAGIC, and it writes it in the header of the block.
+// The flags word alone was not enough: it is one bit, and the bytes of the
+// middle of a string carry that bit once every two hundred and fifty-six
+// strings. The mark is a whole word, and the bytes of a string do not carry
+// it by accident.
+//
+// The other two checks are about the shape of the block. The blocks of the
+// arena are laid out in multiples of sixteen bytes, so the header of a block
+// starts at such a place — a pointer into the middle of a string does not.
+// And the length of a string cannot be above its capacity.
 int rt_managed_is_managed(const char *data_ptr) {
     if (!data_ptr || !arena_base) return 0;
-    size_t offset = (size_t)((const char *)data_ptr - arena_base);
-    if (offset < offsetof(MireManagedString, data) || offset >= arena_pos) return 0;
+    if (data_ptr < arena_base) return 0;
+    size_t offset = (size_t)(data_ptr - arena_base);
+    size_t data_offset = offsetof(MireManagedString, data);
+    if (offset < data_offset) return 0;
+    size_t header_offset = offset - data_offset;
+    // The header of the block has to be inside the arena.
+    if (header_offset + sizeof(MireManagedString) > arena_pos) return 0;
+    // The blocks of the arena are laid out in multiples of sixteen bytes.
+    if (header_offset % 16 != 0) return 0;
     const MireManagedString *hdr = rt_string_header(data_ptr);
-    return (hdr->flags & MIRE_STR_MANAGED) != 0;
+    if (hdr->magic != MIRE_STR_MAGIC) return 0;
+    if ((hdr->flags & MIRE_STR_MANAGED) == 0) return 0;
+    if (hdr->len > hdr->cap) return 0;
+    return 1;
 }
 
 int rt_managed_contains(const char *data_ptr) {
@@ -195,7 +255,7 @@ size_t rt_string_growth_cap(size_t min_cap) {
 char *rt_strdup_raw(const char *src) {
     size_t len = strlen(src) + 1;
     if (len > (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)len);
+    char *out = (char *)rt_malloc((int64_t)len);
     if (out == NULL) return NULL;
     memcpy(out, src, len);
     return out;
@@ -203,7 +263,7 @@ char *rt_strdup_raw(const char *src) {
 
 char *rt_strdup_raw_n(const char *src, size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (out == NULL) return NULL;
     if (len > 0) memcpy(out, src, len);
     out[len] = '\0';
@@ -212,16 +272,28 @@ char *rt_strdup_raw_n(const char *src, size_t len) {
 
 // ── Arena allocation with size-class free lists ────────────────────────
 
-char *rt_managed_alloc(size_t len) {
+// The allocation itself, with the lock of the allocator held.
+static char *managed_alloc_locked(size_t len) {
     // This function is compiled by tcc, which does not inline the `static
     // inline` helpers below: every one of them became a real call on the
     // numeric_format path (two million round trips). The growth-cap loop,
     // size-class index and free-list pop are written out here so an
     // allocation stays a single call from the caller.
+    //
+    // The growth of the capacity has to notice that it does not fit. The
+    // count arrives as an unsigned number, and a length that was negative
+    // became the largest number there is: the loop grew the capacity until
+    // it wrapped around to zero, and the program hung in it.
     size_t cap = 16;
-    while (cap < len) cap += cap >> 1;
+    while (cap < len) {
+        size_t next = cap + (cap >> 1);
+        if (next <= cap) return NULL; // the size does not fit
+        cap = next;
+    }
     size_t total = sizeof(MireManagedString) + cap + 1;
+    if (total < cap) return NULL; // the size does not fit
     total = (total + 15) & ~(size_t)15;
+    if (total < cap + 16) return NULL; // the alignment wrapped around
 
     int idx;
     if (total <= 32) {
@@ -236,14 +308,29 @@ char *rt_managed_alloc(size_t len) {
         idx = total <= 2048 ? 7 : 8;
     }
 
-    char *header_ptr = free_lists[idx];
+    // Size classes group a range of capacities, so the head block can be
+    // smaller than this request. Keep undersized blocks in the list and take
+    // the first one whose recorded capacity can hold the new string.
+    char **free_link = &free_lists[idx];
+    char *header_ptr = NULL;
+    while (*free_link) {
+        char *candidate_ptr = *free_link;
+        MireManagedString *candidate = (MireManagedString *)candidate_ptr;
+        FreeBlock *block = (FreeBlock *)(candidate_ptr + sizeof(MireManagedString));
+        if (candidate->cap >= cap) {
+            *free_link = block->next;
+            header_ptr = candidate_ptr;
+            break;
+        }
+        free_link = &block->next;
+    }
     if (header_ptr) {
         MireManagedString *header = (MireManagedString *)header_ptr;
-        FreeBlock *block = (FreeBlock *)(header_ptr + sizeof(MireManagedString));
-        free_lists[idx] = block->next;
+        // Preserve the physical block capacity: lowering it would put a larger
+        // block into a smaller free list when the string is released.
         header->len = len;
-        header->cap = cap;
-        // flags is already MIRE_STR_MANAGED from previous use
+        // flags and magic are already MIRE_STR_MANAGED and MIRE_STR_MAGIC
+        // from previous use
         header->utf8_cp = 0;
         header->refs = 1;
         header->data[len] = '\0';
@@ -262,6 +349,7 @@ char *rt_managed_alloc(size_t len) {
     header->len = len;
     header->cap = cap;
     header->flags = MIRE_STR_MANAGED;
+    header->magic = MIRE_STR_MAGIC;
     header->utf8_cp = 0;
     header->refs = 1;
     header->data[len] = '\0';
@@ -272,6 +360,15 @@ char *rt_managed_alloc(size_t len) {
     if (mem_current_bytes > mem_peak_bytes) mem_peak_bytes = mem_current_bytes;
 
     return header->data;
+}
+
+// The allocation, with the lock of the allocator held while the block is
+// taken and released.
+char *rt_managed_alloc(size_t len) {
+    allocator_lock_take();
+    char *out = managed_alloc_locked(len);
+    allocator_lock_give();
+    return out;
 }
 
 char *rt_managed_from_slice(const char *src, size_t len) {
@@ -313,7 +410,7 @@ char *rt_managed_printf_f64(const char *fmt, double value) {
 char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
     int needed = snprintf(NULL, 0, fmt, value);
     if (needed < 0) return rt_strdup_raw("");
-    char *out = (char *)pal_alloc((int64_t)needed + 1);
+    char *out = (char *)rt_malloc((int64_t)needed + 1);
     if (out == NULL) return rt_strdup_raw("");
     snprintf(out, (size_t)needed + 1, fmt, value);
     return out;
@@ -323,22 +420,35 @@ char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
 
 void rt_managed_retain(char *data_ptr) {
     if (!data_ptr) return;
-    if (!rt_managed_is_managed(data_ptr)) return;
-    MireManagedString *hdr = rt_string_header(data_ptr);
-    if (hdr->refs > 0) {
-        hdr->refs++;
+    // The count of the references is shared state: two threads that keep a
+    // reference to the same string at the same time counted one reference
+    // twice, and the string was released while the other thread still had
+    // it.
+    allocator_lock_take();
+    if (rt_managed_is_managed(data_ptr)) {
+        MireManagedString *hdr = rt_string_header(data_ptr);
+        if (hdr->refs > 0) {
+            hdr->refs++;
+        }
     }
+    allocator_lock_give();
 }
 
-void rt_managed_free(char *value) {
+// The release of a string, with the lock of the allocator held.
+static void managed_free_locked(char *value) {
     // Flattened for the same reason as rt_managed_alloc: tcc turns every
     // `static inline` helper into a real call. A drop to zero refs is the
     // common case for the temporary strings numeric_format creates, so the
     // managed check, size class and free-list push are written out here.
     if (!value || !arena_base) return;
+    if (value < arena_base) return;
     size_t offset = (size_t)(value - arena_base);
     if (offset < offsetof(MireManagedString, data) || offset >= arena_pos) return;
     MireManagedString *hdr = (MireManagedString *)(value - offsetof(MireManagedString, data));
+    // The mark of the allocator: a pointer into the middle of a string has
+    // no header in front of it, and the release must not touch the bytes of
+    // the string as if they were a reference count.
+    if (hdr->magic != MIRE_STR_MAGIC) return;
     if (!(hdr->flags & MIRE_STR_MANAGED)) return;
     if (hdr->refs <= 0) return;
     hdr->refs--;
@@ -366,12 +476,20 @@ void rt_managed_free(char *value) {
     // Track deallocation
     mem_free_count++;
     mem_free_bytes += total;
-    if (mem_current_bytes >= total) mem_current_bytes -= total;
+    if (mem_current_bytes >= 0 && (uint64_t)mem_current_bytes >= total)
+        mem_current_bytes -= (int64_t)total;
+}
+
+void rt_managed_free(char *value) {
+    allocator_lock_take();
+    managed_free_locked(value);
+    allocator_lock_give();
 }
 
 void rt_managed_cleanup_all(void) {
+    allocator_lock_take();
     if (arena_base) {
-        (void)pal_memory_release(arena_base, (int64_t)ARENA_MAX_SIZE);
+        arena_release(arena_base, ARENA_MAX_SIZE);
         arena_base = NULL;
     }
     arena_pos = 0;
@@ -379,6 +497,7 @@ void rt_managed_cleanup_all(void) {
     for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
         free_lists[i] = NULL;
     }
+    allocator_lock_give();
 }
 
 // ── Memory statistics ────────────────────────────────────────────────────
@@ -521,5 +640,11 @@ int64_t rt_strings_index_of_utf8(const char *s, const char *sub) {
 
 void rt_panic(const char *message) {
     rt_runtime_write_panic_message(message, 0);
-    pal_process_exit(101);
+    // A build that unwinds lets the panic travel: the values the frames own
+    // are released on the way out, and a catcher may take the panic back.
+    // A build that aborts ends here, as it always did.
+    if (rt_panic_unwinding()) {
+        rt_unwind_run(message);
+    }
+    exit(101);
 }

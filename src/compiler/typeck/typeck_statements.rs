@@ -80,6 +80,38 @@ impl TypeChecker {
         Ok(())
     }
 
+    pub(super) fn check_let_tuple_statement(
+        &mut self,
+        names: &[String],
+        value: &mut Expression,
+        is_mutable: bool,
+    ) -> Result<()> {
+        let value_type = self.check_expression(value)?;
+        let DataType::Tuple { elements } = &value_type else {
+            return Err(type_error_at_span(
+                self.current_span,
+                format!(
+                    "Cannot destructure a value of type {:?} into a tuple pattern",
+                    value_type
+                ),
+            ));
+        };
+        if elements.len() != names.len() {
+            return Err(type_error_at_span(
+                self.current_span,
+                format!(
+                    "Tuple pattern has {} name(s) but the value has {} element(s)",
+                    names.len(),
+                    elements.len()
+                ),
+            ));
+        }
+        for (name, element_type) in names.iter().zip(elements.iter()) {
+            self.insert_var(name.clone(), element_type.clone(), is_mutable);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_assignment_statement(
         &mut self,
         target: &mut AssignmentTarget,
@@ -194,6 +226,15 @@ impl TypeChecker {
                     )
                 })?;
 
+            // A private field is written from the module that declares the
+            // type only.
+            self.check_field_visibility(
+                struct_name,
+                field_name,
+                field.visibility,
+                class_sig.origin.as_deref(),
+            )?;
+
             if !self.is_assignable(&field.data_type, value_type) {
                 return Err(type_error_at_span(
                     self.current_span,
@@ -297,7 +338,7 @@ impl TypeChecker {
         let iter_type = self.check_expression(iterable)?;
         self.push_scope();
 
-        let item_type = Self::loop_item_type(iterable, iter_type);
+        let item_type = self.loop_item_type(iterable, iter_type);
         self.insert_var(variable.to_string(), item_type, true);
         if let Some(index_name) = index {
             self.insert_var(index_name.clone(), DataType::I64, true);
@@ -317,7 +358,7 @@ impl TypeChecker {
         let iter_type = self.check_expression(iterable)?;
         self.push_scope();
 
-        let item_type = Self::loop_item_type(iterable, iter_type);
+        let item_type = self.loop_item_type(iterable, iter_type);
         self.insert_var(variable.to_string(), item_type, true);
 
         self.check_statements(body)?;
@@ -334,24 +375,25 @@ impl TypeChecker {
         let value_type = self.check_expression(value)?;
         self.validate_match_coverage(&value_type, cases, !default.is_empty())?;
         for (case_expr, case_body) in cases.iter_mut() {
-            if !Self::is_match_identifier_pattern(case_expr) {
-                let case_type = self.check_match_pattern(case_expr)?;
-                if value_type != DataType::Unknown
-                    && case_type != DataType::Unknown
-                    && !self.is_assignable(&value_type, &case_type)
-                {
-                    return Err(type_error_at_span(
-                        self.current_span,
-                        format!(
-                            "Match case type mismatch: value is {:?}, case is {:?}",
-                            value_type, case_type
-                        ),
-                    ));
-                }
-            }
-
             self.push_scope();
-            self.insert_match_pattern_bindings(case_expr);
+            // The names of the pattern are bound before the pattern and its
+            // guard are checked: a guard may read the names the pattern
+            // introduces.
+            self.insert_match_pattern_bindings(case_expr, &value_type);
+            let case_type = self.check_match_pattern(case_expr, &value_type)?;
+            if value_type != DataType::Unknown
+                && case_type != DataType::Unknown
+                && !self.is_assignable(&value_type, &case_type)
+            {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Match case type mismatch: value is {:?}, case is {:?}",
+                        value_type, case_type
+                    ),
+                ));
+            }
+            self.check_match_guards(case_expr)?;
             self.check_statements(case_body)?;
             self.pop_scope();
         }
@@ -362,14 +404,24 @@ impl TypeChecker {
         Ok(())
     }
 
-    fn loop_item_type(iterable: &Expression, iter_type: DataType) -> DataType {
+    /// The type of the items a loop yields.
+    ///
+    /// A type that implements `Iterable` says what it yields: the item of
+    /// its cursor. The collections the language knows (a vector, an array, a
+    /// string) say it themselves.
+    fn loop_item_type(&self, iterable: &Expression, iter_type: DataType) -> DataType {
+        if let Some(item) = self.iteration_item_type(&iter_type) {
+            return item;
+        }
         match iterable {
             Expression::Call { name, .. } if name == "range" => DataType::I64,
             _ => match iter_type {
                 DataType::Array { element_type, .. } | DataType::Slice { element_type } => {
                     *element_type
                 }
-                DataType::Tuple => DataType::Anything,
+                // A tuple is not a collection of one kind; iterating one has no
+                // element type to offer.
+                DataType::Tuple { .. } => DataType::Anything,
                 DataType::List => DataType::Anything,
                 DataType::Vector { element_type, .. } => *element_type,
                 DataType::Str => DataType::Str,
@@ -445,7 +497,7 @@ impl TypeChecker {
             ));
         }
 
-        self.pop_scope();
+        self.discard_scope();
 
         self.in_macro_definition = old_in_macro_def;
 
@@ -662,9 +714,11 @@ impl TypeChecker {
         if let Some(trait_name) = trait_name {
             self.validate_trait_impl(trait_name, type_name, methods)?;
         }
+        self.validate_overrides(trait_name, type_name, methods)?;
 
         let old_self = self.impl_self_type.take();
         let old_self_name = self.impl_self_name.take();
+        let old_trait_name = self.impl_trait_name.take();
         let old_impl_params = std::mem::take(&mut self.impl_type_params);
         self.impl_type_params = type_params.to_vec();
         let method_mask = self
@@ -697,11 +751,13 @@ impl TypeChecker {
                 }
             });
             self.impl_self_name = Some(type_name.to_string());
+            self.impl_trait_name = trait_name.clone();
             self.check_statement(method)?;
         }
 
         self.impl_self_type = old_self;
         self.impl_self_name = old_self_name;
+        self.impl_trait_name = old_trait_name;
         self.impl_type_params = old_impl_params;
         Ok(())
     }

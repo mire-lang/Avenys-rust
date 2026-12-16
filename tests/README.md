@@ -36,17 +36,21 @@ executable smoke tests live beside each artifact, so a successful link is not
 mistaken for a successful runtime call:
 
 ```text
-mire build ../kioto/code/mod.mire --artifact shared --output tests/libs/kioto/kioto.so
-mire build ../kioto/code/mod.mire --artifact static --output tests/libs/kioto/kioto.a
-mire build ../mire/code/mod.mire --artifact shared --output tests/libs/mire/mire.so
-mire build ../mire/code/mod.mire --artifact static --output tests/libs/mire/mire.a
+mire build ../kioto/src/mod.mr --artifact shared --output tests/libs/kioto/kioto.so
+mire build ../kioto/src/mod.mr --artifact static --output tests/libs/kioto/kioto.a
+mire build ../mire/src/lib.mire --artifact shared --output tests/libs/mire/mire.so
+mire build ../mire/src/lib.mire --artifact static --output tests/libs/mire/mire.a
 cp /usr/lib/libsqlite3.so tests/libs/sqlite/libsqlite3.so
 cp tests/libs/sqlite/libsqlite3.so tests/libs/sqlite/libsqlite3.so.0
 ```
 
+A shared object records the sonames of the libraries it was linked against, so
+a fixture built on one machine does not always link on another. CI builds the
+fixtures on the runner, from the same checkouts the tests use.
+
 The corresponding native checks are:
 
-- `tests/libs/kioto/tests/mod.mire`: calls `pal_cpu_count` from `kioto.so`.
+- `tests/libs/kioto/tests/mod.mire`: calls `rt_cpu_count` from `kioto.so`.
 - `tests/libs/mire/tests/mod.mire`: calls `mire_hash_u64` from `mire.so`.
 - `tests/libs/sqlite/tests/mod.mire`: calls `sqlite3_libversion_number` from
   the copied SQLite shared object.
@@ -56,14 +60,14 @@ The corresponding native checks are:
 These checks are discovered by the main suite and included in its global
 count.
 
-## Known documented mismatch
+## The heap box
 
-The language documentation currently shows `box(value)` as an allocator
-builtin. The active compiler does not register a `box` builtin, so the Box
-family tests the supported `Box[T]` generic record construction and field
-access instead of hiding the missing allocator behind a constant return. A
-compiler regression for registering the documented allocator must be added
-before changing that fixture to dereference a heap box.
+The `Box` family (`tests/Collections/Box/mod.mire`) exercises the heap
+allocator: `own::(x) :T` moves a value to the heap, `*b` reads the payload
+back, the scope exit releases the box and `drop::(b)` releases it early.
+The fixture used to exercise the generic `Box[T]` record instead, because the
+allocator did not exist yet; both are still valid Mire, and the record form
+is covered by the generics family.
 
 The server is pinned to these fixture libraries through explicit `extern lib`
 paths in `tests/log/web/src/server.mire`. Rebuild the Kioto and Mire fixtures

@@ -1,5 +1,4 @@
 #include "runtime.h"
-#include "pal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -10,13 +9,13 @@
 //   list_ptr[-1] = capacity   list_ptr[0] = length   list_ptr[1..] = data
 // A "header" therefore always means `list_ptr - 1`.
 //
-// Allocation goes straight to the PAL (alloc/realloc/free). An earlier version
-// kept a size-class free list to recycle freed blocks. It was removed: it
-// stored its links in the block's data area, could not distinguish a 32-byte
-// request from a 33-byte one without walking the chain, and was not
-// thread-safe. It also did not pay for itself -- glibc already recycles
-// same-size blocks through its tcache, and a growing vector reallocates via
-// pal_realloc, which can often extend a block in place.
+// Allocation goes straight to the C heap (malloc/realloc/free). An earlier
+// version kept a size-class free list to recycle freed blocks. It was
+// removed: it stored its links in the block's data area, could not
+// distinguish a 32-byte request from a 33-byte one without walking the
+// chain, and was not thread-safe. It also did not pay for itself -- glibc
+// already recycles same-size blocks through its tcache, and a growing
+// vector reallocates via realloc, which can often extend a block in place.
 
 static int list_allocation_size(int64_t capacity, int64_t elem_size, size_t *out) {
     if (capacity < 0 || elem_size <= 0) return 0;
@@ -33,7 +32,7 @@ void *rt_list_create(int64_t initial_cap, int64_t elem_size) {
     if (initial_cap < 4) initial_cap = 4;
     size_t allocation_size;
     if (!list_allocation_size(initial_cap, elem_size, &allocation_size)) return NULL;
-    int64_t *ptr = (int64_t *)pal_alloc((int64_t)allocation_size);
+    int64_t *ptr = (int64_t *)rt_malloc((int64_t)allocation_size);
     if (!ptr) return NULL;
     ptr[0] = initial_cap;
     ptr[1] = 0;
@@ -49,26 +48,24 @@ static void *list_grow(void *list_ptr, int64_t elem_size) {
     int64_t *hdr = (int64_t *)list_ptr - 1;
     int64_t old_cap = hdr[0];
     int64_t old_len = hdr[1];
-    if (old_cap > INT64_MAX - (old_cap >> 1)) return NULL;
-    // 1.5x growth, matching the C reference kernel, so the benchmark compares
-    // like with like instead of paying for a different reallocation schedule.
-    // Every push costs the same amortized work, and the copy volume differs
-    // from C by less than the measurement noise.
-    int64_t new_cap = old_cap < 4 ? 4 : old_cap + (old_cap >> 1);
+    // Doubling matches Rust Vec's amortized append behavior and minimizes
+    // repeated copies. Keep overflow checked before multiplying.
+    if (old_cap > INT64_MAX / 2) return NULL;
+    int64_t new_cap = old_cap < 4 ? 4 : old_cap * 2;
     size_t allocation_size;
     if (!list_allocation_size(new_cap, elem_size, &allocation_size)) return NULL;
-    // pal_realloc keeps the old contents and can extend the block in place,
+    // realloc keeps the old contents and can extend the block in place,
     // which is exactly what the C leg gets from realloc(3).
-    int64_t *new_ptr = (int64_t *)pal_realloc(hdr, (int64_t)allocation_size);
+    int64_t *new_ptr = (int64_t *)rt_realloc(hdr, (int64_t)allocation_size);
     if (!new_ptr) {
         // realloc failure leaves the old block owned by us. Copy by hand so a
         // failed growth costs one allocation instead of losing the vector.
         size_t old_size;
         if (!list_allocation_size(old_cap, elem_size, &old_size)) return NULL;
-        new_ptr = (int64_t *)pal_alloc((int64_t)allocation_size);
+        new_ptr = (int64_t *)rt_malloc((int64_t)allocation_size);
         if (!new_ptr) return NULL;
         memcpy(new_ptr, hdr, old_size);
-        pal_free(hdr);
+        free(hdr);
     }
     new_ptr[0] = new_cap;
     new_ptr[1] = old_len;
@@ -121,6 +118,29 @@ void *rt_list_push_ptr(void *list_ptr, void *value) {
     return list_ptr;
 }
 
+// Append a pointer whose ownership has already been transferred or retained.
+// The string-specific wrapper applies the right policy for each allocator.
+//
+// A value that is pushed this way belongs to the list: the list gives it back
+// when it dies. A value that somebody else owns is pushed with
+// `rt_list_push_ptr`, which counts a reference for the list.
+void *rt_list_push_ptr_owned(void *list_ptr, void *value) {
+    if (!list_ptr) {
+        list_ptr = rt_list_create(4, 8);
+        if (!list_ptr) return NULL;
+    }
+    int64_t *header = (int64_t *)list_ptr;
+    int64_t len = header[0];
+    int64_t cap = header[-1];
+    if (len >= cap) {
+        list_ptr = list_grow(list_ptr, 8);
+        if (!list_ptr) return NULL;
+    }
+    ((void **)list_ptr)[len + 1] = value;
+    ((int64_t *)list_ptr)[0] = len + 1;
+    return list_ptr;
+}
+
 void *rt_list_push_scalar(void *list_ptr, int64_t value, int64_t elem_size) {
     if (elem_size <= 0) return list_ptr;
     if (!list_ptr) {
@@ -164,11 +184,16 @@ void *rt_list_pop_ptr(void *list_ptr) {
     int64_t len = header[0];
     if (len <= 0) return NULL;
     header[0] = len - 1;
-    void *value = ((void **)list_ptr)[len];
-    if (value && rt_managed_is_managed(value)) {
-        rt_managed_free(value);
-    }
-    return value;
+    // The element leaves the list, and the caller owns it now. The list gave
+    // up its reference to it: the string stays alive, and the caller is the
+    // one that releases it.
+    //
+    // Releasing it here and handing the pointer back gave the caller a
+    // pointer to a block that was already on the free list: the free list
+    // link is written over the first bytes of the string, so the caller read
+    // "hell@" where it expected "hello", and the next allocation could take
+    // the block and write over it.
+    return ((void **)list_ptr)[len];
 }
 
 void *rt_list_concat(void *left_ptr, void *right_ptr) {
@@ -178,7 +203,7 @@ void *rt_list_concat(void *left_ptr, void *right_ptr) {
     int64_t total = llen + rlen;
     size_t allocation_size;
     if (!list_allocation_size(total, 8, &allocation_size)) return left_ptr;
-    int64_t *result = (int64_t *)pal_alloc((int64_t)allocation_size);
+    int64_t *result = (int64_t *)rt_malloc((int64_t)allocation_size);
     if (!result) return left_ptr;
     result[0] = total;  // capacity
     result[1] = total;  // length
@@ -209,7 +234,7 @@ void *rt_list_slice(void *list_ptr, int64_t start, int64_t end) {
     int64_t new_len = end - start;
     size_t allocation_size;
     if (!list_allocation_size(new_len, 8, &allocation_size)) return rt_list_create(4, 8);
-    int64_t *result = (int64_t *)pal_alloc((int64_t)allocation_size);
+    int64_t *result = (int64_t *)rt_malloc((int64_t)allocation_size);
     if (!result) return rt_list_create(4, 8);
     result[0] = new_len;  // capacity
     result[1] = new_len;  // length
@@ -234,7 +259,7 @@ void rt_list_free(void *list_ptr) {
     if (!list_ptr) return;
     // The header word is the first word of the block the PAL handed out, so
     // free the header, not the list pointer.
-    pal_free((int64_t *)list_ptr - 1);
+    free((int64_t *)list_ptr - 1);
 }
 
 void *rt_list_clear(void *list_ptr) {
@@ -380,6 +405,20 @@ void *rt_vecs_with_capacity_i64(int64_t capacity) {
     if (capacity < 4) capacity = 4;
     return rt_list_create(capacity, 8);
 }
+
+// A vector of strings with the given capacity.
+//
+// The layout is the one of every list — the capacity, the length and the
+// elements — so the two kinds of vector are interchangeable. `rt_list_create`
+// checks the size of the block it asks for: a capacity whose size does not
+// fit answers a null pointer, and a null vector has length zero. Building
+// the header by hand instead would store a capacity the block does not hold,
+// and the first push would write past the end of the allocation.
+void *rt_vecs_with_capacity_str(int64_t capacity) {
+    if (capacity < 0) capacity = 0;
+    if (capacity < 4) capacity = 4;
+    return rt_list_create(capacity, 8);
+}
 int64_t rt_vecs_get_i64(void *vec, int64_t index) { return rt_list_get_i64(vec, index); }
 // `vec::get::str` is declared in mire as returning an owned `:str`, so the
 // compiler treats the result as the caller's property and releases it when the
@@ -418,7 +457,41 @@ void   *rt_vecs_grow_push_i64(void *vec, int64_t value) {
 }
 
 void   *rt_vecs_push_ptr(void *vec, void *value) { return rt_list_push_ptr(vec, value); }
+void   *rt_vecs_push_str(void *vec, const char *value) {
+    if (!value) value = "";
+    // A vector owns its string elements. Copy even managed inputs rather than
+    // retaining them: this keeps the vector independent from expression and
+    // temporary lifetimes, and preserves embedded NUL bytes via the managed
+    // header length.
+    char *stored = rt_managed_from_slice(value, rt_managed_len(value));
+    if (!stored) return NULL;
+    void *result = rt_list_push_ptr_owned(vec, stored);
+    if (!result) rt_managed_free(stored);
+    return result;
+}
 void   *rt_vecs_pop_ptr(void *vec) { return rt_list_pop_ptr(vec); }
+
+// Release a vector of strings.
+//
+// The vector owns the strings it holds: `rt_vecs_push_str` copies the string
+// into the vector, and the copy belongs to the vector until the vector dies.
+// The list itself does not know what its elements are — a list of integers
+// and a list of strings have the same shape — so the owner of the vector says
+// what the elements are, and this is the release of a `vec[str]`.
+//
+// Without it the copies were never released: the vector gave back its block
+// and the strings it held stayed in the arena until the program ended.
+void rt_vecs_free_strings(void *vec) {
+    if (!vec) return;
+    int64_t len = rt_list_len(vec);
+    for (int64_t i = 0; i < len; i++) {
+        char *value = (char *)rt_list_get_ptr(vec, i);
+        // A string that is not in the managed arena is a constant of the
+        // program, and the program does not own it.
+        if (value && rt_managed_is_managed(value)) rt_managed_free(value);
+    }
+    rt_list_free(vec);
+}
 void    rt_vecs_set_i64(void *vec, int64_t index, int64_t value) { rt_list_set_i64(vec, index, value); }
 int64_t rt_vecs_pop(void *vec) { return rt_list_pop_i64(vec); }
 void   *rt_vecs_slice(void *vec, int64_t start, int64_t end) { return rt_list_slice(vec, start, end); }

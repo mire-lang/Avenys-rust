@@ -1,4 +1,4 @@
-# Avenys v4.4.42
+# Avenys v4.4.58
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -18,6 +18,16 @@ a standard library covering strings, collections, math, filesystem, processes, a
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/install.sh | bash -s -- --mireup
 ```
+
+The repository also provides a local `install/mire-up` wrapper for the same
+Linux quick-install mode. Bash and Zsh completion helpers for `mire` and
+`mire-up` are in `completions/` and `install/completions/`; source the helper
+for your shell to enable them. The Bash helpers read the shell's completion
+variables directly and do not require the `bash-completion` package. To make
+the wrapper available as `mire-up`, put it on `PATH` (for example, symlink it
+into `~/.local/bin/`). For Zsh, install
+the helper files as `_mire` and `_mire-up` in a directory on `fpath`, then run
+`autoload -Uz compinit && compinit`.
 
 ### 2) Interactive installation (choose what to install)
 
@@ -50,20 +60,33 @@ It always uses `owl install` for libraries and configures the MOR registry autom
 
 To completely remove the Mire toolchain (compiler, owl, libraries, and configuration):
 
+Interactive uninstall (prompts for confirmation):
+
 ```bash
-# Interactive uninstall (prompts for confirmation)
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash
+```
 
-# Force uninstall everything without prompts
+Force uninstall everything without prompts:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --force
+```
 
-# Dry run to see what would be removed
+Dry run to see what would be removed:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --dry-run
+```
 
-# Keep libraries (~/.owl/libs, ~/.mire) but remove binaries and config
+Keep libraries (~/.owl/libs, ~/.mire) but remove binaries and config:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --keep-libs
+```
 
-# Keep configuration (~/.owl/config.toml, registry) but remove binaries and libs
+Keep configuration (~/.owl/config.toml, registry) but remove binaries and libs:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --keep-config
 ```
 
@@ -158,6 +181,12 @@ EOF
 #   --config <path>              # Owl-generated TOML (see `owl build --print-config`)
 #   --runtime minimal            # Required for tests and stdlib
 #   --artifact bin               # Default; use 'shared' for .so export
+#   --bundle static              # Default: prefer lib<name>.a, W0069 on .so fallback
+#   --link name=path             # Ecosystem library (repeatable)
+#   --hash sha256:<hex>          # Pin the preceding --link
+#   --link-dir <path>            # Plain native linker search directory
+#   --error-format human|short|json|json-rendered-ansi|sarif
+#   --color auto|always|never
 ```
 
 **Passing arguments to your program:**
@@ -174,9 +203,26 @@ mire test tests/ --config bin/.cache/mire-test-config.toml --lib-dir ~/.owl/libs
 
 > **Tip:** `owl build --print-config` prints the normalized config Owl would pass to the compiler. Pipe it to a file and use `--config` with `mire`.
 
+### Linking and bundling
+
+```bash
+# Ecosystem library by name, optionally pinned to a content hash
+mire build src/main.mire -L kioto=~/.owl/libs/kioto -H sha256:ab12...
+mire build src/main.mire --link sdl=~/.owl/libs/sdl --link-dir /usr/local/lib
+
+# Static archives are the default
+mire build src/main.mire --bundle static         # prefer .a, W0069 on .so fallback
+mire build src/main.mire --bundle static-strict  # require .a, E0404 otherwise
+mire build src/main.mire --bundle dynamic        # link the .so
+```
+
+`-L/--link` without `name=path` is the legacy linker-directory form. It still
+works but emits `W0061`; migrate to `--link-dir <path>`.
+
 ## Library status()
 
-Every official Mire library exposes `pub fn status: () :str`:
+Every official Mire library exposes `pub fn status: () :str` and
+`pub fn version: () :str`:
 
 ```mire
 load mire
@@ -185,17 +231,138 @@ use dasu(mire::status())
 use dasu(kioto::status())
 ```
 
+The report answers with the version of the package and one entry point per
+namespace, each with a one-line help:
+
+```
+Library: kioto
+Version: 3.1.1
+Entry points:
+  kioto::strings::len          length of a string in bytes
+  kioto::time::now::ms         milliseconds since the Unix epoch
+  ...
+```
+
 ## MOR Registry
 
 The official registry is at `mire-lang/libs`. Multi-version support:
-- `kioto@2.5.0`, `kioto@3.1.0` (default: 3.1.0)
-- `mire@1.2.4`, `mire@2.1.0-beta` (default: 2.1.0-beta)
-- `owl@1.6.2` (default: 1.6.2)
-- `sdl@1.0.1`, `sqlite@0.1.0`, `wasm@0.2.0`, `ilogical@0.1.0`
+- `kioto@2.5.0`, `kioto@3.1.0`, `kioto@3.1.1` (default: 3.1.1)
+- `mire@1.2.4`, `mire@2.1.4-beta`, `mire@2.1.5-beta` (default: 2.1.5-beta)
+- `owl@1.6.12` (default: 1.6.12)
+- `sdl@1.3.1`, `sdl@1.3.2` (default: 1.3.2), `sqlite@0.1.0`, `sqlite@0.1.1` (default: 0.1.1), `wasm@0.3.1`, `wasm@0.3.2` (default: 0.3.2), `ilogical@0.1.0`, `ilogical@0.1.1` (default: 0.1.1)
+
+## Documentation checks
+
+The documentation of the compiler lives in `docs/`, and the reference of the
+language in `SYNTAX.md`. Two scripts keep it honest:
+
+```bash
+# Every ```mire block of SYNTAX.md and of docs/ is compiled on its own.
+MIRE_LIB_DIR=<workspace> python3 scripts/check-doc-examples.py --jobs 2
+
+# Every relative link and every anchor of the markdown files is resolved.
+python3 scripts/check-doc-links.py
+```
+
+A block tagged ```` ```mire no-check ```` is pseudo-code and is skipped; a
+block tagged ```` ```mire panic=unwind ```` is built with `--panic unwind`, for
+the blocks that show a `catch`. Every other block has to compile on its own:
+a block that carries a placeholder (`...`) is reported as the fragment it is.
+The example checker prints the file, the line and the diagnostic of the
+compiler when a block does not build.
 
 ## Version History
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
+
+### Unreleased - 2026-12-16
+**The compiler is checked, and a value is owned where it is kept**
+- **The language is checked before it is lowered.** The parser knows the forms the language has now, the types of the program are known before the code is written, and the compiler checks the program and lowers it. The forms of the language have tests of their own, and the contracts of the runtime are checked on their own.
+- **The build reports what it is doing.** The compilation prints the tree of the modules it follows, the time each step took and an estimate of the whole. `MIRE_BUILD_UI=never` (or `0`) turns it off, and the cache is the one of the caller: a build that was given `--cache-dir` opens that directory and not the one of the environment.
+- **A value is owned where it is kept.** A struct field that holds an owned pointer was freed by the scope that owned the field and by the scope that owns the value, so the same allocation was given back twice: the field keeps the value alive until its owner lets go of it. A slot that holds a counted value — a string, an atomic — owns one reference of its own, and the owner owns the other.
+- **The runtime does what its documentation says.** The text of a float reads back as the same float, the growth of a map leaves the map as it was when it fails, a managed string is known by its mark and not by the address of its bytes, a count that does not fit gives up instead of growing a block without an end, a write to the standard streams writes everything or says that it did not, the descriptor behind the standard input is the descriptor of the standard input, and the managed allocator is safe to share between threads.
+- **The examples of the documentation are compiled.** Every ```` ```mire ```` block of `SYNTAX.md` and of `docs/**` is built on its own, and a block that does not build is reported with the file, the line and the diagnostic of the compiler.
+
+### v4.4.58 - 2026-12-09
+**The documentation describes the language as it is**
+- **A generic enum may be written with its type arguments.** `Opt.Some(42)` infers the type and `Opt[str].Some("mire")` writes it, and the arm of a `match` may leave the arguments out: the arm resolves against the type the scrutinee carries.
+- **A generic aggregate may hold more than one type argument.** The fields of `struct Pair[A B]` are substituted independently, so each parameter becomes the concrete type of its own field.
+- **A `maybe` is built and read the same way.** The tag of a `maybe` is a one-bit boolean and the methods compare against it, so `is::some()`, `is::none()`, `unwrap()` and `unwrap::or(default)` answer what they say. The `?` operator unwraps a `maybe` inside a function that returns one, and the empty value is accepted as `mu :maybe[i64]`.
+
+### v4.4.57 - 2026-12-09
+**The methods of a generic implementation are monomorphized**
+- **A method of a generic implementation is instantiated per concrete type.** The same `impl` block serves `Box[i64]` and `Box[str]`, and the receiver keeps the concrete type of its own field.
+
+### v4.4.56 - 2026-12-09
+**The payloads of a generic type are monomorphized**
+- **Every instantiation of a generic struct or enum has its own layout.** The payload is substituted with the arguments of the instantiation before the layout is built, and each instantiation gets its own constructor.
+
+### v4.4.55 - 2026-12-09
+**Closures are first-class values**
+- **A closure can be stored, passed and called.** The type syntax `fn(param_types) :return_type` names a closure type; a value of that type is a function pointer together with the captured environment, so a parameter of that type can be called by its name.
+
+### v4.4.54 - 2026-12-09
+**A generic enum resolves in a pattern**
+- **The variant of a generic enum is checked against the instantiation.** The pattern names `Opt[i64]` or `Opt[str]`, the payload is bound at the instantiated type, and each instantiation has its own tagged-struct layout.
+
+### v4.4.53 - 2026-12-09
+**The safe pipeline desugars to `try`**
+- **The stage of a safe pipeline may fail.** The pipeline is written `value =>? stage`: the stage runs first and the pipeline unwraps what the stage handed back, and the failure is propagated instead of being unwrapped or panicking.
+
+### v4.4.52 - 2026-12-09
+**The patterns are evaluated**
+- **A pattern may bind, compare and destructure.** An arm of a `match` runs only for the value it names: a literal is compared by its value, a string by its content, a range by its bounds, and the payload of a variant is bound by the arm that matches it.
+
+### v4.4.51 - 2026-12-09
+**The variant takes the double colon**
+- **A variant of an enum is written `Enum::Variant` in a pattern.** The paths of the variants are joined with the double colon, next to the spelling of the namespace a name belongs to.
+
+### v4.4.50 - 2026-12-09
+**The arrow arm of `match` and the `@` wildcard**
+- **An arm of a `match` may be written `pattern => value`.** The arrow form sits next to the block form, the case and the matched value may be written with parentheses, and the `@` wildcard is accepted alongside `_`.
+
+### v4.4.49 - 2026-12-04
+**The platform layer moves to the standard library**
+- **The C platform layer is gone.** `src/pal/` is deleted, and with it the `pal_*` symbols in the runtime. The compiler keeps the runtime — the language's own services, named `rt_*` — and nothing else.
+- **The platform layer is in the standard library.** It is written in Mire, in `mire/src/pal/`, one file per category: `load mire::pal::fs` and the calls are `fs::exists(path)`. It reaches the host through the C library.
+- **The Python tooling is gone.** The extern inventory was a copy of a header that no longer exists; the standard library's own suite covers the layer now.
+- **A static library builds.** The static path passed `--target` to `llc`, which is not one of llc's options, and the compiler reported a broken pipe instead of the option llc complained about.
+- **The dependencies are pinned to the migrated releases.** The manifest names `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes the standard libraries from the branches that carry the platform-layer migration.
+
+### v4.4.48 - 2026-11-30
+**Extern declarations agree, environment bridge**
+- **Conflicting `extern fn` declarations are reported.** The function table keeps one signature per symbol name, so two packages that declared the same C symbol with different Mire types silently overwrote each other and the second package was type-checked against a prototype it never wrote. The conflict now fails with `E0005` at the second declaration, naming the first one; identical redeclarations stay legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process environment under names of their own, so the stdlib no longer declares `pal_env_get` with a type that collides with the one Kioto declares for the same C symbol.
+
+### v4.4.47 - 2026-11-30
+**Ownership, diagnostics and the process PAL**
+- **A value returned from an inner scope stays alive.** The escape bookkeeping only marked the innermost scope, so a local declared outside a loop or a branch and returned from inside it was released on the return path. The caller received a pointer to freed memory: a string came back with a hole in the middle and the compiler that received it as an argument panicked on a non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and column were written back to the error but not to the diagnostic, so every replayed error reported "no source location available" and the SARIF region came out empty.
+- **Background processes.** `rt_proc_start_argv2`, `rt_proc_poll`, `rt_proc_take` and `rt_proc_cancel` run a child without blocking the caller; the reader thread owns the child, so the process slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout, which is what lets a language server read a request without spinning.
+
+### v4.4.46 - 2026-11-29
+**Runtime bootstrap**
+- **Math leaves lower to LLVM arithmetic.** The simple math leaves (`rt_math_leaf_add`, `rt_math_leaf_sub`, `rt_math_leaf_mul`) now emit the LLVM arithmetic instruction directly at the call site instead of forwarding through the runtime leaf wrapper. Hot math loops stop paying a runtime call per operation; outputs are unchanged.
+
+### v4.4.45 - 2026-11-25
+**Linking, bundling and diagnostics**
+- **`--bundle static|static-strict|dynamic`.** Static archives are preferred; `static` falls back to the shared object with `W0069`, `static-strict` fails with `E0404`, and CRT libraries are never forced to static.
+- **`-H/--hash sha256:<hex>`.** Pins the content of the preceding `--link name=path`; mismatches are `E0403`.
+- **`-L/--link` takes `name=path`.** The legacy directory form still works with `W0061`; `--link-dir` is the explicit native search path.
+- **Diagnostic formats.** `--error-format human|short|json|json-rendered-ansi|sarif`, `--message-format human|json`, `--color auto|always|never`.
+- **Hash map probing.** Bitmask bucket indexing over power-of-two capacities; `map_ops` 1.56× → 1.37× Rust and 1.63× → 1.43× C.
+
+### v4.4.44 - 2026-11-12
+**Runtime safety and installation**
+- **String addition preserves live operands.** Code generation leaves ownership decisions to MIR drops instead of treating every LLVM `ptr` temporary as owned. This prevents double frees in complex Owl builds.
+- **ARM installer defaults are verified.** Mire and Owl versions match their embedded release versions.
+
+### v4.4.43 - 2026-11-12
+**Runtime reliability and release validation**
+- **Managed string reuse respects physical capacity.** Reused blocks are selected by actual capacity, preventing writes beyond a smaller block after allocator churn.
+- **String vectors own stable copies.** Pushing a managed temporary no longer relies on the source expression remaining alive.
+- **Installer and release checks validate embedded versions.** Mismatched archives fail clearly instead of claiming the requested release was installed.
 
 ### v4.4.42 - 2026-11-11
 **Installer & CI**

@@ -1,13 +1,29 @@
 use super::*;
+use crate::parser::ast::CaptureMode;
 
 impl<'a> BorrowChecker<'a> {
     pub(super) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
 
-    pub(super) fn pop_scope(&mut self) {
+    pub(super) fn pop_scope(&mut self) -> Result<()> {
         if self.scopes.len() <= 1 {
-            return;
+            return Ok(());
+        }
+
+        // Leaving the scope releases every box the scope owns, so the
+        // automatic drop glue makes the same check an explicit `drop::`
+        // makes: a box that is still borrowed cannot be released (E0011).
+        if let Some(scope) = self.scopes.last() {
+            for binding in scope.values() {
+                if binding.is_box
+                    && !binding.is_moved
+                    && self.unsafe_depth == 0
+                    && (binding.mutable_borrow || binding.immutable_borrows > 0)
+                {
+                    return Err(self.ownership_error(MssError::DropWhileBorrowed));
+                }
+            }
         }
 
         if let Some(scope) = self.scopes.pop() {
@@ -17,6 +33,7 @@ impl<'a> BorrowChecker<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     pub(super) fn insert_binding(&mut self, name: String, state: BindingState) {
@@ -33,6 +50,13 @@ impl<'a> BorrowChecker<'a> {
 
     pub(super) fn insert_match_pattern_bindings(&mut self, pattern: &Expression) {
         match pattern {
+            // A bare name is a binding pattern: it introduces the name in the
+            // arm's scope. `_` is the wildcard and binds nothing.
+            Expression::Identifier(identifier) => {
+                if identifier.name != "_" {
+                    self.insert_binding(identifier.name.clone(), BindingState::default());
+                }
+            }
             Expression::EnumVariant { payloads, .. } => {
                 for payload in payloads {
                     if let Expression::Identifier(ident) = payload {
@@ -46,8 +70,8 @@ impl<'a> BorrowChecker<'a> {
                 }
             }
             Expression::Call { name, args, .. } if name == "__match_or" => {
-                if let Some(inner) = args.first() {
-                    self.insert_match_pattern_bindings(inner);
+                for arg in args.iter() {
+                    self.insert_match_pattern_bindings(arg);
                 }
             }
             _ => {}
@@ -96,11 +120,22 @@ impl<'a> BorrowChecker<'a> {
                     });
                 }
             }
-            Expression::Closure { capture, .. } => {
+            Expression::Closure {
+                capture, capture_modes, ..
+            } => {
                 for (name, _) in capture {
+                    let mode = capture_modes
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, mode)| *mode);
+                    // A `move` capture is not a borrow: the value leaves the
+                    // enclosing scope, so nothing has to be released later.
+                    if mode == Some(CaptureMode::Move) {
+                        continue;
+                    }
                     targets.push(ReferenceBinding {
                         target: name.clone(),
-                        is_mutable: false,
+                        is_mutable: mode == Some(CaptureMode::RefMut),
                     });
                 }
             }

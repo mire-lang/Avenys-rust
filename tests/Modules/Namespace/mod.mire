@@ -1,0 +1,32 @@
+// Namespace collisions: two modules ask for the same short name.
+//
+// The platform layer's filesystem category is loaded first, so it keeps the
+// short name `fs`. The local module in this directory has to give it up and
+// answers under its path under the project root. Both are reachable, and the
+// compiler reports the duplicate as warning W0050.
+//
+// The short form follows load order, which is why the code below spells the
+// local module with its full path: that name is the one that always means
+// this module.
+
+load mire::pal::fs
+load! /tests/Modules/Namespace/fs
+
+@[test]
+pub fn the_short_name_names_the_first_module: () :bool {
+    // `mire::pal::fs` was loaded first, so `fs` is the filesystem category.
+    return use! fs::exists("/definitely/not/a/path") == false
+}
+
+@[test]
+pub fn the_canonical_path_names_the_first_module_too: () :bool {
+    // The module that kept the short name is still reachable under the path
+    // it was loaded by.
+    return use! mire::pal::fs::exists("/definitely/not/a/path") == false
+}
+
+@[test]
+pub fn the_canonical_path_names_the_other_module: () :bool {
+    // The local module kept its own path, and that path always names it.
+    return use! tests.Modules.Namespace.fs::marker() == 7
+}

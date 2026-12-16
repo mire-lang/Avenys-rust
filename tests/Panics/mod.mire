@@ -1,0 +1,123 @@
+// The `catch` expression: a panic that the program takes back.
+//
+// A `catch` needs a build that unwinds on a panic: the catcher answers with
+// the message of the panic, and a build that aborts has no answer to give.
+// The runner of the test suite builds the files that use one with a build
+// that unwinds.
+
+load mire::str
+
+fn boom: () :i64 {
+    set zero = 0
+    return 10 / zero
+}
+
+@[test]
+pub fn a_body_that_finishes_answers_none: () :bool {
+    set answer = catch {
+        set value = 40 + 2
+        value
+    }
+    return !answer.is::some()
+}
+
+@[test]
+pub fn a_panic_is_answered_with_its_message: () :bool {
+    set answer = catch {
+        set caught = boom()
+        dasu("this line never runs")
+        caught
+    }
+    if !answer.is::some() {
+        return false
+    }
+    return answer.unwrap() == "division by zero"
+}
+
+@[test]
+pub fn the_program_carries_on_after_a_catch: () :bool {
+    set first = catch {
+        set one = boom()
+        dasu("this line never runs")
+        one
+    }
+    // The second catcher is a second one: the first one was closed when the
+    // panic came back to it.
+    set second = catch {
+        set two = boom()
+        dasu("this line never runs")
+        two
+    }
+    return first.is::some() && second.is::some()
+}
+
+@[test]
+pub fn the_values_around_a_catch_keep_their_value: () :bool {
+    set number = 42
+    set label = "alive"
+    set answer = catch {
+        set kept = boom()
+        dasu("this line never runs")
+        kept
+    }
+    // The jump of the catcher comes back to the frame of this function, and
+    // the values that live across the catch are still there when it does.
+    return number == 42 && label == "alive" && answer.is::some()
+}
+
+@[test]
+pub fn a_return_that_leaves_the_body_closes_the_catcher: () :bool {
+    set answer = catch {
+        // The return leaves the body of the catch. The catcher has to be
+        // closed on the way out, or a later panic comes back to a frame that
+        // is gone.
+        return true
+    }
+    return !answer.is::some()
+}
+
+@[test]
+pub fn a_catcher_inside_a_catcher_takes_its_own_panic: () :bool {
+    set outer = catch {
+        set inner = catch {
+            set first = boom()
+            dasu("this line never runs")
+            first
+        }
+        if !inner.is::some() {
+            return false
+        }
+        // The inner catcher took the first panic. The second one has to
+        // travel to the outer catcher.
+        set second = boom()
+        dasu("this line never runs")
+        second
+    }
+    return outer.is::some() && outer.unwrap() == "division by zero"
+}
+
+@[test]
+pub fn a_panic_that_travels_through_frames_releases_what_it_passes: () :bool {
+    // The frame of `inner` owns a managed string. The panic travels through
+    // that frame on its way to the catcher, and the release runs on the way
+    // out. The program keeps working afterwards, which is what a double
+    // release would break.
+    set answer = catch {
+        set carried = inner()
+        dasu("this line never runs")
+        carried
+    }
+    set i = 0 mut
+    while i < 32 {
+        set scratch = str::concat("churn-", "after")
+        set i += 1
+    }
+    return answer.is::some()
+}
+
+fn inner: () :i64 {
+    set owned = str::copy("owned by the frame the panic passes through")
+    set travelled = boom()
+    dasu("this line never runs")
+    travelled
+}

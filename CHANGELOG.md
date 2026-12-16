@@ -1,5 +1,594 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **A function name is a function value.** `set f = add` binds a value that
+  can be called (`f(2 3)`) and handed to another function. The value is a
+  closure with an empty environment, and it carries the signature the
+  declaration wrote, so a call through it is checked like any other call. A
+  generic function has no single signature yet, and an `extern fn` has no
+  environment, so neither can be used as a value.
+- **`box[T]` is a real heap allocation.** `own::(value) :T` allocates the
+  payload on the heap, `*box` reads it and `*box = value` writes it. The
+  scope that declared the box releases it, and the release walks the chain of
+  payloads it owns.
+- **`drop::(value)` releases a value early.** The value is marked as moved
+  afterwards, so reading it is rejected.
+- **The build reports what it is doing.** The compilation prints the tree of
+  the modules it follows, the time each step took and an estimate of the
+  whole. `MIRE_BUILD_UI=never` (or `0`) turns it off.
+- **A tuple is a structural value.** `(1 "two")` is a `(i64 str)`: the fields
+  are positional, they are read with `.0` and `.1`, and they are written the
+  same way. A tuple is taken apart in a `set` (`set (a, b) = pair`) and in a
+  `match` (`(a b) => ...`). Two tuples are the same type when their fields
+  have the same types in the same order.
+- **A closure names the bindings it takes.** The `with` clause comes after
+  the parameters and before the arrow: `(a :i64) with (&mut counter) => { ... }`.
+  `&` shares a binding, `&mut` lends it out mutably, and `move` takes it. A
+  shared capture is a borrow of the enclosing binding and a move capture
+  invalidates it there.
+- **A trait object is built explicitly.** `own::(value) :dyn Skill` is the
+  only way to make one, the payload has to implement the skill, and the
+  conversion is never implicit. A call through the object reaches the
+  implementation of its payload, so two objects of the same skill may answer
+  differently. The type of a trait object is written `dyn Skill`.
+- **A bound reaches the methods of the skill.** `x.render()` resolves through
+  the bound `T: Printable`, and the call is monomorphized for the concrete
+  type the caller passes.
+- **A generic function may take a heap box.** `fn release[T]: (b :box[T]) :T`
+  is compiled once per payload type, and the type parameter is inferred from
+  the payload at the call site.
+- **An explicit cast is written with `as`.** `3.9 as i64` truncates toward
+  zero, `42 as f64` is exact, and `258 as i8` keeps the low bits. A cast is
+  the only form that may lose information; a plain type ascription still
+  refuses a lossy conversion.
+- **An operator is a language item.** `a + b` is `Add::add(a, b)`, and the
+  skills of the operators are known to the compiler, so a program implements
+  one for its own types without declaring it first: `impl Add for Money`
+  gives `Money` its addition. The built-in arithmetic of the primitive types
+  is untouched.
+- **A skill may take type arguments.** `skill Iterable[Item]` declares them,
+  and the implementation binds them to the types it uses: `fn next: (self
+  mut) :maybe[i64]` says that the item of the iteration is an `i64`. A skill
+  that uses the same argument in two places has to mean the same type in
+  both.
+- **A collection may be read through a cursor.** The skills `Iterator` and
+  `Iterable` are part of the language, so a program implements them for its
+  own types without declaring them first. `next` takes the cursor mutably
+  (`self mut`) and answers `some(item)` while the cursor has an item left,
+  and `none` when it is exhausted; `iter` answers the cursor of the
+  collection, either a concrete one or a trait object of `Iterator`.
+- **The loop over an iterable.** A `for` over a collection that implements
+  `Iterable` asks the cursor of the collection for the items, and it does not
+  consume the collection: the program may use it again after the loop. When
+  the type of the collection is known the cursor is a concrete value and the
+  call reaches the implementation directly; when the collection is a trait
+  object the call goes through the vtable of the object.
+- **A type inherits the methods of its parent.** A struct that extends
+  another inherits its methods, and a method of the child that has the same
+  name as a method of the parent replaces it. The replacement says so:
+  `override fn speak: (self) :str`. The signature has to be the one of the
+  parent, exactly, and `super.method()` reaches the method of the parent
+  from the implementation of the child.
+- **A field says who sees it.** `pub name :str` on a field makes it visible
+  from every module. A field that says nothing is private: it is seen from
+  the module that declares the type, and from nowhere else.
+- **A struct crosses the boundary with C by value.** A struct whose fields are
+  all numbers or raw pointers has the same shape on both sides, so the
+  compiler hands the fields over one by one instead of passing the address of
+  the object. A struct that C answers with comes back by value as well. A
+  struct whose fields C has no shape for crosses as a pointer instead.
+- **C can call back into the program.** The callback is written as a function
+  type in the declaration of the function of C, and the compiler writes a
+  trampoline with the signature C expects and hands over its address. C holds
+  a plain function pointer, and a function pointer carries no environment: the
+  callback has to be a function of the program, or a closure that captures
+  nothing. The answer of a function of C cannot be a callback — C calls a
+  callback, it does not hand one back.
+- **A panic may be caught.** `catch { ... }` is an expression of the type
+  `maybe[str]`: `none` when the body finished on its own, and `some(message)`
+  when a panic was caught on the way. The values the frames own are released
+  on the way out, and a `return`, a `break` or a `continue` that leaves the
+  body closes the catcher. The build decides whether a panic can be caught at
+  all: the default is `panic = "abort"`, and a build that unwinds says so with
+  `--panic unwind` or with `panic = "unwind"` in the `[build]` section. A
+  build that aborts and a program that catches is a build error, not a
+  runtime surprise.
+- **The compiler says when a public API can panic.** A public function whose
+  body can panic is reported with `W0070` (`panicking_public_api`), with the
+  place that can panic as a second label: an integer division by zero, an
+  index outside the bounds of a collection, an `unwrap`, the first or the last
+  element of an empty collection, or an explicit panic. The API surface of
+  the packages the program loads is audited as well, so the standard library
+  is held to the same rule as the program. A function that cannot panic but
+  looks like it can says so with `@[allow(panicking_public_api)]`.
+- **A program starts a thread of its own.** `thread::spawn(body)` starts a
+  thread and answers its handle, and `thread::join(tid)` waits for it and
+  answers the number the thread returned. The body is a closure with no
+  parameters or a named function of the program, and it answers an `i64`.
+- **A thread may not keep a reference to the stack of its caller.** A thread
+  runs on a stack of its own, so a borrow of the stack of the function that
+  started it — and a raw pointer — are refused with `E0013` before the
+  program is built. The check follows the closures the thread captures, so a
+  closure that borrows the stack of the caller is refused as well.
+- **A cell shares a value between two threads.** The type is `atomic[T]`, and
+  the cell is made and read through `mire::pal::thread`: `atomic::new::i64`,
+  `atomic::load::i64`, `atomic::store::i64` and their `f64` counterparts. The
+  cell lives on the heap and has a lock of its own, so a read of it and a
+  write of it cannot happen at the same time as another thread's read or
+  write. The cell is a handle: it counts its holders, so the program may hold
+  it in more than one place, and the last holder to let go is the one that
+  frees it.
+
+### Changed
+- **The arguments of the process reach the program.** `mire::pal::env::args()`
+  and `kioto::env::args()` return the arguments the process was started with.
+  The runtime captures them when the process starts, and the `/proc` read is
+  only a fallback.
+- **A generic function is monomorphized before it is lowered.** Each
+  instantiation gets its own copy, with the type parameters substituted, so a
+  call reaches a function whose signature is the concrete one.
+
+### Fixed
+- **The text of a float reads back as the same float.** The runtime wrote the
+  text of a float with `%g`, which keeps six significant digits and drops the
+  rest: `1.23456789012345` came out as `1.23457`, and a number that did not
+  fit in those six digits did not survive the round trip. The runtime writes
+  the shortest text that reads back as the same number now, and the precision
+  of that text is what the search remembers — matching on the length alone
+  picked `1.2e+06` for `1234567.0`. The formatter is shared by the strings
+  and by the writers of the standard streams, so a number is the same text
+  wherever it is printed.
+- **The growth of a map does not leave the map broken.** The three blocks of a
+  map were grown one after the other with `realloc`, and a failure in the
+  second or the third left the map with the pointers of the blocks that had
+  already been moved: `realloc` gives the old block back when it cannot grow
+  it, and it takes the old block away when it can. The map read memory that
+  had been given back. The growth allocates the new blocks first, copies the
+  old contents into them and frees the old blocks at the end, so a failure
+  leaves the map exactly as it was.
+- **The runtime knows a managed string by its mark.** A pointer was taken for
+  a managed string when it pointed inside the arena, which is also true of a
+  pointer into the middle of a string, and the release of such a pointer
+  treated the bytes of the string as if they were a reference count. The
+  managed string carries a mark of its own now, and a pointer is taken for
+  one only when the mark is there and the header fits.
+- **A count that is not a count cannot grow a block without an end.** The
+  length of an allocation arrives as an unsigned number, and a length that
+  was negative became the largest number there is: the loop that grows the
+  block wrapped around to zero and the program hung in it. The growth notices
+  that the size does not fit and gives up.
+- **A write to the standard streams writes everything or says that it did
+  not.** The descriptor may accept fewer bytes than the program gave it, and
+  the write used to answer the number of bytes the descriptor happened to
+  take: the caller was left to guess whether the rest of the line had gone
+  out. The write goes on with the bytes that are left, and a write that is
+  interrupted by a signal is tried again. A write of no bytes is no longer a
+  failure, and a write to the standard input is refused — there is nothing to
+  write to.
+- **The descriptor behind the standard input is the descriptor of the
+  standard input.** The runtime documents the selectors as 1 for the standard
+  output, 2 for the standard error and 3 for the standard input, and the
+  descriptor of the standard input was the descriptor of the standard output:
+  a program that wired the standard input to the wrong descriptor got a
+  program that read its own output.
+- **The managed allocator is safe to share between threads.** The place in the
+  arena, the lists of the free blocks and the counters are shared state, and
+  two threads that allocated at the same time grew the arena at the same time:
+  the second thread was given the bytes the first one had reserved for its
+  own string, and the string of the first thread came back with the bytes of
+  the second one. The allocator holds a lock for the short part of the work —
+  the place in the arena, the list of the free blocks, the counters — and not
+  for the copy of the bytes of the string. The same holds for the registry of
+  the minimal tier, which had the same race.
+- **A function of C takes the value it is given by value.** The parameter of
+  the declaration decides, and not the kind of the callee: an extern that
+  takes a vector, a map or a box by value takes the ownership over, exactly
+  as a function of Mire does. The runtime is written against that contract —
+  `rt_vecs_push_ptr` takes the vector, adds a string to it, and hands the
+  same storage back — and the compiler used to leave the ownership with the
+  caller as well. The two owners freed the same allocation: the vector came
+  back with a length of garbage, and the process died with `double free
+  detected in tcache 2`. The borrow checker reads the parameter of an extern
+  the way it reads the parameter of a function of Mire, and the two agree.
+- **The value of a map is the caller's own.** `map::get::str` handed the
+  address the map stores its value at, and the program released it when the
+  binding went out of scope: the release dropped the map's own reference, the
+  block was freed, and a read after the removal of the key — or after the end
+  of the scope of the map — read whatever had taken the place of the value.
+  The lookup gives the caller a reference of its own now.
+- **The removal of the last entry of a map gives its strings back.** The key
+  and the value of an entry are released only when another entry takes the
+  place of the one that was removed, so the removal of the last entry leaked
+  both of them. The entry that goes away always gives them back.
+- **A vector of strings cannot be built with a capacity that does not fit.**
+  The size of the block is computed from the capacity, and the multiplication
+  wrapped around: the header claimed room for more than the block held, and
+  the first push wrote past the end of the allocation. The capacity is
+  checked now, and a capacity whose size does not fit gives a vector of
+  length zero.
+- **The cache keeps the number of entries it was told to keep.** The limit
+  (`max_units`) was enforced by an order that dropped the entries it had no
+  room for while the maps of the cache kept them, so the cache could hold
+  more entries than the limit allowed — twice as many after an analysis,
+  which is stored under its own key and under the alias of the last
+  analysis. The order now carries the entries and the limit is enforced on
+  the cache itself.
+- **The policy of a build is identified by what it says.** The fingerprint of
+  the security policy was taken over the text of the document, so a policy
+  that was written in another order or with another spacing was another
+  policy and the cache missed. The document is read and put in order first.
+- **A call through a function value keeps its target.** The dead-code pass
+  counted the arguments of a call but not its callee, so the temporary that
+  held the function was dropped and the call was left without a target.
+- **A box that is still borrowed cannot be released.** The scope-exit check
+  rejects it with `E0011`, the same check an explicit `drop::` makes.
+- **A path that cannot run returns a value of its own type.** The end of a
+  function whose answer is an aggregate (`maybe[T]`, a tuple) returned the
+  integer zero, which the backend rejected: the value is now the
+  zero-initialized aggregate.
+- **The arm of a match inherits the instantiation of the matched value.** The
+  names a pattern binds are inserted before the pattern is checked, and the
+  instantiation was resolved after, so the payload kept the type parameter of
+  the declaration. A payload of `str` was then compared as an address instead
+  of as a string: `Opt.Some(value)` against an `Opt[str]` answer was `false`
+  for a value that was the right string.
+- **A generic function whose name carries a namespace is monomorphized.** The
+  pass that collects the generic functions keyed them by the name as it was
+  declared (`foo::bar`), while the call reached them with the dotted spelling
+  (`foo.bar`). The two never met: the generic function was dropped as dead
+  code and the call went to the back end without a target. Both sides use the
+  canonical name of the function now, so `pub fn show::value[T]` is called and
+  instantiated like any other generic function.
+- **A cache can be opened in the directory the caller names.** The directory of
+  the cache came from `MIRE_CACHE_DIR` first and from the project root
+  second, so a caller that owned the directory — a build that was given
+  `--cache-dir`, a test that wants a cache of its own — could not have it: it
+  was handed the directory of the environment instead of the one it asked for.
+  The unit tests of the compiler ran in that directory when the environment had
+  one, so they read each other's answers and six of them failed for it.
+  `IncrementalCache::load_with_settings_in` opens a cache in the directory it
+  is given, and the tests use it.
+
+### Documentation
+- **The examples of the documentation are compiled.** `scripts/check-doc-examples.py`
+  extracts every `mire` block of `SYNTAX.md` and of `docs/**`, builds each one
+  on its own — a block of declarations gets an empty `main`, a block of
+  statements is wrapped in one — and compiles it with the compiler of the
+  repository. A block marked `mire no-check` is pseudo-code and is skipped; a
+  block marked `mire panic=unwind` is built with `--panic unwind`. A block
+  that carries a placeholder (`...`) is reported as the fragment it is, so
+  every block of the documentation either compiles or says it is pseudo-code.
+  The run reports the block that fails, with the diagnostic of the compiler.
+- **The links of the documentation are checked.** `scripts/check-doc-links.py`
+  resolves every relative link and every anchor of the markdown files of the
+  repository, and reports the ones that point at a file that does not exist or
+  at a heading that does not exist.
+- **The reference was brought back to the compiler.** The pages of `docs/` were
+  reviewed against the behavior of the current compiler: the examples that did
+  not compile were rewritten, the claims that the language had outgrown were
+  corrected, and the sections that the language had grown into — tuples,
+  `box[T]`, `dyn Skill`, the closures with their `with` clause, the operator
+  lang items, the threads and their cells — were written.
+
+## 4.4.58 - 2026-12-09
+
+### Added
+- **The type arguments of a generic enum may be written.** The declaration
+  keeps `enum Opt[T]`, and a construction reads `Opt.Some(42)` for the inferred
+  `Opt[i64]` or `Opt[str].Some("mire")` for the written one. The payload
+  infers the type parameter, exactly like a generic function's arguments
+  infer its parameters.
+- **A `match` arm may inherit the instantiation of the matched value.** With
+  the type arguments left out, the arm of a generic enum resolves against the
+  type the scrutinee carries: `Opt.Some(value) => ...` against an `Opt[i64]`
+  scrutinee.
+- **A generic aggregate may hold more than one type argument.** The fields of
+  `struct Pair[A B]` are substituted independently, so each parameter becomes
+  the concrete type of its own field.
+- **Closures are first-class values.** The type syntax `fn(param_types) :
+  return_type` names a closure type, a parameter of that type receives a
+  function pointer together with its captured environment, and a closure can be
+  passed to a function and called through the parameter name there.
+- **The generic payload of a value keeps the type it was built with.** A
+  generic enum or struct instantiated with different type arguments keeps
+  different field layouts, and each instantiation gets its own constructor.
+
+### Changed
+- **The erased signature of a generic type is an opaque pointer.** A type
+  parameter that reaches codegen without a concrete instantiation no longer
+  pretends to be an integer; the payload of a generic aggregate is substituted
+  with the instantiation's arguments before the layout is built.
+
+### Fixed
+- **The `maybe[T]` value is built and read the same way.** The tag of a
+  `maybe` is a one-bit boolean: `some(value)` stores `true`, the empty value
+  stores `false`, and the methods `is::some()`, `is::none()`, `unwrap()` and
+  `unwrap::or(default)` compare against that tag. Before, the tag was an
+  integer that the methods never matched, so every method of a `maybe` read
+  the wrong answer.
+- **A `maybe` can be built empty.** The unit literal `mu` is accepted as the
+  target of a `maybe[T]` ascription, and the lowering builds the empty value
+  out of it: `set m = mu :maybe[i64]`.
+- **The `?` operator unwraps a `maybe`.** Inside a function that returns a
+  `maybe`, the operator hands back the payload, and the failure propagates out
+  of the function.
+- **An extracted field carries its own type.** The result of an
+  `ExtractValue` is the type of the field that was taken out of the aggregate,
+  not the type of the aggregate. The payload of a `maybe` is an `i64` when the
+  `maybe` carries an `i64`, and the inline methods see that type.
+- **An aggregate is zero-initialized.** Every allocation of an aggregate is
+  cleared, and not only the one of a pair of pointers. The empty `maybe` used
+  to carry whatever the stack held in its tag.
+- **A `maybe` and the library handle no longer collide.** A call on a
+  `maybe[T]` value reaches the inline methods, and a call on a pointer
+  reaches the functions of `mire::maybe`. Before, the two were looked up in
+  the same table, so the methods of a `maybe` were not found.
+
+## 4.4.57 - 2026-12-09
+
+### Added
+- **The methods of a generic implementation are monomorphized.** The same
+  `impl` block serves `Box[i64]` and `Box[str]`: every method is instantiated
+  with the concrete type of the receiver, and the field of the receiver keeps
+  the type of the instantiation it was built with.
+
+## 4.4.56 - 2026-12-09
+
+### Changed
+- **The payloads of a generic type are monomorphized.** Every instantiation of
+  a generic struct or enum has its own layout: the payload is substituted with
+  the arguments of the instantiation before the layout is built, and each
+  instantiation gets its own constructor.
+
+## 4.4.55 - 2026-12-09
+
+### Added
+- **Closures are first-class values.** The type syntax
+  `fn(param_types) :return_type` names a closure type; a value of that type is
+  a function pointer together with the captured environment, so a parameter of
+  that type can be called by its name.
+
+## 4.4.54 - 2026-12-09
+
+### Fixed
+- **A generic enum resolves in a pattern.** The pattern names `Opt[i64]` or
+  `Opt[str]`, the payload is bound at the instantiated type, and each
+  instantiation has its own tagged-struct layout.
+
+## 4.4.53 - 2026-12-09
+
+### Added
+- **The safe pipeline desugars to `try`.** The stage of a safe pipeline may
+  fail: the pipeline is written `value =>? stage`, the stage runs first, the
+  pipeline unwraps what the stage handed back, and the failure is propagated
+  instead of being unwrapped or panicking.
+
+## 4.4.52 - 2026-12-09
+
+### Added
+- **The patterns are evaluated.** An arm of a `match` runs only for the value
+  it names: a literal is compared by its value, a string by its content, a
+  range by its bounds, and the payload of a variant is bound by the arm that
+  matches it.
+
+## 4.4.51 - 2026-12-09
+
+### Changed
+- **The variant takes the double colon.** The paths of the variants are joined
+  with the double colon, next to the spelling of the namespace a name belongs
+  to: `Enum::Variant`.
+
+## 4.4.50 - 2026-12-09
+
+### Added
+- **The arrow arm of `match` and the `@` wildcard.** An arm of a `match` may
+  be written `pattern => value`; the case and the matched value may be written
+  with parentheses, the commas between the arms are optional, and the `@`
+  wildcard is accepted alongside `_`.
+
+## 4.4.49 - 2026-12-04
+
+### Added
+- **Hierarchical names in the parser.** A path segment may be any word, and
+  the segments are joined with `::`, so a function is named by the namespace
+  it belongs to: `pal::panic::loc`, `vec::push::i64`, `fs::read::file`. The
+  parser accepts a keyword as a segment — `of`, `at`, `as`, `find`, `in`,
+  `is`, `to`, `set`, `unsafe` and `load` are words a name may use — because a
+  namespace is named after what it does and the words of the language are the
+  words of the domain.
+- **A macro carries the namespace it belongs to.** A macro is a function with a
+  `!` at the call, and it follows the rule of the rest of the surface:
+  `assert::eq!(actual expected "message")`, `assert::ne!(actual unexpected
+  "message")` and `trace::i64!(value)`. The parser reads the path of the macro
+  before the `!`, so a macro is invoked with the same spelling as a function.
+- **A method of an `impl` block carries `::`.** The name of a method says which
+  namespace it belongs to, the same way a free function does: a method declared
+  `pub fn is::some` is called `value.is::some()`. The signature table kept the
+  raw name while the call arrived with the dotted one, so the method was
+  declared and never found. Both sides are canonicalized now, and the method
+  map the lowering reads is built from the same key.
+
+### Removed
+- **The C platform layer.** `src/pal/` is gone: the header, the Linux and
+  WASI backends, the dispatch layer and the generated extern inventory. The
+  compiler no longer carries a platform layer of its own, so there is no
+  `pal_*` symbol in the runtime, no platform source to select for a build and
+  no platform directory in the release artifact.
+- **The Python tooling.** `palace/tools/extract_externs.py` and the tests
+  beside it are gone. The extern inventory was a copy of a header that the
+  compiler no longer has; the platform layer is Mire code now, and the
+  standard library's own suite covers it.
+- **The PAL checks in CI.** The ABI inventory, the extern-compile check, the
+  Unix-domain socket smoke test and the runtime smoke tests that went through
+  the platform layer are gone with the layer they tested.
+
+### Changed
+- **The library report is the version and the entry points.** The official
+  libraries answer with the version of the package and one entry point per
+  namespace, each with a one-line help, and each exposes `version()` on its
+  own. The report used to be a banner of the runtime tier, the registry and
+  the dependencies.
+- **A call to a hierarchical name is normalized.** The declarations keep the
+  `::` of the name, and a call spells it the same way; the compiler turns it
+  into the dotted form the symbol carries, so `pal::panic::loc(...)` and
+  `pal.panic.loc(...)` name the same function.
+- **The builtins that carried an underscore are gone.** The registry of the
+  compiler is a promise: a name in it is accepted by the type checker, so it
+  is part of the surface a program may call. The names with an underscore
+  broke the rule that says a name says which namespace it belongs to, and
+  none of them had a lowering: they were the leftovers of an older design,
+  and the standard library carries the working spellings now. The compiler
+  dropped them — `fs_write`, `fs_read`, `env_set`, `time_sleep_ms`,
+  `proc_exec` and the rest — rather than keeping a promise it cannot keep.
+  A program that called one now gets the ordinary "unknown function"
+  diagnostic instead of a failure at the back end.
+- **`env_args` is `env::args`.** The builtin that hands the arguments of the
+  program to a program follows the rule of the rest of the surface, and the
+  name says which namespace it belongs to.
+- **The compiler no longer links LLVM.** `inkwell` was declared in
+  `Cargo.toml` but never used in the source; depending on it pulled in
+  `llvm-sys` and pinned the build to one LLVM major version. The compiler only
+  runs the LLVM tools (`opt`, `llc`, `llvm-ar`) and clang/lld, so any recent
+  LLVM major works and no `llvm-config` or development headers are needed.
+  CI, the source installer and the riscv64 script install LLVM 23 (22 on the
+  riscv64 ports image, which has no 23), the version the compiler is tested
+  with.
+- **The platform layer is in the standard library.** It is written in Mire, in
+  `mire/src/pal/`, one file per category, and it reaches the host through the
+  C library. A program loads the category it wants:
+  `load mire::pal::fs`. The compiler is left with the runtime — the language's
+  own services, named `rt_*`.
+- **The runtime is free of platform calls.** The standard streams, the
+  machine primitives, the startup capture, the thread, the font and the
+  WebSocket handshake are the runtime's own now, and they reach the host
+  directly. The runtime's `pal_bridge/` is gone.
+- **The dependencies are pinned to the migrated releases.** The manifest names
+  `kioto@3.1.1`, `mire@2.1.5-beta` and `sqlite@0.1.1`, and the installer takes
+  the standard libraries from the branches that carry the platform-layer
+  migration. The branches named before it carry the code from before it, and
+  that code does not build against the migrated compiler.
+- **A module keeps the short name it claimed first.** A `load` asks for a short
+  namespace, the last segment of its path, and two modules can ask for the same
+  one: the platform layer's `fs` and a package's own `fs`, for one. The first
+  module loaded keeps the short name; a later one answers under its canonical
+  path (`pal.fs`, `kioto.fs`, `tests.Modules.Namespace.fs`) and the loader
+  records the duplicate as `W0050 duplicate_namespace`, a warning unless the
+  build denies it. Both stay reachable: the short form follows load order, and
+  the canonical path always names the module it spells. A module that refers
+  to itself by the name the load used follows the prefix it was assigned.
+
+### Fixed
+- **A static library builds.** The static path passed `--target` to `llc`,
+  which is not one of llc's options: llc refused the command line and the
+  compiler reported a broken pipe on the IR instead of the option llc
+  complained about. The target is passed as `-mtriple` now, the way every
+  other artifact passes it.
+- **A path segment may be the `in` keyword.** The canonical path of a module
+  is the spelling that always names it, and the standard library's stdin
+  module is called `in`, so `mire::std::in::line()` has to be writable. The
+  keyword was accepted as the head of a namespaced call and nowhere else.
+
+## 4.4.48 - 2026-11-30
+
+### Added
+- **Conflicting `extern fn` declarations are rejected.** The function table keys
+  by name, so two packages declaring the same C symbol with different Mire types
+  silently overwrote each other: the second package was type-checked against a
+  prototype it never wrote, and the error surfaced at an innocent call site
+  ("cannot compare Ref with I64"). The conflicting declaration now fails with
+  `E0005` at the second `extern fn`, naming the first one. Identical
+  redeclarations (the same header reached through two `load` paths) remain
+  legal.
+- **Environment bridge.** `rt_env_get` / `rt_env_cwd` expose the process
+  environment to the standard library. They have names of their own because
+  `pal_env_get` is also declared by Kioto with a different Mire type; one type
+  per symbol name is the rule the new diagnostic enforces.
+
+### Fixed
+- **PAL declarations shared with Kioto agree again.** `pal::dir_next_name` and
+  `pal::random_fill` now take `&mut str`, the same prototype Kioto uses for the
+  same C functions, instead of a raw `ptr` that two packages could not share.
+
+## 4.4.47 - 2026-11-30
+
+### Added
+- **Background processes.** `rt_proc_start_argv2` starts a child with an
+  explicit argument vector and returns a job handle; `rt_proc_poll` reports
+  whether the job is still running, `rt_proc_take` collects its output and
+  `rt_proc_cancel` stops it. The reader thread owns the child, so the process
+  slots stay with the thread that created them.
+- **Waiting on input.** `rt_io_wait` waits for a stream with a timeout
+  (`pal_stdin_wait`), so a server can wait for a request without spinning.
+
+### Fixed
+- **A value returned from an inner scope stays alive.** The escape bookkeeping
+  only marked the innermost scope, so a local declared outside a loop or a
+  branch and returned from inside it was released on the return path. The
+  caller received a pointer to freed memory: a string came back with a hole in
+  the middle, and a compiler that received it as an argument panicked on a
+  non-UTF-8 byte.
+- **A cached build keeps the position of its error.** The stored line and
+  column were written back to the error but not to the diagnostic, so every
+  replayed error reported "no source location available" and the SARIF region
+  came out empty.
+
+## 4.4.46 - 2026-11-29
+
+### Changed
+- **PAL bootstrap step 2: math leaves lower to LLVM arithmetic.** `rt_math_leaf_add`,
+  `rt_math_leaf_sub` and `rt_math_leaf_mul` calls in Mire now emit the LLVM
+  instruction (`add` / `sub` / `mul`) directly at the call site instead of
+  forwarding through the runtime leaf wrapper, mirroring the vector-leaf
+  substitution. Hot math loops no longer pay a runtime call per operation; the
+  emitted arithmetic is identical, so behaviour and outputs are unchanged.
+
+## 4.4.45 - 2026-11-25
+
+### Added
+- Linux Bash and Zsh completion helpers for `mire` and the `mire-up` installer wrapper; the Bash helpers require no `bash-completion` package.
+- **Bundle selection.** `--bundle static|static-strict|dynamic` (default
+  `static`). `static` prefers `lib<name>.a` and falls back to the shared object
+  with `W0069`; `static-strict` refuses the fallback with `E0404`; `dynamic`
+  keeps the shared object. CRT libraries (`c`, `m`, `pthread`, `dl`, `rt`,
+  `gcc`, `gcc_s`, `stdc++`, `util`) are never forced to static.
+- **Library hashes.** `-H/--hash sha256:<hex>` pins the content of the
+  preceding `--link name=path`. Compiler-owned SHA-256; directory digests use a
+  deterministic relative-path walk that skips `.git`, `bin`, `target`, `.cache`,
+  `logs` and `node_modules`.
+- **Diagnostic formats.** `--error-format
+  human|short|json|json-rendered-ansi|sarif`, `--message-format human|json` and
+  `--color auto|always|never`, available on `build`, `run`, `test` and `debug`.
+
+### Changed
+- CLI and compiler documentation now match the commands and options shown by the v4.4.45 help output.
+- **`-L/--link` now names ecosystem libraries** as `name=path`. The legacy
+  linker-directory form still works but reports `W0061`; use `--link-dir <path>`
+  for a plain native search directory.
+- **Diagnostics carry codes, spans and help**; hash mismatches are `E0403` and
+  missing native dependencies are `E0404`.
+
+### Fixed
+- **Hash map probing.** Power-of-two capacities and bitmask bucket indexing.
+  `map_ops` improved from 1.56× to 1.37× Rust and from 1.63× to 1.43× C.
+- The legacy colour path no longer leaks escape codes into non-human formats.
+
+## 4.4.44 - 2026-11-12
+
+- String addition no longer infers ownership from LLVM pointer types; MIR drops remain authoritative.
+- Added a regression test proving a managed string stays valid after subsequent concatenations.
+- Installer defaults to Mire 4.4.44 and Owl 1.6.12 releases and checks embedded versions.
+- **Version alignment.** `owl.toml` and `docs/cli/README.md` now report 4.4.44, matching `Cargo.toml` and `mire --version`. The Kioto dependency is pinned to 3.1.0.
+- **CI builds Owl against Kioto `main`.** The `build-owl` job no longer checks out Kioto `master` (2.5.0, `core/` layout), which lacked `fs::unrestricted` and failed with `Unknown function 'fs.unrestricted.enter'`.
+- **Config fossils removed.** The test manifest uses `runtime = "minimal"` (`full` had been aliased away) and points macros at `mire/src/aux/macros/` instead of the deleted `mire/core/` tree.
+
+## 4.4.43 - 2026-11-12
+
+- Fixed managed string reuse when free-list blocks have different capacities.
+- Made vectors own independent copies of pushed strings.
+- Installer validates embedded binary versions and release builds reject mismatched compiler tags.
+
 ## 4.4.42 - 2026-11-11
 ### Installer & CI
 - **Install script rewrite.** Progress is printed on a single line, the script
@@ -1130,3 +1719,4 @@ something that is not a failure.
 - **WASM/WASI targets**: `wasm32-wasip1` (WASI SDK sysroot) and
   `wasm32-unknown-unknown` (no-libc freestanding).
 - `strings_minimal.c`: POSIX-free string operations for the minimal tier.
+

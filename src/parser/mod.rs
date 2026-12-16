@@ -252,6 +252,127 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_trait_object_type() {
+        let source = "set obj = own::(p) :dyn Printable\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Let { value, .. } = &program.statements[0] else {
+            panic!("expected let");
+        };
+        let Some(Expression::Call { data_type, .. }) = value.as_ref() else {
+            panic!("expected the own:: call");
+        };
+        assert_eq!(
+            *data_type,
+            DataType::DynTrait {
+                trait_name: "Printable".to_string(),
+                type_args: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_a_trait_object_type_with_type_arguments() {
+        let source = "set obj = own::(p) :dyn Iterator[i64]\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Let { value, .. } = &program.statements[0] else {
+            panic!("expected let");
+        };
+        let Some(Expression::Call { data_type, .. }) = value.as_ref() else {
+            panic!("expected the own:: call");
+        };
+        assert_eq!(
+            *data_type,
+            DataType::DynTrait {
+                trait_name: "Iterator".to_string(),
+                type_args: vec![DataType::I64],
+            }
+        );
+    }
+
+    #[test]
+    fn parses_a_mutable_receiver() {
+        let source = "impl Iterator for Cursor {\n    fn next: (self mut) :maybe[i64] { return mu }\n}\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Impl { methods, .. } = &program.statements[0] else {
+            panic!("expected impl statement");
+        };
+        let Statement::Function { params, .. } = &methods[0] else {
+            panic!("expected function statement");
+        };
+        assert_eq!(params[0].0, "self");
+        assert!(
+            matches!(&params[0].1, DataType::RefMut { inner } if matches!(inner.as_ref(), DataType::Unknown)),
+            "the receiver of `self mut` is a mutable reference: {:?}",
+            params[0].1
+        );
+    }
+
+    #[test]
+    fn parses_a_skill_with_type_arguments() {
+        let source = "skill Iterable[Item] {\n    fn iter: (self) :dyn Iterator[Item]\n}\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Skill { name, type_params, .. } = &program.statements[0] else {
+            panic!("expected skill statement");
+        };
+        assert_eq!(name, "Iterable");
+        assert_eq!(type_params, &vec!["Item".to_string()]);
+    }
+
+    #[test]
+    fn parses_a_method_that_replaces_the_one_of_the_parent() {
+        let source =
+            "impl Dog {\n    override fn speak: (self) :str { return \"woof\" }\n}\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Impl { methods, .. } = &program.statements[0] else {
+            panic!("expected impl statement");
+        };
+        let Statement::Function { is_override, .. } = &methods[0] else {
+            panic!("expected function statement");
+        };
+        assert!(is_override, "the method says that it replaces one of the parent");
+    }
+
+    #[test]
+    fn rejects_override_outside_an_impl() {
+        let source = "override fn speak: (self) :str { return \"woof\" }\n";
+        let err = parse(source).expect_err("a free function has no parent to replace");
+        assert!(
+            err.to_string().contains("override"),
+            "the error should name the marker: {err}"
+        );
+    }
+
+    #[test]
+    fn parses_a_call_to_the_method_of_the_parent() {
+        let source =
+            "impl Dog {\n    override fn speak: (self) :str { return super.speak() }\n}\n";
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Impl { methods, .. } = &program.statements[0] else {
+            panic!("expected impl statement");
+        };
+        let Statement::Function { body, .. } = &methods[0] else {
+            panic!("expected function statement");
+        };
+        let Statement::Return(Some(expr)) = &body[0] else {
+            panic!("expected a return");
+        };
+        let Expression::Call { name, .. } = expr else {
+            panic!("expected a call: {expr:?}");
+        };
+        assert_eq!(name, "super.speak");
+    }
+
+    #[test]
+    fn rejects_super_without_a_method_name() {
+        let source = "impl Dog {\n    fn speak: (self) :str { return super }\n}\n";
+        let err = parse(source).expect_err("'super' alone is not a value");
+        assert!(
+            err.to_string().contains("super"),
+            "the error should name the keyword: {err}"
+        );
+    }
+
+    #[test]
     fn parses_function_generics_and_explicit_type_args() {
         let source = "fn identity[T]: (x :T) :T { return x }\npub fn main: () { set a = identity[i64](42) }\n";
         let program = parse(source).expect("parse should succeed");
@@ -259,6 +380,20 @@ mod tests {
             panic!("expected function statement");
         };
         assert_eq!(type_params, &vec!["T".to_string()]);
+        // The call says which type it wants: the argument of the brackets
+        // belongs to the call and not to the declaration.
+        let Statement::Function { body, .. } = &program.statements[1] else {
+            panic!("expected function statement");
+        };
+        let Statement::Let { value, .. } = &body[0] else {
+            panic!("expected let statement");
+        };
+        let value = value.as_ref().expect("the binding has a value");
+        let Expression::Call { name, type_args, .. } = value else {
+            panic!("expected call expression, got {value:?}");
+        };
+        assert_eq!(name, "identity");
+        assert_eq!(type_args, &vec![DataType::I64]);
     }
 
     #[test]
@@ -388,14 +523,31 @@ mod tests {
         parse(source).is_ok()
     }
 
+    /// The expression of the first `set` of a source.
+    fn first_set_expr(source: &str) -> Expression {
+        let program = parse(source).expect("parse should succeed");
+        let Statement::Let { value, .. } = &program.statements[0] else {
+            panic!("expected let statement");
+        };
+        value.clone().expect("the binding has a value")
+    }
+
     #[test]
     fn ascription_binds_to_the_operand_before_an_operator() {
         for op in ["+", "-", "*", "/", "%"] {
             let source = format!("set a = 10 :i64 {op} 4\n");
-            assert!(
-                parses_expr(&source),
-                "`10 :i64 {op} 4` should parse: the ascription takes `10`"
-            );
+            let expr = first_set_expr(&source);
+            // The ascription takes the `10` and not the whole sum: the
+            // operator is outside it.
+            let Expression::BinaryOp { left, right, .. } = &expr else {
+                panic!("expected a binary expression for `{op}`, got {expr:?}");
+            };
+            let Expression::Ascription { expr, target, .. } = left.as_ref() else {
+                panic!("expected the left side to be the ascription, got {left:?}");
+            };
+            assert_eq!(target, &DataType::I64);
+            assert!(matches!(expr.as_ref(), Expression::Literal { .. }));
+            assert!(matches!(right.as_ref(), Expression::Literal { .. }));
         }
     }
 
@@ -403,9 +555,37 @@ mod tests {
     fn ascription_binds_to_the_whole_expression_otherwise() {
         // Here ascribing `n` would compare an i64 with a bool, so the ascription
         // has to describe the comparison itself.
-        assert!(parses_expr("set a = i == n :bool\n"));
-        assert!(parses_expr("set a = i == n :bool mut\n"));
-        assert!(parses_expr("set a = (i + n) :i64\n"));
+        //
+        // The parser folds the ascribed type into the type of the expression
+        // it describes, so the shape to look for is the type of the whole
+        // comparison and the plain operands underneath it: an ascription that
+        // had landed on `n` would have wrapped that operand instead.
+        for (source, operator, target) in [
+            ("set a = i == n :bool\n", "==", DataType::Bool),
+            ("set a = i == n :bool mut\n", "==", DataType::Bool),
+            ("set a = (i + n) :i64\n", "+", DataType::I64),
+        ] {
+            let expr = first_set_expr(source);
+            let Expression::BinaryOp {
+                operator: op,
+                left,
+                right,
+                data_type,
+            } = &expr
+            else {
+                panic!("expected a binary expression for `{source}`, got {expr:?}");
+            };
+            assert_eq!(op, operator, "the operator of `{source}`");
+            assert_eq!(data_type, &target, "the ascribed type of `{source}`");
+            assert!(
+                matches!(left.as_ref(), Expression::Identifier(_)),
+                "the left operand of `{source}` is not ascribed: {left:?}"
+            );
+            assert!(
+                matches!(right.as_ref(), Expression::Identifier(_)),
+                "the right operand of `{source}` is not ascribed: {right:?}"
+            );
+        }
     }
 
     #[test]
@@ -413,9 +593,69 @@ mod tests {
         // `mut` belongs to the let, not to the expression. Reading the colon as
         // an ascription here left `mut` stranded and turned `i == n` into a
         // comparison against a bool.
-        assert!(parses_expr("set a = i == n :bool mut\n"));
-        assert!(parses_expr("set a = 42 :i64 mut\n"));
-        assert!(parses_expr("set a = 42 :i64 const\n"));
+        let program = parse("set a = i == n :bool mut\n").expect("parse should succeed");
+        let Statement::Let {
+            value,
+            is_mutable,
+            is_constant,
+            ..
+        } = &program.statements[0]
+        else {
+            panic!("expected let statement");
+        };
+        assert!(is_mutable, "the binding is mutable");
+        assert!(!is_constant, "the binding is not constant");
+        let expr = value.as_ref().expect("the binding has a value");
+        let Expression::BinaryOp {
+            data_type, right, ..
+        } = expr
+        else {
+            panic!("expected the comparison itself, got {expr:?}");
+        };
+        assert_eq!(data_type, &DataType::Bool);
+        assert!(
+            matches!(right.as_ref(), Expression::Identifier(_)),
+            "the right operand is not ascribed: {right:?}"
+        );
+
+        // A literal cannot carry a type in its own slot, so the parser keeps
+        // the ascription as a node of its own around the literal.
+        let program = parse("set a = 42 :i64 mut\n").expect("parse should succeed");
+        let Statement::Let {
+            value,
+            is_mutable,
+            is_constant,
+            ..
+        } = &program.statements[0]
+        else {
+            panic!("expected let statement");
+        };
+        assert!(is_mutable, "the binding is mutable");
+        assert!(!is_constant, "the binding is not constant");
+        let expr = value.as_ref().expect("the binding has a value");
+        let Expression::Ascription { expr, target, .. } = expr else {
+            panic!("expected an ascription, got {expr:?}");
+        };
+        assert_eq!(target, &DataType::I64);
+        assert!(matches!(expr.as_ref(), Expression::Literal { .. }));
+
+        let program = parse("set a = 42 :i64 const\n").expect("parse should succeed");
+        let Statement::Let {
+            value,
+            is_constant,
+            is_mutable,
+            ..
+        } = &program.statements[0]
+        else {
+            panic!("expected let statement");
+        };
+        assert!(is_constant, "the binding is constant");
+        assert!(!is_mutable, "the binding is not mutable");
+        let expr = value.as_ref().expect("the binding has a value");
+        let Expression::Ascription { target, .. } = expr else {
+            panic!("expected an ascription, got {expr:?}");
+        };
+        assert_eq!(target, &DataType::I64);
     }
 
     // ── Bracketed literals ───────────────────────────────────────────
@@ -438,10 +678,26 @@ mod tests {
     fn a_top_level_colon_selects_the_key_value_form() {
         // The colon is what distinguishes these; a comma cannot, because both
         // forms use commas.
-        assert!(parses_expr("set m = {a: 1, b: 2}\n"));
-        assert!(parses_expr("set m = [a: 1, b: 2]\n"));
-        // A colon nested inside an element is not the key separator.
-        assert!(parses_expr("set l = [[a: 1] [b: 2]]\n"));
+        for source in ["set m = {a: 1, b: 2}\n", "set m = [a: 1, b: 2]\n"] {
+            let expr = first_set_expr(source);
+            let Expression::Dict { entries, .. } = &expr else {
+                panic!("expected a key-value literal, got {expr:?}");
+            };
+            assert_eq!(entries.len(), 2, "the literal holds two pairs");
+        }
+        // A colon nested inside an element is not the key separator: the
+        // outer brackets hold a list of two key-value literals.
+        let expr = first_set_expr("set l = [[a: 1] [b: 2]]\n");
+        let Expression::List { elements, .. } = &expr else {
+            panic!("expected a list, got {expr:?}");
+        };
+        assert_eq!(elements.len(), 2, "the list holds two elements");
+        for element in elements {
+            assert!(
+                matches!(element, Expression::Dict { .. }),
+                "every element is a key-value literal: {element:?}"
+            );
+        }
     }
 
     #[test]
@@ -657,10 +913,28 @@ mod tests {
             panic!("expected function");
         };
 
-        assert!(matches!(
-            body[0],
-            Statement::Expression(Expression::Call { .. })
-        ));
+        // The pipeline is gone: what is left is the call of the stage with
+        // the source of the pipeline as its argument.
+        let Statement::Expression(Expression::Call { name, args, .. }) = &body[0] else {
+            panic!("expected a call, got {:?}", body[0]);
+        };
+        assert_eq!(name, "dasu", "the stage is the call that is left");
+        assert_eq!(args.len(), 1, "the stage takes the source of the pipeline");
+        let Expression::Call {
+            name: source_name,
+            args: source_args,
+            ..
+        } = &args[0]
+        else {
+            panic!("expected the source of the pipeline, got {:?}", args[0]);
+        };
+        assert_eq!(source_name, "range", "the source is the call of the pipeline");
+        assert_eq!(source_args.len(), 1);
+        assert!(
+            matches!(source_args[0], Expression::Literal { .. }),
+            "the source keeps its argument: {:?}",
+            source_args[0]
+        );
     }
 
     #[test]
@@ -1035,11 +1309,17 @@ mod tests {
     fn parses_load_path_ending_in_in() {
         let source = "load mire::std::in\npub fn main: () { }\n";
         let program = parse(source).expect("`load mire::std::in` must parse");
-        let text = format!("{:?}", program.statements[0]);
-        assert!(
-            text.contains("in"),
-            "the load statement should name the `in` module, got {text}"
-        );
+        // The path is read out of the statement: a search for the text
+        // `in` would also find it in `mire`, in `main`, or in the name of
+        // the file the statement came from.
+        match &program.statements[0] {
+            Statement::Load { path, alias, items, .. } => {
+                assert_eq!(path, &vec!["mire".to_string(), "std".to_string(), "in".to_string()]);
+                assert!(alias.is_none(), "the load has no alias");
+                assert!(items.is_none(), "the load names no item");
+            }
+            other => panic!("expected a load statement, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1050,6 +1330,18 @@ mod tests {
         assert!(
             parse(source).is_ok(),
             "a namespaced call on `in` must parse"
+        );
+    }
+
+    #[test]
+    fn parses_the_canonical_path_of_the_in_module() {
+        // The canonical path of a module is the spelling that always names it,
+        // so it has to be writable for every module — including the one whose
+        // name is a keyword.
+        let source = "load mire::std::in\npub fn main: () { set n = mire::std::in::line() }\n";
+        assert!(
+            parse(source).is_ok(),
+            "the canonical path of `in` must parse"
         );
     }
 

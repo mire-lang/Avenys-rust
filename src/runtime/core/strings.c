@@ -1,5 +1,4 @@
 #include "runtime.h"
-#include "pal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,7 +155,7 @@ char *rt_string_append_owned(char *value, const char *suffix) {
 char *rt_i64_to_string(int64_t value) {
     // Fast integer-to-string using two-digit lookup table to avoid division.
     // This is significantly faster than the division loop for small integers.
-    static const char digits[200] =
+    static const char digits[201] =
         "00010203040506070809"
         "10111213141516171819"
         "20212223242526272829"
@@ -229,12 +228,26 @@ char *rt_bool_to_string(int64_t value) {
     return rt_managed_from_slice(value ? "true" : "false", value ? 4 : 5);
 }
 
+// The text of a number of floating point.
+//
+// The shortest text that reads back as the same number. `%g` has six
+// significant digits and the rest of the number was lost:
+// 1.23456789012345 was printed as 1.23457, and a program that read the text
+// back got a different number. The formatter tries the precisions from one
+// to seventeen and keeps the first whose text reads back as the same
+// number.
 char *rt_f64_to_string(double value) {
-    return rt_managed_printf_f64("%g", value);
+    char buf[64];
+    int length = rt_format_f64(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_f32_to_string(float value) {
-    return rt_managed_printf_f64("%g", (double)value);
+    char buf[64];
+    int length = rt_format_f32(buf, sizeof(buf), value);
+    if (length < 0) return rt_managed_from_slice("", 0);
+    return rt_managed_from_slice(buf, (size_t)length);
 }
 
 char *rt_i128_to_string(i128_t value) {
@@ -286,17 +299,19 @@ char *rt_u128_to_string(u128_t value) {
     return rt_managed_from_slice(buf, n);
 }
 
+// Case mapping is ASCII-only on purpose. A UTF-8 string is a sequence of
+// bytes, and mapping a byte in 0xC0..0xFE as if it were a Latin-1 letter
+// rewrites the lead byte of a multi-byte sequence (0xC3 0x91 for "Ñ" becomes
+// 0xE3 0x91, which is not valid UTF-8). Doing this correctly needs to decode
+// code points; leaving bytes >= 0x80 alone is the honest behaviour at this
+// layer, and it matches the minimal runtime.
 char rt_unicode_to_lower(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return (char)(c + 32);
-    if (c >= 0xC0 && c <= 0xD6) return (char)(c + 32);
-    if (c >= 0xD8 && c <= 0xDE) return (char)(c + 32);
     return (char)c;
 }
 
 char rt_unicode_to_upper(unsigned char c) {
     if (c >= 'a' && c <= 'z') return (char)(c - 32);
-    if (c >= 0xE0 && c <= 0xF6) return (char)(c - 32);
-    if (c >= 0xF8 && c <= 0xFE) return (char)(c - 32);
     return (char)c;
 }
 
@@ -335,18 +350,41 @@ char *rt_strings_replace(const char *input, const char *from, const char *to) {
     if (!input) input = "";
     if (!from || !*from) return rt_managed_from_slice(input, str_byte_len(input));
     if (!to) to = "";
-    const char *pos = strstr(input, from);
-    if (!pos) return rt_managed_from_slice(input, str_byte_len(input));
-    size_t prefix_len = (size_t)(pos - input);
     size_t from_len = strlen(from);
     size_t to_len = strlen(to);
-    size_t suffix_len = str_byte_len(pos + from_len);
-    char *out = rt_managed_alloc(prefix_len + to_len + suffix_len);
+    size_t in_len = str_byte_len(input);
+
+    // Count first so the result is a single allocation of the exact size.
+    size_t count = 0;
+    const char *scan = input;
+    while ((scan = strstr(scan, from)) != NULL) {
+        count++;
+        scan += from_len;
+    }
+    if (count == 0) return rt_managed_from_slice(input, in_len);
+
+    size_t out_len = in_len + count * to_len - count * from_len;
+    char *out = rt_managed_alloc(out_len);
     if (!out) return rt_managed_from_slice("", 0);
-    memcpy(out, input, prefix_len);
-    memcpy(out + prefix_len, to, to_len);
-    memcpy(out + prefix_len + to_len, pos + from_len, suffix_len);
-    out[prefix_len + to_len + suffix_len] = '\0';
+
+    // Walk the input once. `cursor` only advances past matches in the original
+    // string, so an inserted replacement is never rescanned: replacing "a"
+    // with "aa" terminates.
+    const char *cursor = input;
+    char *dst = out;
+    const char *pos = NULL;
+    while ((pos = strstr(cursor, from)) != NULL) {
+        size_t chunk = (size_t)(pos - cursor);
+        memcpy(dst, cursor, chunk);
+        dst += chunk;
+        memcpy(dst, to, to_len);
+        dst += to_len;
+        cursor = pos + from_len;
+    }
+    size_t tail = in_len - (size_t)(cursor - input);
+    memcpy(dst, cursor, tail);
+    dst += tail;
+    *dst = '\0';
     return out;
 }
 
@@ -403,12 +441,12 @@ static char *pad_core(const char *input, int64_t width, const char *pad, int lef
     if (repeats > SIZE_MAX / plen) return rt_managed_from_slice(input, ilen);
     size_t buf_len = repeats * plen;
     if (buf_len > (size_t)INT64_MAX) return rt_managed_from_slice(input, ilen);
-    char *pad_buf = (char *)pal_alloc((int64_t)buf_len);
+    char *pad_buf = (char *)rt_malloc((int64_t)buf_len);
     if (!pad_buf) return rt_managed_from_slice(input, ilen);
     for (size_t i = 0; i < repeats; i++) memcpy(pad_buf + i * plen, pad, plen);
     size_t result_len = (size_t)width;
     char *out = rt_managed_alloc(result_len);
-    if (!out) { pal_free(pad_buf); return rt_managed_from_slice("", 0); }
+    if (!out) { free(pad_buf); return rt_managed_from_slice("", 0); }
     if (left_pad) {
         memcpy(out, pad_buf, pad_total);
         memcpy(out + pad_total, input, ilen);
@@ -417,7 +455,7 @@ static char *pad_core(const char *input, int64_t width, const char *pad, int lef
         memcpy(out + ilen, pad_buf, pad_total);
     }
     out[result_len] = '\0';
-    pal_free(pad_buf);
+    free(pad_buf);
     return out;
 }
 
@@ -449,7 +487,8 @@ char *rt_strings_split_list(const char *input, const char *delimiter) {
         void *list = rt_list_create(1, 8);
         if (!list) return NULL;
         char *copy = rt_managed_from_cstr(input);
-        if (copy) list = rt_list_push_ptr(list, copy);
+        // The copy belongs to the list: the list gives it back when it dies.
+        if (copy) list = rt_list_push_ptr_owned(list, copy);
         return (char *)list;
     }
     size_t count = 1;
@@ -463,13 +502,13 @@ char *rt_strings_split_list(const char *input, const char *delimiter) {
     while ((match = strstr(cursor, delimiter)) != NULL) {
         size_t seg_len = (size_t)(match - seg_start);
         char *copy = rt_managed_from_slice(seg_start, seg_len);
-        if (copy) list = rt_list_push_ptr(list, copy);
+        if (copy) list = rt_list_push_ptr_owned(list, copy);
         seg_start = match + delim_len;
         cursor = seg_start;
     }
     size_t tail_len = input_len - (size_t)(seg_start - input);
     char *tail = rt_managed_from_slice(seg_start, tail_len);
-    if (tail) list = rt_list_push_ptr(list, tail);
+    if (tail) list = rt_list_push_ptr_owned(list, tail);
     return (char *)list;
 }
 
@@ -499,16 +538,11 @@ char *rt_strings_join(char **parts, int64_t count, const char *delimiter) {
 
 int64_t rt_string_to_i64(const char *value) {
     if (!value) return 0;
-    // Fast path for small non-negative integers (common in benchmarks).
-    // atoll handles whitespace, sign, overflow, etc. which we don't need here.
-    int64_t result = 0;
-    unsigned char c = *value;
-    while (c >= '0' && c <= '9') {
-        result = result * 10 + (c - '0');
-        value++;
-        c = *value;
-    }
-    return result;
+    // `strings::to::i64` documents atoll semantics: optional leading
+    // whitespace, an optional sign, then digits until the first non-digit.
+    // strtoll has exactly those semantics and saturates on overflow instead of
+    // wrapping, which is safer than atoll's undefined behaviour.
+    return (int64_t)strtoll(value, NULL, 10);
 }
 
 int64_t rt_f64_to_i64(double value) {
@@ -524,18 +558,34 @@ void *rt_get_args(int argc, char **argv) {
     return list;
 }
 
+// The arguments of the program itself.
+//
+// The entry point captured argc/argv before the user code ran, so this is the
+// command line the program was started with — even when /proc is not mounted
+// and even when the program was started by another program. A program that
+// was not started through the generated entry point (a shared library loaded
+// by a host) has no capture, and the answer is an empty list.
+void *rt_process_args(void) {
+    int argc = (int)rt_startup_argc();
+    char **argv = rt_startup_argv();
+    if (!argv || argc <= 0) {
+        return rt_list_create(4, 8);
+    }
+    return rt_get_args(argc, argv);
+}
+
 char **rt_build_argv(const char *cmd, void *args_vec, int64_t *argc_out) {
     if (!cmd || !args_vec || !argc_out) return NULL;
     int64_t nargs = rt_lists_len(args_vec);
     if (nargs < 0 || nargs > (INT64_MAX / (int64_t)sizeof(char *)) - 2) return NULL;
     size_t argc = (size_t)nargs + 2;
     if (argc > SIZE_MAX / sizeof(char *)) return NULL;
-    char **argv = (char **)pal_alloc((int64_t)(argc * sizeof(char *)));
+    char **argv = (char **)rt_malloc((int64_t)(argc * sizeof(char *)));
     if (!argv) return NULL;
     memset(argv, 0, argc * sizeof(char *));
     argv[0] = rt_strdup_raw(cmd);
     if (!argv[0]) {
-        pal_free(argv);
+        free(argv);
         return NULL;
     }
     for (int64_t i = 0; i < nargs; i++) {
@@ -553,13 +603,13 @@ char **rt_build_argv(const char *cmd, void *args_vec, int64_t *argc_out) {
 void rt_free_argv(char **argv, int64_t argc) {
     if (!argv) return;
     for (int64_t i = 0; i < argc; i++) {
-        if (argv[i]) pal_free(argv[i]);
+        if (argv[i]) free(argv[i]);
     }
-    pal_free(argv);
+    free(argv);
 }
 
 char *rt_cpu_elapsed_ms_str(int64_t start_ms) {
-    int64_t ms = pal_cpu_time_ms() - start_ms;
+    int64_t ms = rt_cpu_time_ms() - start_ms;
     return rt_managed_printf_i64("%lld", (long long)ms);
 }
 
@@ -594,21 +644,24 @@ char *rt_strings_strip(const char *s) { return rt_strings_trim(s); }
 
 void *rt_strings_split(const char *s, const char *sep) {
     void *list = rt_list_create(8, 8);
-    if (!s || !sep || !*sep) { list = rt_list_push_ptr(list, rt_managed_from_slice(s ? s : "", s ? str_byte_len(s) : 0)); return list; }
+    // Every piece is a copy the runtime made for the list, and the list owns
+    // it: a copy that the list counted a reference for was never given back,
+    // and the piece stayed in the arena until the program ended.
+    if (!s || !sep || !*sep) { list = rt_list_push_ptr_owned(list, rt_managed_from_slice(s ? s : "", s ? str_byte_len(s) : 0)); return list; }
     size_t sep_len = strlen(sep);
     size_t s_len = str_byte_len(s);
     const char *p = s;
     while (*p) {
         const char *found = strstr(p, sep);
         if (!found) {
-            list = rt_list_push_ptr(list, rt_managed_from_slice(p, s_len - (p - s)));
+            list = rt_list_push_ptr_owned(list, rt_managed_from_slice(p, s_len - (p - s)));
             break;
         }
-        list = rt_list_push_ptr(list, rt_managed_from_slice(p, found - p));
+        list = rt_list_push_ptr_owned(list, rt_managed_from_slice(p, found - p));
         p = found + sep_len;
     }
     if (s_len >= sep_len && memcmp(s + s_len - sep_len, sep, sep_len) == 0) {
-        list = rt_list_push_ptr(list, rt_managed_from_slice("", 0));
+        list = rt_list_push_ptr_owned(list, rt_managed_from_slice("", 0));
     }
     return list;
 }

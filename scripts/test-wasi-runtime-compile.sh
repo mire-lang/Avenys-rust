@@ -19,13 +19,11 @@ compile_wasi_source() {
         --target=wasm32-wasip1 \
         --sysroot="$wasi_sdk_path/share/wasi-sysroot" \
         -std=c11 -Wall -Wextra \
-        -I"$repository_directory/src/pal" \
-        -I"$repository_directory/src/pal/core" \
         -I"$repository_directory/src/runtime" \
         -c "$source_file" -o "$temporary_directory/$object_name"
 }
 
-compile_wasi_source "$repository_directory/src/pal/wasi/pal_wasi.c" pal_wasi.o
+compile_wasi_source "$repository_directory/src/runtime/std/streams/streams.c" runtime_streams.o
 compile_wasi_source "$repository_directory/src/runtime/std/input/input.c" runtime_input.o
 compile_wasi_source "$repository_directory/src/runtime/std/output/output.c" runtime_output.o
 compile_wasi_source "$repository_directory/src/runtime/std/error/error.c" runtime_error.o
@@ -33,6 +31,11 @@ compile_wasi_source "$repository_directory/src/runtime/memory/safety/safety_mini
 compile_wasi_source "$repository_directory/src/runtime/memory/allocator/managed.c" runtime_managed.o
 compile_wasi_source "$repository_directory/src/runtime/memory/allocator/managed_minimal.c" runtime_managed_minimal.o
 compile_wasi_source "$repository_directory/src/runtime/core/time.c" runtime_time.o
+compile_wasi_source "$repository_directory/src/runtime/core/machine.c" runtime_machine.o
+compile_wasi_source "$repository_directory/src/runtime/core/startup.c" runtime_startup.o
+compile_wasi_source "$repository_directory/src/runtime/core/thread.c" runtime_thread.o
+compile_wasi_source "$repository_directory/src/runtime/core/font.c" runtime_font.o
+compile_wasi_source "$repository_directory/src/runtime/core/websocket.c" runtime_websocket.o
 compile_wasi_source "$repository_directory/src/runtime/collections/vec/vecs.c" runtime_vecs.o
 compile_wasi_source "$repository_directory/src/runtime/collections/map/maps.c" runtime_maps.o
 compile_wasi_source "$repository_directory/src/runtime/collections/map/maps_internal.c" runtime_maps_internal.o
@@ -41,4 +44,4 @@ compile_wasi_source "$repository_directory/src/runtime/core/mire_types.c" runtim
 compile_wasi_source "$repository_directory/src/runtime/core/strings.c" runtime_strings.o
 compile_wasi_source "$repository_directory/src/runtime/core/strings_minimal.c" runtime_strings_minimal.o
 
-printf 'WASI PAL, standard-stream, safety, full/minimal allocators, timing, vector/map collections, full/minimal strings, math, and Maybe/Result modules compiled successfully.\n'
+printf 'The standard streams, the safety checks, the full/minimal allocators, the machine primitives, the startup capture, the thread, the font, the websocket handshake, the timing, the vector/map collections, the full/minimal strings, the math, and the Maybe/Result modules compiled successfully for WASI.\n'

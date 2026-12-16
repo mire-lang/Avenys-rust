@@ -171,3 +171,25 @@ fn comparison_still_accepts_same_class_operands() {
         );
     }
 }
+
+/// A function value is a closure: two closure types match when their
+/// parameters and their return type match, and the opaque `:function` type
+/// accepts any function value.
+#[test]
+fn function_values_match_the_closure_they_carry() {
+    use crate::types::unify::is_assignable;
+    let closure = |params: Vec<DataType>, return_type: DataType| DataType::Closure {
+        params,
+        return_type: Box::new(return_type),
+    };
+    let add = closure(vec![DataType::I64, DataType::I64], DataType::I64);
+    let add_i32 = closure(vec![DataType::I32, DataType::I32], DataType::I32);
+    let one = closure(vec![DataType::I64], DataType::I64);
+
+    assert!(is_assignable(&add, &add));
+    assert!(!is_assignable(&add, &add_i32));
+    assert!(!is_assignable(&add, &one));
+    // The opaque `:function` type takes any function value.
+    assert!(is_assignable(&DataType::Function, &add));
+    assert!(is_assignable(&add, &DataType::Function));
+}

@@ -219,6 +219,25 @@ impl TypeChecker {
         type_args: &mut Vec<DataType>,
         data_type: &mut DataType,
     ) -> Result<Option<DataType>> {
+        // The inline methods of the language-level `maybe[T]` value are
+        // builtins. The standard library carries a `maybe` handle under the
+        // same names, so the receiver's own type says which one the call
+        // means: a `maybe[T]` value reaches the inline form, and a pointer
+        // reaches the library function.
+        if let Some(ret) = Self::maybe_builtin_return(name, arg_types.first()) {
+            if !self.is_builtin_allowed(name) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "builtin '{}' is not enabled in owl.toml [builtins].allow",
+                        name
+                    ),
+                ));
+            }
+            *data_type = ret.clone();
+            return Ok(Some(ret));
+        }
+
         if let Some(sig) = self.functions.get(name).cloned() {
             match self.resolve_function_call(name, &sig, arg_types, type_args) {
                 Ok(resolved) => {
@@ -313,6 +332,28 @@ impl TypeChecker {
         Ok(None)
     }
 
+    /// The return type of an inline `maybe[T]` method.
+    ///
+    /// The method names are the ones the type checker routes a method call of
+    /// a `maybe[T]` receiver to. The receiver has to be a `maybe[T]` value:
+    /// the standard library's `maybe` is a handle, and its functions take a
+    /// pointer.
+    fn maybe_builtin_return(name: &str, receiver: Option<&DataType>) -> Option<DataType> {
+        if !matches!(receiver, Some(DataType::Maybe { .. })) {
+            return None;
+        }
+        match name {
+            "maybe.is.some" | "maybe.is.none" => Some(DataType::Bool),
+            "maybe.unwrap.i64" | "maybe.unwrap.or.i64" => Some(DataType::I64),
+            "maybe.unwrap.str" | "maybe.unwrap.or.str" => Some(DataType::Str),
+            "maybe.unwrap.f64" | "maybe.unwrap.or.f64" => Some(DataType::F64),
+            "maybe.unwrap.ptr" | "maybe.unwrap.or.ptr" => {
+                Some(DataType::Pointer(Box::new(DataType::Unknown)))
+            }
+            _ => None,
+        }
+    }
+
     /// Returns true when a builtin call is permitted by the project's
     /// `[builtins]` allowlist. When no allowlist is configured (the common
     /// case) every builtin is allowed, preserving existing behavior.
@@ -333,7 +374,7 @@ impl TypeChecker {
         }
     }
 
-    fn resolve_function_call(
+    pub(super) fn resolve_function_call(
         &self,
         display_name: &str,
         sig: &FunctionSig,
@@ -423,21 +464,60 @@ impl TypeChecker {
         }
 
         if name == "own::" {
-            if args.is_empty() {
-                if *data_type == DataType::Unknown {
+            // The type written after the call is the payload type:
+            // `own::(42) :i64` builds a `box[i64]`; `own::(p) :dyn Printable`
+            // keeps the dyn target (Fase E). Without an annotation the payload
+            // type is inferred from the single argument.
+            let declared = data_type.clone();
+            let payload = if args.is_empty() {
+                if declared == DataType::Unknown {
                     return Err(type_error_at_span(
                         self.current_span,
                         "own::() requires a type annotation (:T)".to_string(),
                     ));
                 }
-                *data_type = DataType::Box;
-                return Ok(Some(DataType::Box));
-            }
-            if args.len() == 1 {
-                *data_type = DataType::Box;
-                return Ok(Some(DataType::Box));
-            }
-            return Ok(None);
+                declared
+            } else if args.len() == 1 {
+                let value_ty = arg_types[0].clone();
+                if declared == DataType::Unknown {
+                    value_ty
+                } else if let DataType::DynTrait { trait_name, .. } = &declared {
+                    // Explicit construction of a trait object: the payload has
+                    // to implement the skill, and the conversion is never
+                    // implicit.
+                    if !self.type_implements_skill(&value_ty, trait_name) {
+                        return Err(type_error_at_span(
+                            self.current_span,
+                            format!(
+                                "Type {:?} does not implement skill '{}'",
+                                value_ty, trait_name
+                            ),
+                        ));
+                    }
+                    let result = declared;
+                    *data_type = result.clone();
+                    return Ok(Some(result));
+                } else {
+                    if !self.is_assignable(&declared, &value_ty) {
+                        return Err(type_error_at_span(
+                            self.current_span,
+                            format!(
+                                "own:: value type mismatch: declared {:?}, got {:?}",
+                                declared, value_ty
+                            ),
+                        ));
+                    }
+                    declared
+                }
+            } else {
+                return Ok(None);
+            };
+            self.validate_own_target_type(&payload)?;
+            let result = DataType::Box {
+                inner: Box::new(payload),
+            };
+            *data_type = result.clone();
+            return Ok(Some(result));
         }
 
         if name == "move::"
@@ -472,8 +552,23 @@ impl TypeChecker {
         ))
     }
 
-    pub(super) fn validate_own_target_type(&self, inner_type: &DataType) -> Result<()> {
-        if matches!(
+    /// Whether a type implements a skill.
+    ///
+    /// The trait object is explicit: a value is never turned into a `dyn`
+    /// skill on its own, so the check is what `own::(x) :dyn Skill` relies on.
+    pub(super) fn type_implements_skill(&self, data_type: &DataType, skill_name: &str) -> bool {
+        let base = match data_type {
+            DataType::StructNamed(name) | DataType::EnumNamed(name) => {
+                Self::split_nominal_type_args(name).0.to_string()
+            }
+            _ => return false,
+        };
+        self.impl_traits
+            .get(&base)
+            .is_some_and(|skills| skills.contains(skill_name))
+    }
+
+    pub(super) fn validate_own_target_type(&self, inner_type: &DataType) -> Result<()> {        if matches!(
             inner_type,
             DataType::I8
                 | DataType::I16
@@ -497,6 +592,10 @@ impl TypeChecker {
                 | DataType::Array { .. }
                 | DataType::Vector { .. }
                 | DataType::Map { .. }
+                // Inside a generic function the payload is still a type
+                // parameter. It becomes concrete when the function is
+                // monomorphized, so the allocation is validated then.
+                | DataType::Generic(_)
         ) {
             return Ok(());
         }
@@ -525,7 +624,13 @@ impl TypeChecker {
                 variant_name,
                 ..
             } => {
-                if enum_name != expected_enum {
+                // A generic enum carries the type arguments inside its name.
+                // The declaration is keyed by the base name, so the comparison
+                // and the coverage check use it too: `Opt` and `Opt[i64]` name
+                // the same declaration.
+                let (pattern_base, _) = Self::split_nominal_type_args(enum_name);
+                let (expected_base, _) = Self::split_nominal_type_args(expected_enum);
+                if pattern_base != expected_base {
                     return Err(type_error_at_span(
                         self.current_span,
                         format!(
@@ -561,11 +666,30 @@ impl TypeChecker {
     }
 
     fn enum_variant_names_for(&self, enum_name: &str) -> Vec<String> {
-        let prefix = format!("{enum_name}.");
+        // The variant table is keyed by the declaration's base name, while the
+        // matched value of a generic enum carries its instantiation:
+        // `Opt[i64]` has to look up the variants of `Opt`.
+        let (base, _) = Self::split_nominal_type_args(enum_name);
+        let prefix = format!("{base}.");
         self.enum_variants
             .keys()
             .filter_map(|full| full.strip_prefix(&prefix).map(ToOwned::to_owned))
             .collect()
+    }
+
+    /// True when a pattern matches every value, so the match needs no other
+    /// arm to be exhaustive.
+    ///
+    /// A bare name is a binding pattern and accepts everything. A guarded arm
+    /// never does: the guard can still reject the value.
+    fn match_pattern_is_irrefutable(pattern: &Expression) -> bool {
+        match pattern {
+            Expression::Identifier(identifier) => identifier.name != "_",
+            Expression::Call { name, args, .. } if name == "__match_or" => {
+                args.iter().all(Self::match_pattern_is_irrefutable)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn validate_match_coverage(
@@ -599,6 +723,15 @@ impl TypeChecker {
         }
 
         if has_default {
+            return Ok(());
+        }
+
+        // A binding pattern accepts every value, so the match is exhaustive
+        // without a default arm.
+        if cases
+            .iter()
+            .any(|(pattern, _)| Self::match_pattern_is_irrefutable(pattern))
+        {
             return Ok(());
         }
 
@@ -662,6 +795,15 @@ impl TypeChecker {
             return Ok(());
         }
 
+        // A binding pattern accepts every value, so the match is exhaustive
+        // without a default arm.
+        if cases
+            .iter()
+            .any(|(pattern, _)| Self::match_pattern_is_irrefutable(pattern))
+        {
+            return Ok(());
+        }
+
         let all = self.enum_variant_names_for(enum_name);
         let missing: Vec<String> = all
             .into_iter()
@@ -690,6 +832,15 @@ impl TypeChecker {
         let receiver = match receiver {
             DataType::Ref { inner } | DataType::RefMut { inner } => inner.as_ref(),
             other => other,
+        };
+        // `v.get::i64(1)` spells the type suffix, but the receiver's own type
+        // decides it: the suffix in the call is decoration. A method with more
+        // than one segment keeps them — `v.is::empty()` names the `is.empty`
+        // member of the map namespace, and only a trailing type suffix is
+        // decoration.
+        let method = match method.rsplit_once('.') {
+            Some((head, tail)) if is_type_suffix(tail) => head,
+            _ => method,
         };
         match receiver {
             DataType::Vector { element_type, .. } => {
@@ -729,7 +880,7 @@ impl TypeChecker {
                     "get" => format!("map.get.{v}"),
                     "set" => format!("map.set.{v}"),
                     "values" => format!("map.values.{v}"),
-                    "is_empty" => "map.is.empty".to_string(),
+                    "is.empty" => "map.is.empty".to_string(),
                     _ => return None,
                 };
                 Some(name)
@@ -740,20 +891,20 @@ impl TypeChecker {
                     "contains" => "str.contains",
                     "index" => "str.index",
                     "replace" => "str.replace",
-                    "replace_first" => "str.replace.first",
-                    "starts_with" => "str.starts.with",
-                    "ends_with" => "str.ends.with",
+                    "replace.first" => "str.replace.first",
+                    "starts.with" => "str.starts.with",
+                    "ends.with" => "str.ends.with",
                     "trim" => "str.trim",
                     "strip" => "str.strip",
-                    "to_upper" => "str.upper",
-                    "to_lower" => "str.lower",
-                    "pad_left" => "str.pad.left",
-                    "pad_right" => "str.pad.right",
+                    "upper" => "str.upper",
+                    "lower" => "str.lower",
+                    "pad.left" => "str.pad.left",
+                    "pad.right" => "str.pad.right",
                     "split" => "str.split",
                     "substr" => "str.substr",
                     "repeat" => "str.repeat",
                     "copy" => "str.copy",
-                    "is_empty" => "str.is.empty",
+                    "is.empty" => "str.is.empty",
                     "concat" => "str.concat",
                     _ => return None,
                 }
@@ -762,10 +913,10 @@ impl TypeChecker {
             DataType::Maybe { inner } => {
                 let e = type_suffix(inner);
                 let name = match method {
-                    "is_some" => return Some("maybe.is_some".to_string()),
-                    "is_none" => return Some("maybe.is_none".to_string()),
+                    "is.some" => return Some("maybe.is.some".to_string()),
+                    "is.none" => return Some("maybe.is.none".to_string()),
                     "unwrap" => format!("maybe.unwrap.{e}"),
-                    "unwrap_or" => format!("maybe.unwrap_or.{e}"),
+                    "unwrap.or" => format!("maybe.unwrap.or.{e}"),
                     _ => return None,
                 };
                 Some(name)
@@ -773,6 +924,13 @@ impl TypeChecker {
             _ => None,
         }
     }
+}
+
+/// Whether a segment of a method name is a type suffix.
+///
+/// The suffix is decoration: the receiver's own type picks the overload.
+fn is_type_suffix(segment: &str) -> bool {
+    matches!(segment, "i64" | "str" | "f64" | "ptr" | "bool" | "char")
 }
 
 fn type_suffix(t: &DataType) -> &'static str {

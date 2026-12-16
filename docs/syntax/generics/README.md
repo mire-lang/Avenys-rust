@@ -1,4 +1,4 @@
-// Generics
+# Generics
 
 ## Function Generics
 
@@ -7,21 +7,21 @@ pub fn identity[T]: (x :T) :T {
     return x
 }
 
-pub fn pair[A B]: (a :A, b :B) :tuple[A B] {
-    return (a, b)
-}
-
 // Explicit instantiation
 set a = identity[i64](42)
 set b = identity("hello")  // Inferred: T = str
 
-// Multiple params
-set p = pair[i64 str](10, "ten")
+// Multiple parameters
+pub fn pick[A B]: (a :A, b :B) :A {
+    return a
+}
+set p = pick[i64 str](10 "ten")
 ```
 
-- `[T]` after name declares type parameters
-- Explicit args: `fn[T](...)` or inferred from call
-- Multiple: `[T U V]`
+- `[T]` after the name declares the type parameters
+- The arguments may be written out, `identity[i64](42)`, or inferred from the
+  call
+- Several parameters: `[A B V]`
 
 ## Struct Generics
 
@@ -36,152 +36,209 @@ pub struct Pair[A B] {
 }
 
 // Usage
-set box = Box[i64](value: 42)
-set pair = Pair[i64 str](first: 1, second: "one")
+set box = Box[i64](42)
+set pair = Pair[i64 str](1 "one")
 ```
 
-- `[T]` in struct declaration
-- Fields can use type parameters
-- Instantiation: `Type[args](fields)`
+- `[T]` in the declaration of the struct
+- The fields may use the type parameters
+- Instantiation: `Type[args](fields)`, with the fields in the order they were
+  declared
 
 ## Enum Generics
 
 ```mire
-pub enum Option[T] {
+pub enum Opt[T] {
     None
     Some(value :T)
 }
 
-pub enum Result[T E] {
-    Ok(value :T)
-    Err(error :E)
-}
-
 // Usage
-set opt = Option::Some[i64](42)
-set res = Result::Ok[i64 str](42)
+set opt = Opt.Some(42)      // inferred: Opt[i64]
+set named = Opt[str].Some("mire")  // explicit: Opt[str]
 ```
 
-- `[T]` in enum declaration
-- Variants can use type parameters
-- Instantiation: `Enum[args]::Variant(...)`
+- `[T]` in the declaration of the enum
+- The variants may use the type parameters
+- The variant of a generic enum is built with the dotted form, `Opt.Some(42)`,
+  and the type arguments are inferred from the payload
+- The type arguments may also be written: `Opt[i64].Some(42)`
+- A `match` arm names the variant the same way. With the type arguments left
+  out, the arm inherits the instantiation from the matched value:
+  `Opt.Some(value) => { ... }`. Writing them out, `Opt[i64].Some(value)`, is
+  accepted as well
+- Each concrete instantiation has its own payload layout and its own
+  constructor, so `Opt[i64]` and `Opt[str]` differ in the width of the value
+  they carry: an integer and a string pointer in this example
+
+A payload-less variant still needs an instantiation to be constructed. Write it
+explicitly when nothing in the expression determines the type argument:
+
+```mire
+pub enum Opt[T] {
+    None
+    Some(value :T)
+}
+
+set empty = Opt[i64].None
+```
 
 ## Impl Blocks for Generics
 
 ```mire
+pub struct Box[T] {
+    value :T
+}
+
 impl[T] Box[T] {
-    pub fn new: (value :T) :Box[T] {
-        return Box(value: value)
-    }
-    
     pub fn get: (self) :T {
         return self.value
     }
 }
 
-impl[T U] Pair[T U] {
-    pub fn swap: (self) :Pair[U T] {
-        return Pair(first: self.second, second: self.first)
-    }
-}
+set b = Box[i64](42)
+set v = b.get()
 ```
 
 - `impl[T] Type[T] { ... }`
-- Methods can use type parameters
-- Self type is `Type[T]`
+- The methods may use the type parameters
+- The receiver is `self`, and its type is the type of the struct
 
-## Trait Bounds
+## Skill Bounds
+
+A type parameter may carry the skills a type has to have. The bound goes
+after the type parameter, and the parameter list of the function follows the
+closing bracket:
 
 ```mire
-// Function bounds
-pub fn print_it[T: Printable](x :T) {
-    dasu(x.to_string())
+pub skill Printable {
+    fn render: (self) :str
 }
 
-pub fn sort[T: Comparable](items :vec[T]) {
-    // ...
+pub fn print::it[T: Printable]: (x :T) {
+    dasu(x.render())
 }
 
-// Multiple bounds
-pub fn process[T: Printable + Comparable](x :T) {
-    dasu(x.to_string())
-    // ...
-}
-
-// Impl bounds
-impl[T: Printable] Container for Vec[T] {
-    ...
+// Several bounds
+pub fn show::it[T: Printable + Comparable]: (x :T) {
+    dasu(x.render())
 }
 ```
 
-- `T: Skill` after type parameter
-- Multiple: `T: Skill1 + Skill2`
-- In functions, impl blocks, struct/enum declarations
+- `T: Skill` after the type parameter
+- Several bounds: `T: Skill1 + Skill2`
+- The bound is checked at the call site: `print::it(42)` is rejected with
+  `Function 'print::it' requires 'T' to implement trait 'Printable'`
+- The methods of the skill are reachable through the bound: `x.render()` in the
+  body resolves against the skill, and the call is monomorphized for the type
+  the caller passes
 
-## Where Clauses (Complex Bounds)
+## Impl Bounds
 
 ```mire
-pub fn complex[T U]
-    where T: Printable,
-          U: Comparable,
-          T: Clone
-    (t :T, u :U) :T {
-    // ...
+pub skill Printable {
+    fn render: (self) :str
 }
-```
 
-- `where` after generic params
-- Multiple bounds separated by commas
-- Useful for many bounds or complex constraints
-
-## Default Type Parameters
-
-```mire
-pub struct Config[T = str] {
+pub struct Basket[T] {
     value :T
 }
 
-set c1 = Config(value: "default")  // T = str (default)
-set c2 = Config[i64](value: 42)    // T = i64
-```
-
-- `T = DefaultType` in declaration
-- Used when not explicitly provided
-
-## Type Parameter Constraints
-
-```mire
-// Sized bound (implicit for most types)
-pub fn takes_sized[T: Sized](x :T) { ... }
-
-// Clone bound
-pub fn clone_it[T: Clone](x :T) :T {
-    return x.clone()
+impl[T: Printable] Printable for Basket[T] {
+    fn render: (self) :str {
+        return "basket"
+    }
 }
 
-// Multiple with defaults
-pub fn flexible[T: Printable + Clone = str](x :T) :str {
-    return x.to_string()
-}
+pub fn main: () {}
 ```
+
+- `impl[Bounds] Skill for Type { ... }`
+- The type parameters of the `impl` block are the ones of the type
+- The bound is accepted, but it is not checked against the instantiation:
+  `Basket[i64]` is accepted even though `i64` does not implement `Printable`
 
 ## Generic Method Calls
 
 ```mire
-set box = Box[i64](value: 42)
-set val = box.get()  // Returns i64
+pub struct Box[T] {
+    value :T
+}
 
-set pair = Pair[i64 str](first: 1, second: "one")
-set swapped = pair.swap()  // Returns Pair[str i64]
+impl[T] Box[T] {
+    pub fn get: (self) :T {
+        return self.value
+    }
+}
+
+set box = Box[i64](42)
+set val = box.get()  // Returns i64
 ```
 
-- Methods on generic types preserve type parameters
-- Return types can rearrange parameters
+- The methods of a generic type keep the type parameters of the type
+- The call is monomorphized for the concrete type
+
+## Monomorphization
+
+A generic declaration is compiled once per instantiation, and each
+instantiation keeps the types of its own fields:
+
+```mire
+pub struct Box[T] {
+    value :T
+}
+
+impl[T] Box[T] {
+    pub fn get: (self) :T {
+        return self.value
+    }
+}
+
+set number = Box[i64](42)   // The field is an i64
+set text = Box[str]("mire")  // The field is a string pointer
+```
+
+- A generic function is monomorphized for the type its arguments select:
+  `fn first[T]: (items :vec[T]) :T` is compiled once per element type
+- A generic struct has one layout per instantiation, so `Box[i64]` and
+  `Box[str]` differ in the width of the value they carry
+- A generic `impl` block is monomorphized per instantiation, and each
+  receiver keeps the concrete type of its own field
+- A generic enum has one payload layout per instantiation, and its variant
+  resolves against the instantiation it is written with
+
+## Generic Heap Boxes
+
+A generic function may take and return a heap box. The type parameter is
+inferred from the payload:
+
+```mire
+fn hold[T]: (value :T) :box[T] {
+    return own::(value) :T
+}
+
+fn release[T]: (handle :box[T]) :T {
+    return *handle
+}
+
+set number = hold(41)         // a box[i64]
+set word = hold("mire")        // a box[str]
+```
+
+- `box[T]` is a real heap cell: the payload lives on the heap and the box is
+  a pointer-sized handle
+- The parameter type of a generic function is substituted with the concrete
+  type of the instantiation, so `release(hold(41))` releases a `box[i64]`
+- The payload may be written through the box: `set *handle = value`
 
 ## Limitations
 
-1. **No specialization** - single impl per type
-2. **No const generics** - only type parameters
-3. **No higher-kinded types** - `F[T]` where `F` is generic
-4. **No GATs** - generic associated types
-5. **Monomorphization only** - code generated per concrete type
+1. **No `where` clause** - the bounds go after the type parameter
+2. **A payload-less generic variant needs an explicit type argument** - write
+   `Opt[i64].None`; there is no payload to infer the instantiation from
+3. **A generic function cannot take a generic struct as its argument** - a
+   parameter written `Box[T]` does not match the `Box[i64]` that the caller
+   passes: the call is rejected with
+   `expects StructNamed("Box[T]"), got StructNamed("Box[i64]")`. A generic
+   function over a builtin aggregate such as `vec[T]` works, and so does one
+   over the heap box `box[T]`

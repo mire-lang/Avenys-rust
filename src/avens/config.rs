@@ -59,9 +59,83 @@ impl OptLevel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum BundleMode {
+    /// Prefer a static archive (`lib<name>.a`); fall back to the shared object
+    /// with W0069 when only the `.so` exists.
+    #[default]
+    Static,
+    /// Require a static archive; a missing `.a` is E0404, never a fallback.
+    StaticStrict,
+    /// Keep the default dynamic link (`lib<name>.so`).
+    Dynamic,
+}
+
+impl BundleMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "static" => Some(Self::Static),
+            "static-strict" => Some(Self::StaticStrict),
+            "dynamic" => Some(Self::Dynamic),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::StaticStrict => "static-strict",
+            Self::Dynamic => "dynamic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ImportMode {
     #[default]
     Reachable,
+}
+
+/// What a panic does when it reaches the runtime.
+///
+/// `abort` stops the process where the panic happened: nothing that the
+/// frames below it own is released. `unwind` walks the stack out first, so
+/// the values those frames own are released on the way, and a catcher may
+/// take the panic back instead of the process ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PanicStrategy {
+    /// The process stops at the panic.
+    #[default]
+    Abort,
+    /// The stack unwinds: the owned values are released, and a catcher may
+    /// take the panic back.
+    Unwind,
+}
+
+impl PanicStrategy {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "abort" => Some(Self::Abort),
+            "unwind" => Some(Self::Unwind),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Abort => "abort",
+            Self::Unwind => "unwind",
+        }
+    }
+
+    /// Whether the compiler has to emit the drop glue of every scope.
+    ///
+    /// The glue is the price of the unwinding: each scope registers what it
+    /// owns when it opens and gives it back when it closes. A build that
+    /// aborts on a panic does not need any of it.
+    pub fn needs_drop_glue(self) -> bool {
+        matches!(self, Self::Unwind)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -115,6 +189,21 @@ pub struct MireManifest {
     pub paths: Option<MirePaths>,
     #[serde(default)]
     pub c: CDefs,
+    /// The `[build]` section of the project manifest.
+    ///
+    /// The compiler's contract is the normalized config Owl writes, but the
+    /// project manifest is read as well — for the exports, the paths and the
+    /// project name — and what it says about a panic belongs with it.
+    #[serde(default)]
+    pub build: MireBuildConfig,
+}
+
+/// The part of the `[build]` section the compiler acts on.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MireBuildConfig {
+    /// What a panic does: abort (default) | unwind.
+    #[serde(default)]
+    pub panic: Option<PanicStrategy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -162,6 +251,16 @@ pub struct CDefs {
     /// Output artifact: executable, static archive, or shared object.
     #[serde(default)]
     pub artifact: LibType,
+    /// Native linking preference: static (default) | static-strict | dynamic.
+    #[serde(default)]
+    pub bundle: BundleMode,
+    /// What a panic does: abort (default) | unwind.
+    ///
+    /// The setting belongs to the build and not to the linker, but it travels
+    /// with the rest of the build configuration: the normalized config Owl
+    /// writes carries it in `[build]`, and the compiler reads it from there.
+    #[serde(default)]
+    pub panic: PanicStrategy,
 }
 
 impl Default for CDefs {
@@ -177,6 +276,8 @@ impl Default for CDefs {
             nostartfiles: false,
             nostdlib: false,
             artifact: LibType::default(),
+            bundle: BundleMode::default(),
+            panic: PanicStrategy::default(),
         }
     }
 }
@@ -196,8 +297,9 @@ pub struct MireMacros {
 /// Controls how much of the Mire runtime is linked into the final binary.
 /// - `minimal`: only symbols actually referenced in the program are declared and linked.
 /// - `none`:  no Mire runtime at all; the program must provide its own panic handler
-///   and any PAL symbols it needs.  PAL declarations are still emitted when
-///   the program actually calls PAL functions (PAL is separate from the runtime).
+///   and any platform symbols it needs.  The declarations of the platform symbols
+///   are still emitted when the program actually calls them (the platform is
+///   separate from the runtime).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RuntimeTier {
     #[default]
@@ -368,9 +470,15 @@ pub struct MireDependencies {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MireDependency {
-    Simple { version: String },
+    // The variants are tried in this order on purpose. `Simple` only names
+    // the version, and an untagged enum takes the first variant that fits:
+    // with `Simple` first, a dependency that names a path was read as a
+    // version-only one and the path was dropped, so the dependency resolved
+    // to the installed copy in `~/.owl/libs` instead of the checkout the
+    // manifest points at.
     WithPath { version: String, path: String },
     PathOnly { path: String },
+    Simple { version: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

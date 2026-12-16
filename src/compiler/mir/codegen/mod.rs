@@ -2,19 +2,22 @@ use super::*;
 use crate::canonical_fn_name;
 use std::collections::{HashMap, HashSet};
 
-use self::expr::{compile_inst, InstCompile};
+use self::expr::{InstCompile, compile_inst};
 use self::resolve::resolve_typed;
 use self::types::llvm_type_str;
-use self::wrapper::{collect_used_extern_wrappers, generate_extern_wrapper};
+use self::wrapper::{collect_used_extern_wrappers, extern_crosses_by_value, generate_extern_wrapper};
 
 use crate::avens::config::RuntimeTier;
-use crate::avens::{collect_used_symbols, filter_pal_decls};
+use crate::avens::{collect_used_symbols, filter_runtime_decls};
+use crate::types::ffi::c_type_str;
 
 pub(crate) mod builtins;
 pub(crate) mod expr;
+pub(crate) mod ffi;
 pub(crate) mod push_elide;
 pub(crate) mod resolve;
 pub(crate) mod types;
+pub(crate) mod unwind;
 pub(crate) mod validate;
 
 pub(crate) use self::validate::find_first_undefined_call;
@@ -30,6 +33,9 @@ pub(crate) struct LlvmCtx<'a> {
     next_string_id: usize,
     defined_fn_names: HashSet<String>,
     extern_fn_names: HashSet<String>,
+    /// The parameter types of every function and extern the program has, so
+    /// a call can hand the callee an argument of the width it expects.
+    pub(crate) fn_param_types: HashMap<String, Vec<DataType>>,
     /// Maps extern function name -> its mire-wrapper LLVM name (e.g. "abs" -> "@fn_abs_wrapper").
     extern_wrapper_names: HashMap<String, String>,
     struct_types: &'a HashMap<String, Vec<(String, DataType)>>,
@@ -42,6 +48,14 @@ pub(crate) struct LlvmCtx<'a> {
     /// `vec::push` results that `push_elide` proved fit inside the capacity of
     /// the vector they append to. Those pushes lower without a capacity test.
     pub(crate) unchecked_pushes: HashSet<usize>,
+    /// The table of the slots the scopes of the current function own.
+    ///
+    /// The table is what the release of a scope reads: it holds the address of
+    /// every slot a scope may own, so a release finds the value the slot holds
+    /// now.
+    pub(crate) unwind_table: Option<String>,
+    /// The releases of the scopes of the functions of the module.
+    pub(crate) unwind_thunks: Vec<String>,
 }
 
 pub fn mir_to_llvm(program: &MirProgram) -> (String, Vec<(String, String)>) {
@@ -62,12 +76,19 @@ pub fn mir_to_llvm_with_filename(
         if !declared.insert(ext.name.clone()) {
             continue;
         }
+        // The declaration is written the way C sees the function: a struct
+        // that crosses by value is an aggregate, a callback is a pointer to a
+        // function, and everything else keeps the width it has.
         let ret = if matches!(ext.return_type, DataType::None) {
             "void".to_string()
         } else {
-            llvm_type_str(&ext.return_type)
+            c_type_str(&ext.return_type, &program.struct_types)
         };
-        let params: Vec<String> = ext.params.iter().map(llvm_type_str).collect();
+        let params: Vec<String> = ext
+            .params
+            .iter()
+            .map(|param| c_type_str(param, &program.struct_types))
+            .collect();
         let sig = params.join(", ");
         extern_decls.push(format!("declare {} @{}({})", ret, ext.name, sig));
     }
@@ -77,29 +98,41 @@ pub fn mir_to_llvm_with_filename(
     // a program pushes into a vector.
     if !declared.contains(VEC_GROW_PUSH_I64) {
         declared.insert(VEC_GROW_PUSH_I64.to_string());
-        extern_decls.push(format!(
-            "declare ptr @{}(ptr, i64)",
-            VEC_GROW_PUSH_I64
-        ));
+        extern_decls.push(format!("declare ptr @{}(ptr, i64)", VEC_GROW_PUSH_I64));
     }
 
     let mut function_irs = Vec::new();
     let mut defined_fn_names = std::collections::HashSet::new();
     let mut extern_fn_names = std::collections::HashSet::new();
+    let mut fn_param_types: HashMap<String, Vec<DataType>> = HashMap::new();
     for func in &program.functions {
         defined_fn_names.insert(func.name.clone());
+        fn_param_types.insert(
+            func.name.clone(),
+            func.params.iter().map(|p| p.data_type.clone()).collect(),
+        );
     }
     for ext in &program.extern_functions {
         extern_fn_names.insert(ext.name.clone());
+        fn_param_types.insert(ext.name.clone(), ext.params.clone());
     }
     let used_extern_wrappers = collect_used_extern_wrappers(program, &extern_fn_names);
+    // A function of C that crosses the boundary by value is reached through
+    // its wrapper: the wrapper is what reads the fields of a struct and hands
+    // them over one by one.
+    let mut used_extern_wrappers: Vec<String> = used_extern_wrappers.into_iter().collect();
+    for ext in &program.extern_functions {
+        if extern_crosses_by_value(ext, &program.struct_types) {
+            used_extern_wrappers.push(ext.name.clone());
+        }
+    }
     // HashSet iteration order is randomised per process. Emitting wrappers in
     // that order made otherwise identical builds place their functions at
     // different addresses, which is visible in benchmarks and makes build
     // output non-reproducible. Sort so two runs of the compiler produce the
     // same module.
-    let mut used_extern_wrappers: Vec<String> = used_extern_wrappers.into_iter().collect();
     used_extern_wrappers.sort();
+    used_extern_wrappers.dedup();
     let extern_wrapper_names: HashMap<String, String> = used_extern_wrappers
         .iter()
         .map(|name| {
@@ -119,18 +152,24 @@ pub fn mir_to_llvm_with_filename(
         next_string_id: 0,
         defined_fn_names,
         extern_fn_names,
+        fn_param_types,
         extern_wrapper_names,
         struct_types: &program.struct_types,
         _source_filename: source_filename.to_string(),
         current_func_name: None,
         mem_stats: std::env::var_os("MIRE_MEM_STATS").is_some(),
         unchecked_pushes: HashSet::new(),
+        unwind_table: None,
+        unwind_thunks: Vec::new(),
     };
 
     for func in &program.functions {
         let func_ir = compile_function_to_llvm(func, &mut ctx);
         function_irs.push(func_ir);
     }
+    // The releases of the scopes that own values. They are functions of their
+    // own: the runtime calls them when a panic travels through a scope.
+    function_irs.extend(ctx.unwind_thunks.drain(..));
     // Generate wrappers only for extern functions that are actually used as function values.
     let ext_by_name: HashMap<String, &MirExternFunction> = program
         .extern_functions
@@ -139,8 +178,13 @@ pub fn mir_to_llvm_with_filename(
         .collect();
     for name in &used_extern_wrappers {
         if let Some(&ext) = ext_by_name.get(name) {
-            function_irs.push(generate_extern_wrapper(ext));
+            function_irs.push(generate_extern_wrapper(ext, &program.struct_types));
         }
+    }
+    // The callbacks that cross the boundary: each one is a trampoline with
+    // the signature C expects.
+    for trampoline in &program.c_trampolines {
+        function_irs.push(ffi::generate_c_trampoline(trampoline));
     }
     let strings = ctx.strings;
 
@@ -157,7 +201,14 @@ pub fn mir_to_llvm_with_filename(
     // every declaration unconditionally linked symbols no program referenced;
     // measurement found no benefit over emitting only what is used.
     let used = collect_used_symbols(&out.join("\n"));
-    out.extend(filter_pal_decls(&used.pal));
+    out.extend(filter_runtime_decls(&used.runtime));
+    // The jump of the catcher. `setjmp` may come back a second time, and the
+    // value it answers then is not there — the attribute is what tells LLVM
+    // that, so it does not build an answer out of the first one.
+    if out.iter().any(|line| line.contains("@setjmp(")) {
+        out.push(String::new());
+        out.push("attributes #0 = { returns_twice }".to_string());
+    }
     out.push(String::new());
     for (name, ty) in &program.globals {
         out.push(format!(
@@ -173,7 +224,7 @@ pub fn mir_to_llvm_with_filename(
     (out.join("\n"), program.extern_libs.clone())
 }
 
-fn sanitize_fn_name(name: &str) -> String {
+pub(crate) fn sanitize_fn_name(name: &str) -> String {
     let name = canonical_fn_name(name);
     name.split_once('[')
         .map(|(base, rest)| {
@@ -232,6 +283,19 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
         noinline_attr
     ));
 
+    // The table of the slots the scopes of this function own, and the
+    // releases that read it.
+    //
+    // The table lives in the entry block: the slots are the function's own,
+    // and they are the same in every call of it.
+    let unwind_slots = unwind::unwind_slots(func);
+    let unwind_table_name = if func.unwind_scopes.is_empty() {
+        None
+    } else {
+        Some(format!("%unwind_table_{}", sanitize_fn_name(&func.name)))
+    };
+    ctx.unwind_table = unwind_table_name.clone();
+
     // LLVM re-executes `alloca` at runtime, so allocas inside loops allocate
     // stack every iteration and are never freed until the function returns.
     // Hoist every alloca to the entry block so loop-local locals allocate once.
@@ -255,7 +319,32 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
         }
     }
 
-        for block in &func.blocks {
+    // The table of the slots, and the emptying of the slots themselves.
+    if let Some(table) = &unwind_table_name {
+        let slot_names = |slot: usize| {
+            ctx.vars
+                .get(&slot)
+                .cloned()
+                .unwrap_or_else(|| format!("%t{slot}"))
+        };
+        for line in unwind::unwind_table_lines(table, &unwind_slots, &slot_names) {
+            hoisted_allocas.push(format!("  {}", line));
+        }
+        for line in unwind::unwind_slot_init_lines(&unwind_slots, &slot_names) {
+            hoisted_allocas.push(format!("  {}", line));
+        }
+    }
+
+    // The release of every scope that registered itself.
+    for scope in &func.unwind_scopes {
+        ctx.unwind_thunks.push(unwind::generate_unwind_thunk(
+            &func.name,
+            scope,
+            &unwind_slots,
+        ));
+    }
+
+    for block in &func.blocks {
         if block.id > 0 {
             parts.push(String::new());
         }
@@ -287,7 +376,11 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
                         }
                     }
                 }
-                InstCompile::Split { before, term, successors } => {
+                InstCompile::Split {
+                    before,
+                    term,
+                    successors,
+                } => {
                     // Emit the fast-path checks and the conditional branch in
                     // the current block.
                     for line in before {
@@ -419,6 +512,12 @@ fn default_return_for_type(ret_type: &str) -> String {
         "double" => "ret double 0.0".to_string(),
         "float" => "ret float 0.0".to_string(),
         "i1" => "ret i1 0".to_string(),
+        // An aggregate has no literal zero: the empty value of `{ i1, i64 }`
+        // is the zero-initialized aggregate, and `ret { i1, i64 } 0` is not a
+        // value LLVM accepts.
+        ty if ty.starts_with('{') || ty.starts_with('[') => {
+            format!("ret {} zeroinitializer", ty)
+        }
         _ => format!("ret {} 0", ret_type),
     }
 }
@@ -476,6 +575,7 @@ mod flush_order_tests {
                 ret_type: DataType::None,
                 body_hash: 0,
                 noinline: false,
+                unwind_scopes: Vec::new(),
                 blocks: vec![MirBlock {
                     id: 0,
                     label: "entry".to_string(),
@@ -498,6 +598,7 @@ mod flush_order_tests {
             extern_libs: Vec::new(),
             struct_types: HashMap::new(),
             globals: HashMap::new(),
+            c_trampolines: Vec::new(),
         };
         let (ir, _strings) = mir_to_llvm(&program);
         ir

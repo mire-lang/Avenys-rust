@@ -1,10 +1,13 @@
 #include "runtime.h"
-#include "pal.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if !defined(__wasm__)
+#include <pthread.h>
+#endif
 
 /*
  * Minimal ownership model.
@@ -30,13 +33,35 @@ static void **g_managed_allocations = NULL;
 static size_t g_managed_alloc_count = 0;
 static size_t g_managed_alloc_cap = 0;
 
+// The registry is shared state: two threads that allocate at the same time
+// grew the same table, and one of them wrote its pointer over the pointer
+// of the other one. The lock is held for the table and not for the copy of
+// the bytes of the string.
+//
+// A WebAssembly program in the WASI preview 1 profile has the one thread it
+// was given: there is nothing to lock there.
+
+#if defined(__wasm__)
+
+static void allocator_lock_take(void) {}
+static void allocator_lock_give(void) {}
+
+#else
+
+static pthread_mutex_t allocator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void allocator_lock_take(void) { pthread_mutex_lock(&allocator_lock); }
+static void allocator_lock_give(void) { pthread_mutex_unlock(&allocator_lock); }
+
+#endif
+
 static bool minimal_registry_add(void *ptr) {
     if (!ptr) return false;
     if (g_managed_alloc_count >= g_managed_alloc_cap) {
         if (g_managed_alloc_cap > SIZE_MAX / 2) return false;
         size_t new_cap = g_managed_alloc_cap ? g_managed_alloc_cap * 2 : MINIMAL_REGISTRY_INITIAL_CAP;
         if (new_cap > (size_t)INT64_MAX / sizeof(void *)) return false;
-        void **new_arr = (void **)pal_realloc(
+        void **new_arr = (void **)rt_realloc(
             g_managed_allocations, (int64_t)(new_cap * sizeof(void *)));
         if (!new_arr) return false;
         g_managed_allocations = new_arr;
@@ -73,7 +98,7 @@ char *rt_strdup_raw(const char *src) {
     if (!src) src = "";
     size_t len = strlen(src);
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     memcpy(out, src, len + 1);
     return out;
@@ -81,7 +106,7 @@ char *rt_strdup_raw(const char *src) {
 
 char *rt_strdup_raw_n(const char *src, size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     if (len) memcpy(out, src, len);
     out[len] = '\0';
@@ -91,7 +116,7 @@ char *rt_strdup_raw_n(const char *src, size_t len) {
 char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
     int needed = snprintf(NULL, 0, fmt, value);
     if (needed < 0) return rt_strdup_raw("");
-    char *out = (char *)pal_alloc((int64_t)needed + 1);
+    char *out = (char *)rt_malloc((int64_t)needed + 1);
     if (!out) return rt_strdup_raw("");
     snprintf(out, (size_t)needed + 1, fmt, value);
     return out;
@@ -99,11 +124,14 @@ char *rt_alloc_printf_raw_i64(const char *fmt, long long value) {
 
 char *rt_managed_alloc(size_t len) {
     if (len >= (size_t)INT64_MAX) return NULL;
-    char *out = (char *)pal_alloc((int64_t)(len + 1));
+    char *out = (char *)rt_malloc((int64_t)(len + 1));
     if (!out) return NULL;
     out[len] = '\0';
-    if (!minimal_registry_add(out)) {
-        pal_free(out);
+    allocator_lock_take();
+    int added = minimal_registry_add(out);
+    allocator_lock_give();
+    if (!added) {
+        free(out);
         return NULL;
     }
     return out;
@@ -147,13 +175,16 @@ char *rt_managed_printf_f64(const char *fmt, double value) {
 
 void rt_managed_free(char *value) {
     if (!value) return;
-    if (!minimal_registry_contains(value)) {
+    allocator_lock_take();
+    int known = minimal_registry_contains(value);
+    if (known) minimal_registry_remove(value);
+    allocator_lock_give();
+    if (!known) {
         /* Not our allocation — likely a static literal or externally managed.
          * Do not free to avoid undefined behavior. */
         return;
     }
-    minimal_registry_remove(value);
-    pal_free(value);
+    free(value);
 }
 
 void rt_managed_cleanup_all(void) {}

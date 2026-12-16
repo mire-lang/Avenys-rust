@@ -1,0 +1,65 @@
+// A plain function name is a function value: a closure with an empty
+// environment. The signature comes from the declaration, so the value can be
+// stored, handed to another function and called like any other closure.
+
+fn add: (a :i64, b :i64) :i64 {
+    return a + b
+}
+
+fn double: (a :i64) :i64 {
+    return a * 2
+}
+
+fn apply: (operation :fn(i64) :i64, value :i64) :i64 {
+    return operation(value)
+}
+
+fn combine: (operation :fn(i64 i64) :i64, left :i64, right :i64) :i64 {
+    return operation(left, right)
+}
+
+fn choose: (which :i64) :fn(i64) :i64 {
+    if which == 0 {
+        return double
+    }
+    return double
+}
+
+// The opaque `:function` type does not write a signature down, but the
+// binding still remembers the signature of the function it was given.
+fn opaque: () :function {
+    return add
+}
+
+@[test]
+pub fn stored_function_is_called_through_the_binding: () :bool {
+    set operation = add
+    return operation(19 23) == 42
+}
+
+@[test]
+pub fn function_name_is_an_argument: () :bool {
+    return apply(double 21) == 42
+}
+
+@[test]
+pub fn function_name_crosses_the_boundary: () :bool {
+    return combine(add 20 22) == 42
+}
+
+@[test]
+pub fn function_name_is_called_through_the_call_builtin: () :bool {
+    return call(add 40 2) == 42
+}
+
+@[test]
+pub fn function_value_is_returned_by_a_function: () :bool {
+    set operation = choose(0)
+    return operation(21) == 42
+}
+
+@[test]
+pub fn opaque_function_value_keeps_its_signature: () :bool {
+    set operation = opaque()
+    return operation(19 23) == 42
+}

@@ -70,9 +70,52 @@ impl TypeChecker {
             .get(trait_name)
             .ok_or_else(|| type_error(0, 0, format!("Unknown skill/trait '{}'", trait_name)))?;
 
+        // The type arguments of the skill are bound by the implementation: an
+        // implementation of `Iterator` whose `next` answers `maybe[i64]` says
+        // that its `Item` is `i64`.
+        let mut bindings: HashMap<String, DataType> = HashMap::new();
         for required_method in &trait_sig.methods {
-            let implemented = methods.iter().find_map(|statement| match statement {
-                Statement::Function {
+            let Some((implemented_params, implemented_return)) = methods.iter().find_map(|statement| {
+                match statement {
+                    Statement::Function {
+                        name,
+                        params,
+                        return_type,
+                        ..
+                    } if name == &required_method.name => Some((params.clone(), return_type.clone())),
+                    _ => None,
+                }
+            }) else {
+                continue;
+            };
+            let required_params =
+                Self::normalize_trait_impl_params(type_name, &required_method.params);
+            let implemented_params =
+                Self::normalize_trait_impl_params(type_name, &implemented_params);
+            // A skill that asks for a trait object may be implemented with a
+            // concrete cursor: the item of the skill is then the item of that
+            // cursor.
+            self.infer_cursor_binding(
+                &required_method.return_type,
+                &implemented_return,
+                &mut bindings,
+            );
+            for (required, implemented) in required_params.iter().zip(implemented_params.iter()) {
+                super::typeck_skill_generics::infer_binding(
+                    required,
+                    implemented,
+                    &mut bindings,
+                );
+            }
+            super::typeck_skill_generics::infer_binding(
+                &required_method.return_type,
+                &implemented_return,
+                &mut bindings,
+            );
+        }
+
+        for required_method in &trait_sig.methods {
+            let implemented = methods.iter().find_map(|statement| match statement {                Statement::Function {
                     name,
                     params,
                     return_type,
@@ -106,14 +149,23 @@ impl TypeChecker {
                 ));
             }
 
-            let required_params =
-                Self::normalize_trait_impl_params(type_name, &required_method.params);
+            let required_params = Self::normalize_trait_impl_params(type_name, &required_method.params)
+                .iter()
+                .map(|param| super::typeck_skill_generics::substitute(param, &bindings))
+                .collect::<Vec<_>>();
             let implemented_params =
                 Self::normalize_trait_impl_params(type_name, &implemented_params);
 
-            let required_return =
-                Self::substitute_self_type(&required_method.return_type, type_name);
-            if implemented_params != required_params || implemented_return != required_return {
+            let required_return = super::typeck_skill_generics::substitute(
+                &Self::substitute_self_type(&required_method.return_type, type_name),
+                &bindings,
+            );
+            // A skill that asks for a trait object may be implemented with a
+            // concrete value that implements it: the cursor of an iteration
+            // may be a concrete type, and the loop then reaches it directly.
+            let return_matches = implemented_return == required_return
+                || self.concrete_cursor_matches(&required_return, &implemented_return);
+            if implemented_params != required_params || !return_matches {
                 return Err(type_error_at_span(
                     self.current_span,
                     format!(
@@ -124,6 +176,21 @@ impl TypeChecker {
                         required_return,
                         implemented_params,
                         implemented_return,
+                    ),
+                ));
+            }
+        }
+
+        // Every type argument of the skill is bound by the implementation: an
+        // implementation that never says what its item is does not answer the
+        // skill.
+        for type_param in &trait_sig.type_params {
+            if !bindings.contains_key(type_param) {
+                return Err(type_error_at_span(
+                    self.current_span,
+                    format!(
+                        "Type '{}' does not bind the type argument '{}' of skill '{}'",
+                        type_name, type_param, trait_name
                     ),
                 ));
             }
@@ -179,6 +246,15 @@ impl TypeChecker {
             DataType::Maybe { inner } => DataType::Maybe {
                 inner: Box::new(Self::substitute_self_type(inner, type_name)),
             },
+            DataType::Ref { inner } => DataType::Ref {
+                inner: Box::new(Self::substitute_self_type(inner, type_name)),
+            },
+            DataType::RefMut { inner } => DataType::RefMut {
+                inner: Box::new(Self::substitute_self_type(inner, type_name)),
+            },
+            DataType::Box { inner } => DataType::Box {
+                inner: Box::new(Self::substitute_self_type(inner, type_name)),
+            },
             _ => dt.clone(),
         }
     }
@@ -192,6 +268,13 @@ impl TypeChecker {
             .map(|(name, data_type)| {
                 if name == "self" && matches!(data_type, DataType::Unknown | DataType::Struct) {
                     DataType::StructNamed(owner_type_name.to_string())
+                } else if name == "self"
+                    && let DataType::RefMut { inner } = data_type
+                    && matches!(inner.as_ref(), DataType::Unknown | DataType::Struct)
+                {
+                    DataType::RefMut {
+                        inner: Box::new(DataType::StructNamed(owner_type_name.to_string())),
+                    }
                 } else {
                     Self::substitute_self_type(data_type, owner_type_name)
                 }

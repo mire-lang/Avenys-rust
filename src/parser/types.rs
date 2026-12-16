@@ -69,6 +69,54 @@ impl Parser {
     }
 
     pub(super) fn parse_type(&mut self) -> Result<DataType> {
+        // A first-class closure type: `fn(i64 str) :bool`. It is a value with a
+        // function body and an environment, so it may be stored in a variable,
+        // passed to a function and called there.
+        if self.check(TokenType::Fn) {
+            self.advance();
+            self.expect(TokenType::Lparen)?;
+            let mut params = Vec::new();
+            while !self.check(TokenType::Rparen) && !self.is_at_end() {
+                if self.check(TokenType::Comma) {
+                    self.advance();
+                    continue;
+                }
+                params.push(self.parse_type()?);
+            }
+            self.expect(TokenType::Rparen)?;
+            let return_type = if self.check(TokenType::Colon) {
+                self.advance();
+                Box::new(self.parse_type()?)
+            } else {
+                Box::new(DataType::None)
+            };
+            return Ok(DataType::Closure {
+                params,
+                return_type,
+            });
+        }
+
+        // A structural tuple type: `(i64 str)`. The elements are positional and
+        // separated by whitespace (a comma is tolerated, as it is everywhere
+        // else), and a parenthesised single type is just grouping.
+        if self.check(TokenType::Lparen) {
+            self.advance();
+            let mut elements = Vec::new();
+            while !self.check(TokenType::Rparen) && !self.is_at_end() {
+                if self.check(TokenType::Comma) {
+                    self.advance();
+                    continue;
+                }
+                elements.push(self.parse_type()?);
+            }
+            self.expect(TokenType::Rparen)?;
+            return Ok(if elements.len() == 1 {
+                elements.remove(0)
+            } else {
+                DataType::Tuple { elements }
+            });
+        }
+
         if self.check(TokenType::Amp) {
             self.advance();
             let is_mut = if self.check(TokenType::Mut) {
@@ -184,6 +232,47 @@ impl Parser {
                     let inner_type = Box::new(self.parse_type()?);
                     self.expect(TokenType::Rbracket)?;
                     Ok(DataType::Maybe { inner: inner_type })
+                }
+                "box" => {
+                    let inner_type = if self.check(TokenType::Lbracket) {
+                        self.advance();
+                        let parsed = Box::new(self.parse_type()?);
+                        self.expect(TokenType::Rbracket)?;
+                        parsed
+                    } else {
+                        Box::new(DataType::Unknown)
+                    };
+                    Ok(DataType::Box { inner: inner_type })
+                }
+                // An atomic cell: `atomic[T]`. The payload sits behind a lock
+                // the runtime holds, so two threads cannot read and write the
+                // cell at the same time.
+                "atomic" => {
+                    let inner_type = if self.check(TokenType::Lbracket) {
+                        self.advance();
+                        let parsed = Box::new(self.parse_type()?);
+                        self.expect(TokenType::Rbracket)?;
+                        parsed
+                    } else {
+                        Box::new(DataType::Unknown)
+                    };
+                    Ok(DataType::Atomic { inner: inner_type })
+                }
+                // A trait object: `dyn Printable`. The payload is hidden
+                // behind the object, and only the methods of the skill are
+                // reachable through it. A skill that takes type arguments
+                // writes them: `dyn Iterator[i64]`.
+                "dyn" => {
+                    let trait_name = self.expect_ident()?;
+                    let type_args = if self.check(TokenType::Lbracket) {
+                        self.parse_type_args()?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok(DataType::DynTrait {
+                        trait_name,
+                        type_args,
+                    })
                 }
                 other => {
                     if self.check(TokenType::Bang) {

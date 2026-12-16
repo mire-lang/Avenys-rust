@@ -121,6 +121,7 @@ pub(super) fn hash_expression(expr: &Expression, hasher: &mut FxHasher) {
             body,
             return_type,
             capture,
+            capture_modes,
         } => {
             hasher.write_u8(11);
             hash_params(params, hasher);
@@ -130,6 +131,11 @@ pub(super) fn hash_expression(expr: &Expression, hasher: &mut FxHasher) {
             for (name, data_type) in capture {
                 name.hash(hasher);
                 hash_data_type(data_type, hasher);
+            }
+            capture_modes.len().hash(hasher);
+            for (name, mode) in capture_modes {
+                name.hash(hasher);
+                mode.hash(hasher);
             }
         }
         Expression::Reference {
@@ -233,6 +239,11 @@ pub(super) fn hash_expression(expr: &Expression, hasher: &mut FxHasher) {
         Expression::MacroCall { inner } => {
             hasher.write_u8(97);
             hash_expression(inner, hasher);
+        }
+        Expression::Catch { body, data_type } => {
+            hasher.write_u8(98);
+            hash_statements(body, hasher);
+            hash_data_type(data_type, hasher);
         }
     }
 }

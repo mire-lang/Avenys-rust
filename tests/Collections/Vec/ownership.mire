@@ -1,0 +1,137 @@
+// The ownership of a vector: one owner at a time.
+//
+// A vector owns the storage it holds, and there is no count of the holders
+// the way a string has one. Handing the vector over is therefore a move: the
+// binding that held it does not own it any more, and the new owner releases
+// it once.
+//
+// Every test here ran the same program before the move was implemented in the
+// lowering: the caller released the vector it had just handed over and the
+// callee released it as well, and the runtime ended the process with
+// `double free detected in tcache 2`. A test that ends with the program alive
+// is the proof that the value was released exactly once.
+load mire::vec
+load mire::str
+
+// A function that takes the vector by value and hands it back.
+fn identity: (values :vec[i64]) :vec[i64] { return values }
+
+// A function that takes the vector by value and does nothing with it.
+fn consume: (values :vec[i64]) { }
+
+// A function that takes the vector by value and releases it.
+fn consume_and_drop: (values :vec[i64]) { drop::(values) }
+
+@[test]
+pub fn vector_moved_into_a_call_is_released_once: () :bool {
+    // The call takes the vector by value and answers the same storage. The
+    // answer is bound to another name, and both names used to release it.
+    set values = [1 2 3] :vec[i64] mut
+    set answer = vec::push::i64(values 4)
+    return vec::len(answer) == 4 && vec::get::i64(answer 3) == 4
+}
+
+@[test]
+pub fn vector_moved_into_a_call_that_ignores_it_is_released_once: () :bool {
+    // The callee owns the vector from the call on, and releases it when it
+    // returns. The caller must not release it as well.
+    set values = [1 2 3] :vec[i64] mut
+    consume(values)
+    return true
+}
+
+@[test]
+pub fn vector_dropped_inside_a_function_is_released_once: () :bool {
+    // The callee releases the vector itself. The caller does not own it any
+    // more, so it must not release it a second time.
+    set values = [1 2 3] :vec[i64] mut
+    consume_and_drop(values)
+    return true
+}
+
+@[test]
+pub fn vector_returned_by_a_function_belongs_to_the_caller: () :bool {
+    // The vector goes into the function and comes back out of it. The caller
+    // owns the answer and releases it once, when its own scope ends.
+    set values = [5 6 7] :vec[i64] mut
+    set answer = identity(values)
+    return vec::len(answer) == 3 && vec::get::i64(answer 1) == 6
+}
+
+@[test]
+pub fn vector_bound_to_another_name_is_moved: () :bool {
+    // Two names for one vector would be two owners, and the vector would be
+    // released twice. The second name takes the vector over.
+    set values = [8 9] :vec[i64] mut
+    set answer = values
+    return vec::len(answer) == 2 && vec::get::i64(answer 0) == 8
+}
+
+@[test]
+pub fn vector_moved_through_a_chain_of_calls_is_released_once: () :bool {
+    // The vector goes through two calls before it is bound. Each step hands
+    // the ownership over, and only the last owner releases it.
+    set values = [1] :vec[i64] mut
+    set answer = identity(identity(values))
+    return vec::len(answer) == 1
+}
+
+@[test]
+pub fn vector_moved_into_a_call_in_a_loop_is_released_once: () :bool {
+    // A loop is where a release that runs twice shows: the second release
+    // lands on storage the allocator has handed out again.
+    set index = 0 :i64 mut
+    while index < 64 {
+        set values = [index] :vec[i64] mut
+        consume(values)
+        set index += 1
+    }
+    return true
+}
+
+@[test]
+pub fn vector_moved_into_a_call_and_answered_is_released_in_a_loop: () :bool {
+    // The same, with the answer bound to a name: the answer and the value it
+    // came from are the same storage, and only one of them may release it.
+    set index = 0 :i64 mut
+    while index < 64 {
+        set values = [index] :vec[i64] mut
+        set answer = vec::push::i64(values index)
+        if vec::len(answer) != 2 { return false }
+        set index += 1
+    }
+    return true
+}
+
+@[test]
+pub fn vector_passed_by_reference_is_not_moved: () :bool {
+    // A parameter that borrows the vector leaves the ownership with the
+    // caller: the binding stays usable afterwards.
+    set values = [1 2 3] :vec[i64] mut
+    set count = vec::len(values)
+    consume_by_reference(values)
+    return count == 3 && vec::len(values) == 3
+}
+
+fn consume_by_reference: (values :&vec[i64]) { }
+
+// A function that reads the vector through a raw pointer. The pointer does not
+// take the ownership over either: the caller keeps it.
+fn count_through_a_pointer: (values :ptr) :i64 { return vec::len(values) }
+
+@[test]
+pub fn vector_read_through_a_raw_pointer_stays_owned_by_the_caller: () :bool {
+    // The parameter is a raw pointer: the callee reads the storage through
+    // it, and the caller keeps the ownership. The vector has to be usable
+    // afterwards, and it has to hold the values it had.
+    //
+    // Before the fix the parameter type was read from the argument, so a
+    // vector that reached a `ptr` parameter was moved: the binding was
+    // emptied and the vector came back empty.
+    set values = [1 2 3] :vec[i64] mut
+    set count = count_through_a_pointer(values)
+    return count == 3
+        && vec::len(values) == 3
+        && vec::get::i64(values 0) == 1
+        && vec::get::i64(values 2) == 3
+}

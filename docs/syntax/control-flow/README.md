@@ -1,10 +1,12 @@
-// Control Flow
+# Control Flow
 
 ## Conditionals
 
-##// if / else
+### if / else
 
 ```mire
+set condition = true :bool
+
 if condition {
     // then branch
 } else {
@@ -15,9 +17,11 @@ if condition {
 - `else` **must be on same line** as closing brace: `} else {`
 - Braces required (no brace-less single-statement form)
 
-##// if as Expression
+### if as Expression
 
 ```mire
+set a = 10 :i64
+set b = 20 :i64
 set max = if a > b { a } else { b }
 ```
 
@@ -27,12 +31,14 @@ set max = if a > b { a } else { b }
 
 ## Loops
 
-##// while
+### while
 
 ```mire
+load mire::str
+
 set i = 0 :i64 mut
 while i < 10 {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
     set i += 1
 }
 ```
@@ -40,12 +46,14 @@ while i < 10 {
 - Condition evaluated before each iteration
 - Body executes while condition is true
 
-##// do / while
+### do / while
 
 ```mire
+load mire::str
+
 set i = 0 :i64 mut
 do {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
     set i += 1
 } while i < 10
 ```
@@ -53,59 +61,70 @@ do {
 - Body executes **at least once**
 - Condition checked after each iteration
 
-##// for (Iteration)
+### for (Iteration)
 
 ```mire
+load mire::str
+
 // Over range
 for i in range(0 10) {
-    dasu(str::from_i64(i))
+    dasu(str::from::i64(i))
 }
 
 // Over vector
-for item in vec {
-    dasu(str::from_i64(item))
+set values = [1 2 3] :vec[i64]
+for item in values {
+    dasu(str::from::i64(item))
 }
 
 // With index
-for item, idx in vec {
+for item, idx in values {
     dasu("index {idx}: {item}")
 }
 ```
 
-- `range(start end)` produces sequence `[start, end)`
-- `range(start end step)` with custom step
-- Iterates over vectors, arrays, ranges
-- Optional index variable: `for item, idx in collection`
+- `range(start end)` produces the sequence `[start, end)`
+- `range(start end step)` produces a sequence with a custom step
+- The built-in iterables are vectors, arrays, and ranges
+- A type that implements the `Iterable` skill may also be iterated; see
+  [Skills](../skills/README.md)
+- The optional index variable starts at `0`: `for item, idx in collection`
 
-##// find
+### find
 
 ```mire
+set collection = [1 2 3]
+set seen = 0 :i64 mut
+
 find item in collection {
-    if item > 10 {
-        return item  // Early exit with value
-    }
-} else {
-    dasu("Not found")
+    set seen += item
 }
+
+return seen == 6
 ```
 
-- Searches for first element matching condition
-- `return` inside exits with value
-- `else` branch executes if no match found
+- Iterates the collection and runs the body for every element
+- The variable `item` is bound to the current element
+- `return` inside the body leaves the enclosing function
+- There is no `else` branch: `find item in collection { ... } else { ... }` is
+  a syntax error
 
 ## Loop Control
 
 ```mire
-while true {
-    set x = read_input()
-    if x == 0 {
+set processed = 0 :i64 mut
+
+for item in [1 2 3] {
+    if item == 0 {
         break      // Exit loop immediately
     }
-    if x < 0 {
+    if item == 2 {
         continue   // Skip to next iteration
     }
-    process(x)
+    set processed += item
 }
+
+return processed == 4
 ```
 
 - `break` exits innermost loop
@@ -114,47 +133,57 @@ while true {
 
 ## Match Expressions
 
+An arm is written `pattern => value`. See
+[Pattern Matching](../pattern-matching/README.md) for the available patterns:
+
 ```mire
-set result = match value {
-    1 => "one"
-    2 => "two"
-    3 | 4 | 5 => "three to five"
-    x when x > 5 => "large: {x}"
+set value = 2 :i64
+set result = match (value) {
+    1 => "one",
+    2 => "two",
     _ => "other"
 } :str
 ```
 
 - Pattern matching on values
-- `=>` separates pattern from result expression
-- Multiple patterns: `p1 | p2 | p3`
-- Guards: `pattern when condition`
-- Wildcard `_` matches anything (must be last)
-- Returns value (expression form)
+- A literal pattern compares by value, and `_` catches everything else
+- The type of the whole expression is the type of every arm
+- Parentheses around the value and around each case are optional but
+  recommended
+- The block form is also accepted:
+  `match value { 1 { "one" } _ { "other" } }`
 
 ## Match Statements
 
 ```mire
-match value {
-    1 { dasu("one") }
-    2 { dasu("two") }
-    _ { dasu("other") }
+set value = 2 :i64
+
+match (value) {
+    1 => dasu("one"),
+    2 => dasu("two"),
+    _ => dasu("other")
 }
 ```
 
 - Statement form (no return value)
-- Braces for each case body
+- Each arm body is a single statement, or a brace block for several statements
 - Used for side effects
 
 ## Break / Continue in Match
 
 ```mire
-while true {
-    match read_input() {
-        0 { break }      // Exit loop
-        -1 { continue }  // Next iteration
-        x { process(x) }
+set processed = 0 :i64 mut
+
+for item in [1 2 0 3] {
+    match item {
+        1 { continue }     // Next iteration
+        2 { set processed += 2 }
+        0 { break }        // Exit loop
+        _ { set processed += 1 }
     }
 }
+
+return processed == 2
 ```
 
 - `break`/`continue` allowed in match arms inside loops

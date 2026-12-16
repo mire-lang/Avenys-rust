@@ -66,6 +66,16 @@ pub struct MoveFact {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SemanticModel {
     pub functions: HashMap<String, FunctionInfo>,
+    /// The parameters of every extern the program declares.
+    ///
+    /// The borrow checker reads them the way it reads the parameters of a
+    /// function of Mire: a parameter of a type with a single owner -- a
+    /// vector, a map, a box -- takes the value over, and the caller must not
+    /// use it again. A function of C is not an exception: `rt_vecs_push_ptr`
+    /// takes the vector by value and hands the same storage back, and a
+    /// program that used the vector after the call had two owners of one
+    /// allocation.
+    pub extern_functions: HashMap<String, Vec<DataType>>,
     pub bindings: Vec<BindingInfo>,
     pub bindings_by_name: HashMap<String, Vec<usize>>,
     pub scopes: Vec<ScopeInfo>,
@@ -152,6 +162,7 @@ mod tests {
                     return_type: DataType::None,
                     visibility: Visibility::Public,
                     is_method: true,
+                    is_override: false,
                     attributes: Vec::new(),
                     name_line: 0,
                     name_column: 0,
@@ -236,6 +247,27 @@ impl SemanticModelBuilder {
                 );
                 if let Some(expr) = value {
                     self.visit_expression(expr);
+                }
+            }
+            Statement::LetTuple { names, value, .. } => {
+                self.visit_expression(value);
+                let element_types = match value.data_type() {
+                    DataType::Tuple { elements } => elements,
+                    _ => Vec::new(),
+                };
+                for (index, name) in names.iter().enumerate() {
+                    let data_type = element_types
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(DataType::Unknown);
+                    self.register_binding(
+                        name.clone(),
+                        data_type,
+                        BindingKind::Value,
+                        None,
+                        false,
+                        false,
+                    );
                 }
             }
             Statement::Assignment { target, value, .. } => {
@@ -441,10 +473,20 @@ impl SemanticModelBuilder {
                 });
                 self.model.move_statements += 1;
             }
+            Statement::ExternFunction {
+                name, params, ..
+            } => {
+                // The parameters of a function of C say the same thing the
+                // parameters of a function of Mire say: a parameter of a type
+                // with a single owner takes the value over.
+                self.model.extern_functions.insert(
+                    canonical_fn_name(name),
+                    params.iter().map(|(_, ty)| ty.clone()).collect(),
+                );
+            }
             Statement::Break
             | Statement::Continue
             | Statement::ExternLib { .. }
-            | Statement::ExternFunction { .. }
             | Statement::Load { .. }
             | Statement::LoadLocal { .. }
             | Statement::Enum { .. }
@@ -578,6 +620,11 @@ impl SemanticModelBuilder {
             Expression::MacroCall { inner, .. } => {
                 self.visit_expression(inner);
             }
+            Expression::Catch { body, .. } => {
+                for statement in body {
+                    self.visit_statement(statement);
+                }
+            }
         }
     }
 
@@ -669,14 +716,14 @@ impl SemanticModelBuilder {
             return match data_type {
                 DataType::Ref { .. } => BindingKind::SharedRef,
                 DataType::RefMut { .. } => BindingKind::MutableRef,
-                DataType::Box => BindingKind::Boxed,
+                DataType::Box { .. } => BindingKind::Boxed,
                 _ => BindingKind::Parameter,
             };
         }
         match data_type {
             DataType::Ref { .. } => BindingKind::SharedRef,
             DataType::RefMut { .. } => BindingKind::MutableRef,
-            DataType::Box => BindingKind::Boxed,
+            DataType::Box { .. } => BindingKind::Boxed,
             _ => match value {
                 Some(Expression::Reference { is_mutable, .. }) => {
                     if *is_mutable {
