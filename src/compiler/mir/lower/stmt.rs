@@ -54,6 +54,16 @@ pub(crate) fn is_unique_owner_type(ty: &DataType) -> bool {
     crate::compiler::mir::has_single_owner(ty)
 }
 
+/// True for a value that counts its holders.
+///
+/// A string and an atomic cell count them: two bindings may hold the same
+/// one, and the last holder to let go is the one that frees it. A holder
+/// that takes a value of such a type from somebody else takes a reference
+/// of its own, because the holder it took it from keeps its own.
+pub(crate) fn is_shared_owner_type(ty: &DataType) -> bool {
+    is_owned_ptr_type(ty) && !is_unique_owner_type(ty)
+}
+
 /// Classify ownership while the lowering phase still has the semantic type.
 /// Codegen must not infer ownership from LLVM's undifferentiated `ptr` type.
 ///
@@ -72,16 +82,6 @@ fn is_borrow_expression(expr: &Expression) -> bool {
         Expression::Identifier(_) | Expression::MemberAccess { .. } => true,
         Expression::Ascription { expr, .. } => is_borrow_expression(expr),
         _ => false,
-    }
-}
-
-/// The variable name a borrowed read ultimately aliases (for globals, which are
-/// never released, no retain is needed).
-fn borrow_source_name(expr: &Expression) -> Option<&str> {
-    match expr {
-        Expression::Identifier(id) => Some(id.name.as_str()),
-        Expression::Ascription { expr, .. } => borrow_source_name(expr),
-        _ => None,
     }
 }
 
@@ -301,6 +301,34 @@ impl MirLower {
             loc,
         );
     }
+
+    /// True when the value of the expression keeps its holder.
+    ///
+    /// A value that comes from a global keeps the global: a global is never
+    /// released on its own, and the holder that takes the value has to hold
+    /// a reference of its own. A value that comes from a parameter of a type
+    /// that counts its holders keeps the caller: the caller is still reading
+    /// it, and the callee only borrowed it. A value that comes from a field
+    /// of a struct keeps the struct.
+    ///
+    /// A local gives its reference up: the store marks it as escaped, and the
+    /// holder that receives the value owns the reference the local had.
+    pub(crate) fn value_keeps_its_holder(&self, expr: &Expression) -> bool {
+        match expr {
+            Expression::Identifier(id) => {
+                if self.globals.contains_key(&id.name) {
+                    return true;
+                }
+                match self.vars.get(&id.name) {
+                    Some(slot) => self.borrowed_param_slots.contains(slot),
+                    None => false,
+                }
+            }
+            Expression::MemberAccess { .. } => true,
+            Expression::Ascription { expr, .. } => self.value_keeps_its_holder(expr),
+            _ => false,
+        }
+    }
 }
 
 impl MirLower {
@@ -340,6 +368,15 @@ impl MirLower {
                         // release freed the string the global still held.
                         if is_owned_ptr_type(&global_ty) {
                             self.mark_escaped_in_expression(val);
+                            // A value that keeps its holder -- the value of a
+                            // global, the value a parameter borrows, a field of
+                            // a struct -- is not given up by the store. The
+                            // global takes a reference of its own, because it
+                            // releases the value it holds when it is written
+                            // again.
+                            if self.value_keeps_its_holder(val) {
+                                self.emit_retain_of(&global_ty, v.clone(), loc);
+                            }
                         }
                         // The global owns the value it holds, so an
                         // overwrite releases the old one. A global that is
@@ -428,12 +465,12 @@ impl MirLower {
                     self.mark_moved_source(val, &val_ty, data_type);
                     // `set b = a` aliases the source variable's value; retain it
                     // so the slot owns an independent reference.
-                    if is_owned_ptr_type(data_type)
-                        && is_borrow_expression(val)
-                        && borrow_source_name(val)
-                            .map(|n| !self.globals.contains_key(n))
-                            .unwrap_or(true)
-                    {
+                    //
+                    // A global is an alias like any other: the global keeps its
+                    // own reference, and the alias takes one of its own.
+                    // Without the retain, the release of the alias at the end
+                    // of its scope freed the value the global still held.
+                    if is_owned_ptr_type(data_type) && is_borrow_expression(val) {
                         self.emit_retain_of(data_type, v.clone(), loc);
                     }
                     if is_owned_ptr_type(data_type) {
@@ -538,6 +575,15 @@ impl MirLower {
                             // second time it is asked for.
                             if is_owned_ptr_type(&target_ty) {
                                 self.mark_escaped_in_expression(value);
+                                // A value that keeps its holder -- the value of
+                                // a global, the value a parameter borrows, a
+                                // field of a struct -- is not given up by the
+                                // store. The global takes a reference of its
+                                // own, because it releases the value it holds
+                                // when it is written again.
+                                if self.value_keeps_its_holder(value) {
+                                    self.emit_retain_of(&target_ty, v.clone(), loc);
+                                }
                             }
                             // The global owns the value it holds, so an
                             // overwrite releases the old one.
@@ -565,6 +611,13 @@ impl MirLower {
                             // would leave the slot with nobody to release it.
                             let source_is_target =
                                 plain_binding_name(value) == Some(name.as_str());
+                            // The slot of a parameter of a type that counts its
+                            // holders holds the value of the caller: the callee
+                            // borrows it. The release of the old value is
+                            // skipped -- the slot is marked as kept -- and the
+                            // value the rebind stores belongs to the callee.
+                            let borrowed_param = self.borrowed_param_slots.contains(&ptr)
+                                && self.kept_slots.contains(&ptr);
                             if !source_is_target {
                                 // A value of a type with a single owner is
                                 // moved into the binding: the source does not
@@ -573,12 +626,13 @@ impl MirLower {
                             }
                             // `set y = x` aliases another slot's value: retain it
                             // so releasing the old y (and possibly x) is safe.
-                            if is_owned_ptr_type(&target_ty)
-                                && is_borrow_expression(value)
-                                && borrow_source_name(value)
-                                    .map(|n| !self.globals.contains_key(n))
-                                    .unwrap_or(true)
-                            {
+                            //
+                            // A global is an alias like any other: the global
+                            // keeps its own reference, and the alias takes one
+                            // of its own. Without the retain, the release of
+                            // the alias at the end of its scope freed the
+                            // value the global still held.
+                            if is_owned_ptr_type(&target_ty) && is_borrow_expression(value) {
                                 self.emit_retain_of(&target_ty, v.clone(), loc);
                             }
                             // Release the value the slot currently holds (only
@@ -666,6 +720,15 @@ impl MirLower {
                             // cleared the entry, and every later iteration then
                             // had no tracked local at all.
                             self.track_owned_local(name, ptr, target_ty.clone());
+                            // A parameter of a type that counts its holders
+                            // holds the value of the caller, and the caller
+                            // keeps reading it: the release above was skipped
+                            // for that reason. The value the rebind stored is
+                            // owned by the callee from now on, and it is
+                            // released when the call ends.
+                            if borrowed_param && !source_is_target {
+                                self.track_param_slot_owned(name, ptr, target_ty.clone());
+                            }
                         }
                     }
                     AssignmentTarget::Index { target, index } => {
@@ -1005,6 +1068,23 @@ impl MirLower {
                 // caller and must not be released here.
                 if let Some(expr) = val.as_ref() {
                     self.mark_escaped_in_expression(expr);
+                    // A value that keeps its holder -- the value of a global,
+                    // the value a parameter borrows, a field of a struct --
+                    // does not come with a reference of its own: the holder
+                    // keeps the one it has. The value that goes back to the
+                    // caller has to carry a reference of its own, because the
+                    // caller releases it when its scope ends.
+                    //
+                    // Without it, the caller released a value it did not own:
+                    // the string the caller still held was freed, and the
+                    // next read of it answered with the hole the allocator
+                    // left behind.
+                    if is_shared_owner_type(&ret_ty)
+                        && self.value_keeps_its_holder(expr)
+                        && let Some(value) = v.as_ref()
+                    {
+                        self.emit_retain_of(&ret_ty, value.clone(), loc);
+                    }
                 }
 
                 // Release locals that are still owned here. Without this a

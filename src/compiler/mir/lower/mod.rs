@@ -141,6 +141,15 @@ struct MirLower {
     /// with its holder until the holder lets it go, so the mark stays until
     /// the slot holds a value of its own again.
     kept_slots: HashSet<usize>,
+    /// The slots of the parameters that hold the value of the caller.
+    ///
+    /// A string and an atomic cell count their holders, so a parameter of
+    /// one of those types does not take the value over: the callee borrows
+    /// what the caller has, and the caller keeps reading it. The slot of
+    /// such a parameter must not release the value it was given — a rebind
+    /// of the parameter would free the string the caller still holds — and
+    /// the value a rebind stores is owned by the callee from then on.
+    borrowed_param_slots: HashSet<usize>,
     /// The scopes of the function being lowered that own values, with what
     /// each one owns.
     ///
@@ -977,6 +986,7 @@ pub fn lower_program_with_filename(
                     scope_stack: Vec::new(),
                     moved_slots: HashSet::new(),
                     kept_slots: HashSet::new(),
+                    borrowed_param_slots: HashSet::new(),
                     unwind_scopes: Vec::new(),
                     next_unwind_scope: 0,
                     catch_depth: 0,
@@ -1087,6 +1097,7 @@ pub fn lower_program_with_filename(
                             filename: filename.to_string(),
                             moved_slots: HashSet::new(),
                     kept_slots: HashSet::new(),
+                            borrowed_param_slots: HashSet::new(),
                             unwind_scopes: Vec::new(),
                             next_unwind_scope: 0,
                             catch_depth: 0,

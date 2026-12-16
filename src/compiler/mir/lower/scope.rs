@@ -253,6 +253,35 @@ impl MirLower {
         }
     }
 
+    /// Record that the slot of a parameter owns the value it holds now.
+    ///
+    /// A parameter of a type that counts its holders -- a string, an atomic
+    /// cell -- holds the value of the caller: the callee borrows it, and the
+    /// caller is still reading it. A rebind gives the slot a value of its
+    /// own, and that value is released when the call ends.
+    ///
+    /// The record goes to the frame of the function. The slot of a parameter
+    /// is alive for the whole call, and the value it holds must not be
+    /// released when the block around the rebind ends.
+    pub(crate) fn track_param_slot_owned(&mut self, name: &str, slot: usize, ty: DataType) {
+        if !owns_pointer_on_scope_exit(&ty) {
+            return;
+        }
+        // The frame of the function is the first one: it is opened when the
+        // body is lowered, and every scope the body opens comes after it.
+        let index = 0;
+        let Some(frame) = self.scope_stack.get_mut(index) else {
+            return;
+        };
+        // The same slot twice means the parameter was rebound again: the slot
+        // holds one value, and the release reads the slot.
+        frame.owned_locals.retain(|(_, existing, _)| *existing != slot);
+        frame
+            .owned_locals
+            .push((name.to_string(), slot, ty.clone()));
+        self.record_unwind_local(index, slot, ty);
+    }
+
     /// Record that a local's value was moved to somebody else.
     ///
     /// The value is not released here any more: the new owner releases it.
@@ -409,6 +438,18 @@ impl MirLower {
         self.moved_slots.contains(&slot) || self.kept_slots.contains(&slot)
     }
 
+    /// True when the slot still belongs to the binding it was recorded for.
+    ///
+    /// A local whose slot was reused by another name is not ours any more.
+    /// The slot of a parameter is the one the parameter was given, and it is
+    /// released whatever name the binding has now.
+    fn slot_still_belongs(&self, name: &str, slot: usize) -> bool {
+        if self.borrowed_param_slots.contains(&slot) {
+            return true;
+        }
+        matches!(self.vars.get(name), Some(current) if *current == slot)
+    }
+
     /// Release every tracked local of the innermost scope that is still ours.
     pub(crate) fn release_scope_locals(&mut self) {
         let pending = {
@@ -428,9 +469,8 @@ impl MirLower {
                 continue;
             }
             // A local whose slot was reused by another name is not ours.
-            match self.vars.get(&name) {
-                Some(current) if *current == slot => {}
-                _ => continue,
+            if !self.slot_still_belongs(&name, slot) {
+                continue;
             }
             let ownership = super::stmt::ownership_of(&ty);
             if matches!(
@@ -484,9 +524,8 @@ impl MirLower {
                 continue;
             }
             // A local whose slot was reused by another name is not ours.
-            match self.vars.get(&name) {
-                Some(current) if *current == slot => {}
-                _ => continue,
+            if !self.slot_still_belongs(&name, slot) {
+                continue;
             }
             let ownership = super::stmt::ownership_of(&ty);
             if matches!(
