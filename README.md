@@ -283,7 +283,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 - **The runtime does what its documentation says.** The text of a float reads back as the same float, the growth of a map leaves the map as it was when it fails, a managed string is known by its mark and not by the address of its bytes, a count that does not fit gives up instead of growing a block without an end, a write to the standard streams writes everything or says that it did not, the descriptor behind the standard input is the descriptor of the standard input, and the managed allocator is safe to share between threads.
 - **The examples of the documentation are compiled.** Every ```` ```mire ```` block of `SYNTAX.md` and of `docs/**` is built on its own, and a block that does not build is reported with the file, the line and the diagnostic of the compiler.
 
-### v4.4.58 - 2026-12-10
+### v4.4.58 - 2026-12-09
 **The documentation describes the language as it is**
 - **A generic enum may be written with its type arguments.** `Opt.Some(42)` infers the type and `Opt[str].Some("mire")` writes it, and the arm of a `match` may leave the arguments out: the arm resolves against the type the scrutinee carries.
 - **A generic aggregate may hold more than one type argument.** The fields of `struct Pair[A B]` are substituted independently, so each parameter becomes the concrete type of its own field.
