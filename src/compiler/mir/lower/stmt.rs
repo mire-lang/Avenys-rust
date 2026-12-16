@@ -789,6 +789,15 @@ impl MirLower {
                                 if let Ok(index) = field_name.parse::<usize>()
                                     && index < elements.len()
                                 {
+                                    // A tuple does not release its fields
+                                    // either: the local that owns the value
+                                    // must not release it at the end of the
+                                    // scope, or the field would point at
+                                    // freed storage.
+                                    let element_ty = elements[index].clone();
+                                    if is_owned_ptr_type(&element_ty) {
+                                        self.mark_escaped_in_expression(value);
+                                    }
                                     let gep = self.new_temp();
                                     self.func.blocks[last].push(
                                         Some(gep),
@@ -832,6 +841,23 @@ impl MirLower {
                                         fields.iter().position(|(n, _)| n == &field_name)
                                     });
                                 if let Some(field_idx) = field_idx {
+                                    // A struct does not release its fields: the
+                                    // aggregate keeps the pointer it was given
+                                    // for as long as it lives. The local that
+                                    // owns the value must not release it at the
+                                    // end of the scope, or the field would
+                                    // point at storage the allocator had
+                                    // already given back.
+                                    let field_ty = self
+                                        .struct_types
+                                        .get(&layout_name)
+                                        .and_then(|fields| fields.get(field_idx))
+                                        .map(|(_, ty)| ty.clone());
+                                    if let Some(field_ty) = field_ty
+                                        && is_owned_ptr_type(&field_ty)
+                                    {
+                                        self.mark_escaped_in_expression(value);
+                                    }
                                     let data_ptr = self.new_temp();
                                     self.func.blocks[last].push(
                                         Some(data_ptr),
@@ -1558,5 +1584,18 @@ pub(crate) fn plain_binding_name(value: &Expression) -> Option<&str> {
         Expression::Identifier(id) => Some(id.name.as_str()),
         Expression::Ascription { expr, .. } => plain_binding_name(expr),
         _ => None,
+    }
+}
+
+/// The value an argument carries, when the argument names one.
+///
+/// A named argument -- `items: value` -- carries the value in a field of its
+/// own, and the name of that field is not the name of a binding. The
+/// constructors of a struct and of an enum variant are written with named
+/// arguments, and the value they are given has to be found through the name.
+pub(crate) fn argument_value(argument: &Expression) -> &Expression {
+    match argument {
+        Expression::NamedArg { value, .. } => value.as_ref(),
+        other => other,
     }
 }

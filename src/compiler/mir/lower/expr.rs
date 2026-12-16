@@ -348,7 +348,16 @@ impl MirLower {
             if !super::stmt::is_owned_ptr_type(field_ty) {
                 continue;
             }
-            let Some(name) = super::stmt::plain_binding_name(arg) else {
+            // The constructor of a struct is written with named fields:
+            // `(Point x: local, y: 0)`. The value is behind the name of the
+            // field, and the name of the field is not the name of a binding.
+            //
+            // The owner of the value was not found through the name, and the
+            // scope-exit walk freed the vector the aggregate had just stored:
+            // the field read back a length of -3446151004848836529.
+            let Some(name) =
+                super::stmt::plain_binding_name(super::stmt::argument_value(arg))
+            else {
                 continue;
             };
             // A global is never released, so there is nothing to escape.
@@ -389,7 +398,11 @@ impl MirLower {
             if !super::stmt::is_owned_ptr_type(payload_ty) {
                 continue;
             }
-            let Some(name) = super::stmt::plain_binding_name(payload) else {
+            // The payload of a variant is written with a named argument as
+            // well: `(State.Done value: local)`.
+            let Some(name) =
+                super::stmt::plain_binding_name(super::stmt::argument_value(payload))
+            else {
                 continue;
             };
             if self.globals.contains_key(name) || !self.vars.contains_key(name) {
@@ -1899,6 +1912,15 @@ impl MirLower {
                             .map(|(base, _)| base.to_string())
                             .unwrap_or_else(|| name.clone())
                     };
+                    let constructor = crate::types::generics::sanitize_aggregate_symbol(&canonical_name);
+                    // The aggregate keeps the pointers it is given, and the
+                    // local that holds one of them must not release it at the
+                    // end of the scope: the aggregate would point at storage
+                    // the allocator had already given back.
+                    //
+                    // A literal is a constructor call in every other way, and
+                    // it has to keep the values it is given as well.
+                    self.mark_constructor_arguments_escaped(&constructor, data_type, elements);
                     let field_types: Vec<DataType> = self
                         .struct_types
                         .get(&layout_name)
@@ -1923,9 +1945,7 @@ impl MirLower {
                         Some(result),
                         MirOp::Call(
                             MirValue::FunctionRef {
-                                name: crate::types::generics::sanitize_aggregate_symbol(
-                                    &crate::types::generics::canonical_instantiation_name(name),
-                                ),
+                                name: constructor,
                                 env: Box::new(MirValue::Const(MirConst::None)),
                             },
                             mir_args,
