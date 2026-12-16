@@ -33,9 +33,9 @@ answers for it.
 
 | Maintainer | GitHub | Address | Commits in this repository |
 |---|---|---|---|
-| Shukensha-sys | [@Shukensha-sys](https://github.com/Shukensha-sys) | `182382533+Shukensha-sys@users.noreply.github.com` | 255 |
-| Evelynx-Dev | [@Evelynx-Dev](https://github.com/Evelynx-Dev) | `249654264+Evelynx-Dev@users.noreply.github.com` | 195 |
-| GibbyVi | [@GibbyVi](https://github.com/GibbyVi) | `182381076+GibbyVi@users.noreply.github.com` | 41 |
+| Shukensha-sys | [@Shukensha-sys](https://github.com/Shukensha-sys) | `182382533+Shukensha-sys@users.noreply.github.com` | 258 |
+| Evelynx-Dev | [@Evelynx-Dev](https://github.com/Evelynx-Dev) | `249654264+Evelynx-Dev@users.noreply.github.com` | 197 |
+| GibbyVi | [@GibbyVi](https://github.com/GibbyVi) | `182381076+GibbyVi@users.noreply.github.com` | 42 |
 
 The counts are the commits of each maintainer in the whole history of the
 repository, all branches. The names are spelled in several ways in the
@@ -92,3 +92,20 @@ reviewed it and with the trailer named above. It covers:
   lock, and the standard streams write everything or say that they did not;
 - the arithmetic of `gcd` and `isqrt`, which overflowed on the extremes of
   the range of the machine.
+
+The round that followed gave the compiler a job of its own that compiles
+every library of the ecosystem against it — the standard library, Kioto,
+ilogical, the SQLite and the WASI bindings and the two halves of the SDL
+bindings — so that a change of the compiler that breaks a library is caught
+by the repository and not by a user. The job installs the compiler with the
+runtime it was built with, and the dependencies the bindings and SDL3
+ask for.
+
+The documentation was brought up to the version of the package in the same
+round: the header of the readme names the version the crate carries, the
+notes of the releases that came since 4.4.49 are in the readme and in the
+changelog, and the manifest of the package and the pages of the
+documentation name the same version. The commands of the uninstaller were
+in one block, so the copy button of the rendered page copied the five of
+them; each command is a block of its own now, with the name of the command
+above it.
