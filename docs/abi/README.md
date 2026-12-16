@@ -2,9 +2,9 @@
 
 > Stable Application Binary Interface for the Mire programming language.
 
-Version: **4.4.49**
+Version: **4.4.58**
 Status: **Stable**
-Date: **2026-11-29**
+Date: **2026-12-09**
 
 ---
 
