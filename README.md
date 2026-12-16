@@ -1,4 +1,4 @@
-# Avenys v4.4.49
+# Avenys v4.4.58
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -60,20 +60,33 @@ It always uses `owl install` for libraries and configures the MOR registry autom
 
 To completely remove the Mire toolchain (compiler, owl, libraries, and configuration):
 
+Interactive uninstall (prompts for confirmation):
+
 ```bash
-# Interactive uninstall (prompts for confirmation)
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash
+```
 
-# Force uninstall everything without prompts
+Force uninstall everything without prompts:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --force
+```
 
-# Dry run to see what would be removed
+Dry run to see what would be removed:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --dry-run
+```
 
-# Keep libraries (~/.owl/libs, ~/.mire) but remove binaries and config
+Keep libraries (~/.owl/libs, ~/.mire) but remove binaries and config:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --keep-libs
+```
 
-# Keep configuration (~/.owl/config.toml, registry) but remove binaries and libs
+Keep configuration (~/.owl/config.toml, registry) but remove binaries and libs:
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/uninstall.sh | bash -s -- --keep-config
 ```
 
@@ -261,6 +274,52 @@ compiler when a block does not build.
 ## Version History
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
+
+### Unreleased - 2026-12-16
+**The compiler is checked, and a value is owned where it is kept**
+- **The language is checked before it is lowered.** The parser knows the forms the language has now, the types of the program are known before the code is written, and the compiler checks the program and lowers it. The forms of the language have tests of their own, and the contracts of the runtime are checked on their own.
+- **The build reports what it is doing.** The compilation prints the tree of the modules it follows, the time each step took and an estimate of the whole. `MIRE_BUILD_UI=never` (or `0`) turns it off, and the cache is the one of the caller: a build that was given `--cache-dir` opens that directory and not the one of the environment.
+- **A value is owned where it is kept.** A struct field that holds an owned pointer was freed by the scope that owned the field and by the scope that owns the value, so the same allocation was given back twice: the field keeps the value alive until its owner lets go of it. A slot that holds a counted value — a string, an atomic — owns one reference of its own, and the owner owns the other.
+- **The runtime does what its documentation says.** The text of a float reads back as the same float, the growth of a map leaves the map as it was when it fails, a managed string is known by its mark and not by the address of its bytes, a count that does not fit gives up instead of growing a block without an end, a write to the standard streams writes everything or says that it did not, the descriptor behind the standard input is the descriptor of the standard input, and the managed allocator is safe to share between threads.
+- **The examples of the documentation are compiled.** Every ```` ```mire ```` block of `SYNTAX.md` and of `docs/**` is built on its own, and a block that does not build is reported with the file, the line and the diagnostic of the compiler.
+
+### v4.4.58 - 2026-12-10
+**The documentation describes the language as it is**
+- **A generic enum may be written with its type arguments.** `Opt.Some(42)` infers the type and `Opt[str].Some("mire")` writes it, and the arm of a `match` may leave the arguments out: the arm resolves against the type the scrutinee carries.
+- **A generic aggregate may hold more than one type argument.** The fields of `struct Pair[A B]` are substituted independently, so each parameter becomes the concrete type of its own field.
+- **A `maybe` is built and read the same way.** The tag of a `maybe` is a one-bit boolean and the methods compare against it, so `is::some()`, `is::none()`, `unwrap()` and `unwrap::or(default)` answer what they say. The `?` operator unwraps a `maybe` inside a function that returns one, and the empty value is accepted as `mu :maybe[i64]`.
+
+### v4.4.57 - 2026-12-09
+**The methods of a generic implementation are monomorphized**
+- **A method of a generic implementation is instantiated per concrete type.** The same `impl` block serves `Box[i64]` and `Box[str]`, and the receiver keeps the concrete type of its own field.
+
+### v4.4.56 - 2026-12-09
+**The payloads of a generic type are monomorphized**
+- **Every instantiation of a generic struct or enum has its own layout.** The payload is substituted with the arguments of the instantiation before the layout is built, and each instantiation gets its own constructor.
+
+### v4.4.55 - 2026-12-09
+**Closures are first-class values**
+- **A closure can be stored, passed and called.** The type syntax `fn(param_types) :return_type` names a closure type; a value of that type is a function pointer together with the captured environment, so a parameter of that type can be called by its name.
+
+### v4.4.54 - 2026-12-09
+**A generic enum resolves in a pattern**
+- **The variant of a generic enum is checked against the instantiation.** The pattern names `Opt[i64]` or `Opt[str]`, the payload is bound at the instantiated type, and each instantiation has its own tagged-struct layout.
+
+### v4.4.53 - 2026-12-09
+**The safe pipeline desugars to `try`**
+- **The stage of a safe pipeline may fail.** The pipeline is written `value =>? stage`: the stage runs first and the pipeline unwraps what the stage handed back, and the failure is propagated instead of being unwrapped or panicking.
+
+### v4.4.52 - 2026-12-09
+**The patterns are evaluated**
+- **A pattern may bind, compare and destructure.** An arm of a `match` runs only for the value it names: a literal is compared by its value, a string by its content, a range by its bounds, and the payload of a variant is bound by the arm that matches it.
+
+### v4.4.51 - 2026-12-09
+**The variant takes the double colon**
+- **A variant of an enum is written `Enum::Variant` in a pattern.** The paths of the variants are joined with the double colon, next to the spelling of the namespace a name belongs to.
+
+### v4.4.50 - 2026-12-09
+**The arrow arm of `match` and the `@` wildcard**
+- **An arm of a `match` may be written `pattern => value`.** The arrow form sits next to the block form, the case and the matched value may be written with parentheses, and the `@` wildcard is accepted alongside `_`.
 
 ### v4.4.49 - 2026-12-04
 **The platform layer moves to the standard library**
