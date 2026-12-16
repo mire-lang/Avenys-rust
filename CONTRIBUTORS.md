@@ -33,8 +33,8 @@ answers for it.
 
 | Maintainer | GitHub | Address | Commits in this repository |
 |---|---|---|---|
-| Shukensha-sys | [@Shukensha-sys](https://github.com/Shukensha-sys) | `182382533+Shukensha-sys@users.noreply.github.com` | 248 |
-| Evelynx-Dev | [@Evelynx-Dev](https://github.com/Evelynx-Dev) | `249654264+Evelynx-Dev@users.noreply.github.com` | 184 |
+| Shukensha-sys | [@Shukensha-sys](https://github.com/Shukensha-sys) | `182382533+Shukensha-sys@users.noreply.github.com` | 254 |
+| Evelynx-Dev | [@Evelynx-Dev](https://github.com/Evelynx-Dev) | `249654264+Evelynx-Dev@users.noreply.github.com` | 194 |
 | GibbyVi | [@GibbyVi](https://github.com/GibbyVi) | `182381076+GibbyVi@users.noreply.github.com` | 40 |
 
 The counts are the commits of each maintainer in the whole history of the
@@ -58,7 +58,7 @@ their work is **excluded from the human contribution credit**.
 
 | Identity | Commits | What it wrote |
 |---|---|---|
-| `Evelyn <evelyn@arch.local>` | 306 | The compiler: the parser, the type checker, the middle representation, the back end, the incremental cache and the runtime that goes with them |
+| `Evelyn <evelyn@arch.local>` | 302 | The compiler: the parser, the type checker, the middle representation, the back end, the incremental cache and the runtime that goes with them |
 | `Avenys <avenys@mire.local>` | 211 | The bulk of the compiler under the name of the project itself |
 | `Evelyn <evelyn@eve.dev>` | 6 | The same agent under another machine name |
 | `Evelyn <evelyn@mire-lang.org>` | 5 | The same agent under another machine name |
