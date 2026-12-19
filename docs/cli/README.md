@@ -298,6 +298,13 @@ The compiler reports one non-zero status for every failure. Scripts that need
 to distinguish kinds should read `--error-format json` or `sarif` rather than
 the exit status.
 
+> **Known issue (H1):** `owl test` currently exits `0` and prints no summary
+> even when every test fails (e.g. `mire/` → `0/291`, `sqlite/` → `0/13`).
+> This is a bug in Owl's test runner, not in the compiler: `mire test` invoked
+> directly reports the correct counts and exit code. Do not gate CI on the exit
+> code of `owl test` until H1 is fixed; use `mire test` directly or parse the
+> verbose output instead.
+
 ---
 
 ## Examples
@@ -338,7 +345,7 @@ has to provide besides the entry point.
 ```toml
 # owl.toml
 [build]
-artifact = "cdylib"
+artifact = "shared"
 ```
 
 ```bash

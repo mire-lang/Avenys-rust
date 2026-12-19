@@ -188,8 +188,8 @@ mire build code/mod.mire --artifact shared --release -O3
 
 | Type | Linux | macOS | Windows |
 |------|-------|-------|---------|
-| `cdylib` | `libmylib.so` | `libmylib.dylib` | `mylib.dll` |
-| `staticlib` | `libmylib.a` | `libmylib.a` | `mylib.lib` |
+| `shared` | `libmylib.so` | `libmylib.dylib` | `mylib.dll` |
+| `static` | `libmylib.a` | `libmylib.a` | `mylib.lib` |
 
 ---
 

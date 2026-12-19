@@ -166,6 +166,8 @@ helpers follow the same contract: `rt_build_argv` returns heap strings and
 | `rt_bool_to_string(value)` | `*mut` | bool -> str |
 | `rt_f64_to_string(value)` | `*mut` | f64 -> str |
 | `rt_f32_to_string(value)` | `*mut` | f32 -> str |
+| `rt_format_f64(buffer, size, value)` | `i32` | Format f64 into a C buffer (shortest round-trip text); used internally by `rt_f64_to_string` |
+| `rt_format_f32(buffer, size, value)` | `i32` | Format f32 into a C buffer (shortest round-trip text); used internally by `rt_f32_to_string` |
 | `rt_i128_to_string(value)` | `*mut` | i128 -> str |
 | `rt_u128_to_string(value)` | `*mut` | u128 -> str |
 | `rt_string_append_owned(value, suffix)` | `*mut` | Append to owned string |

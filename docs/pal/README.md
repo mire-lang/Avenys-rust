@@ -240,7 +240,8 @@ allowlist is checked for the loaded modules too, so a consumer that loads
 Those symbols are the `extern fn ... lib "c"` declarations in
 `mire/src/pal/host.mire`, plus the runtime bindings the platform layer uses:
 `rt_managed_from_slice`, `rt_managed_from_cstr`, `rt_read_u8`, `rt_read_u64`,
-`rt_write_u8`, `rt_write_u64`, `rt_ptr_add`, `rt_startup_cwd`.
+`rt_write_u8`, `rt_write_u64`, `rt_ptr_add`, `rt_startup_cwd`, `rt_f64_to_string`,
+`rt_f32_to_string`, `rt_format_f64`, `rt_format_f32`.
 
 The allowlist patterns support a `*` suffix (`rt_*` matches `rt_panic_loc`).
 The `extern_libs` list must contain `"c"`.
