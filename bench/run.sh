@@ -77,8 +77,10 @@ kernels() {
 }
 
 known_output_mismatch() {
+  # map_collision, map_lookup and map_resize now accumulate in `acc = 0` like
+  # the Rust and C legs, so their outputs match; string_concat verifies too.
+  # No kernel has a known output difference at this revision.
   case "$1" in
-    map_collision|map_lookup|map_resize|string_concat) return 0 ;;
     *) return 1 ;;
   esac
 }

@@ -208,6 +208,15 @@ pub(crate) fn runtime_extern_decls() -> Vec<String> {
         "declare i64 @rt_dict_len(ptr)".to_string(),
         "declare i64 @rt_dict_get_i64(ptr, i64, i64, ptr, i64)".to_string(),
         "declare ptr @rt_dict_set_i64(ptr, i64, i64, i64, ptr, i64)".to_string(),
+        // Fast path for the common `map[str i64]` → i64 shape: a single
+        // function does the whole probe (hash + bucket walk + key compare)
+        // instead of the ~10-call generic path. Implemented in maps.c.
+        "declare i64 @rt_maps_get_i64_fast(ptr, ptr)".to_string(),
+        // `map.str i64` → i64 setter, flat single-call version of the dict set.
+        "declare ptr @rt_maps_set_i64(ptr, ptr, i64)".to_string(),
+        // Literal-prefix integer concatenation with a small-int cache
+        // (0..9999) built into the runtime.
+        "declare ptr @rt_string_concat_literal_i64(ptr, i64)".to_string(),
         "declare ptr @rt_dict_get_ptr(ptr, i64, i64, ptr, ptr)".to_string(),
         "declare ptr @rt_dict_set_ptr(ptr, i64, i64, i64, ptr, ptr)".to_string(),
         "declare i64 @rt_dict_has(ptr, i64, i64, ptr)".to_string(),

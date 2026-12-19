@@ -5,7 +5,7 @@ load mire::map
 load mire::str
 
 pub fn main: () :i32 {
-    set seed = SEED_OPACA mut
+    set acc = 0 :i64 mut
     set m = {} :map[str i64] mut
     // Insert 2048 keys with colliding hashes (similar prefixes)
     set i = 0 :i64 mut
@@ -19,9 +19,9 @@ pub fn main: () :i32 {
     while i < 2000000 {
         set k = str::concat::literal::i64("key_collision_" i % 2048)
         set v = map::get::i64(m k)
-        set seed = (seed + v) % 1000003
+        set acc = (acc + v) % 1000003
         set i += 1
     }
-    dasu(str(seed))
+    dasu(str(acc))
     return 0 :i32
 }

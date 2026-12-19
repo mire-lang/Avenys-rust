@@ -186,6 +186,35 @@ pub(crate) fn lower_index_read(
     };
     let last = lower.current_block;
 
+    // Fast path for the common `map[str i64]` → i64 shape: `rt_maps_get_i64_fast`
+    // does the whole probe (FNV-1a hash + bucket walk + key compare) in a single
+    // C function instead of the ~10-call generic `rt_dict_get_i64` path. The
+    // function already exists in maps.c; the compiler just has to call it.
+    // Conditions: string keys (key_kind >= 3), scalar integer result (not a
+    // pointer), and the index is a string pointer (key_ptr is set).
+    if key_kind >= 3
+        && !is_pointer_valued_type(&result_type)
+        && matches!(result_type, DataType::I64 | DataType::I32 | DataType::U32)
+    {
+        let result = lower.new_temp();
+        lower.func.blocks[last].push(
+            Some(result),
+            MirOp::Call(
+                MirValue::Global("rt_maps_get_i64_fast".to_string()),
+                vec![target_val, key_ptr],
+                MirType {
+                    data_type: DataType::I64,
+                },
+            ),
+            loc,
+        );
+        return Some(narrow_scalar_result(
+            lower,
+            MirValue::temp(result),
+            &result_type,
+        ));
+    }
+
     if is_pointer_valued_type(&value_type) || is_pointer_valued_type(&result_type) {
         let result = lower.new_temp();
         let default_ptr = null_ptr(lower);

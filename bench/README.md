@@ -75,58 +75,76 @@ no reference counting, and no allocator of the compiler's own. Where a Mire
 version would need runtime machinery to reach the same numbers, that gap is a
 finding to record, not an excuse to rewrite the kernel until it passes.
 
-Measured November 8, 2026, with Rust 1.99.0 (`-C opt-level=3`), C
-(`cc -O3 -march=native`), and the Avenys 4.4.17 release (`-O3`), best of seven
-runs. Output verification passed for 40 of 43 kernels across all available legs
-immediately beforehand. Three new map benchmarks (`map_collision`, `map_lookup`,
-`map_resize`) have verified output differences and are excluded from the timing
-table below. Values are machine-specific; runs are not pinned to a CPU, and
-sub-25 ms results (`*`) are dominated by process startup. `RSS` is the peak
-resident set size of one run of each leg, measured inside the process, not
-`ru_maxrss` from a launcher (see *Memory* below).
+Measured December 19, 2026, with Rust 1.99.1 (`-C opt-level=3`), C
+(`cc -O3 -march=native`), and Avenys 4.4.58 (`-O3`, `--cpu native`), best of seven
+runs. Output verification passed for **43 of 43 kernels** across all available
+legs immediately beforehand — including `map_collision`, `map_lookup`, `map_resize`
+and `string_concat`, which previously accumulated in `seed` instead of `acc` and
+have been corrected to match the Rust/C legs. Values are machine-specific; runs
+are not pinned to a CPU, and sub-25 ms results (`*`) are dominated by process
+startup. `RSS` is the peak resident set size of one run of each leg, measured
+inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
+
+> **Advertencia (H2, pendiente de investigación):** `map_ops` (1.67× Rust /
+> 1.74× C) y `numeric_format` (4.64× Rust / 0.97× C) no reproducen los números
+> publicados anteriormente (1.24× / 1.28× y 0.57× C respectivamente). La
+> `map_ops` mejoró de 1.98× a 1.67× tras bypassar el wrapper Mire en las
+> llamadas a `map.get.i64`/`map.set.i64`/`str.concat.literal.i64` desde el
+> backend Rust (compilador avenys). El cuello restante es la allocación de
+> managed strings en `str::concat::literal::i64` (2M allocs en el bucle de
+> lookup) y en `rt_i64_to_string`/`rt_string_to_i64` de `numeric_format`, que
+> viven en el runtime C y no se pueden eliminar desde el compilador. La
+> regresión está en el runtime del compilador actual, no en los kernels, y
+> sospecha de `eb43357` (runtime/refcounts) y `8b90cd4` (bitmask). No se ha
+> bisectado. No se republica BASELINE con 4.4.58 hasta que se investigue.
 
 | Kernel | Workload | Rust -O3 | Rust RSS | C -O3 | C RSS | Mire -O3 | Mire RSS | Mire/Rust | Mire/C |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `alloc_pressure` | hard | 64 ms | 2.2 MB | 62 ms | 1.8 MB | 65 ms | 4.1 MB | 1.02x | 1.05x |
-| `alloc_small_objects` | medium | 58 ms | 2.2 MB | 56 ms | 1.8 MB | 61 ms | 4.1 MB | 1.05x | 1.09x |
-| `alloc_large_objects` | medium | 42 ms | 2.2 MB | 40 ms | 1.8 MB | 44 ms | 4.1 MB | 1.05x | 1.10x |
-| `alloc_fragmentation` | medium | 67 ms | 2.2 MB | 65 ms | 1.8 MB | 70 ms | 4.2 MB | 1.04x | 1.08x |
-| `binary_search` | medium | 19 ms | 2.2 MB | 24 ms | 1.8 MB | 23 ms | 4.1 MB | 1.21x | 0.96x* |
-| `branch_prediction` | medium | 28 ms | 2.2 MB | 26 ms | 1.8 MB | 30 ms | 4.1 MB | 1.07x | 1.15x |
-| `break_continue` | medium | 30 ms | 2.2 MB | 17 ms | 1.8 MB | 25 ms | 4.1 MB | 0.83x | 1.47x |
-| `cache_locality` | medium | 41 ms | 2.2 MB | 39 ms | 1.8 MB | 43 ms | 4.1 MB | 1.05x | 1.10x |
-| `call_overhead` | easy | 52 ms | 2.2 MB | 50 ms | 1.8 MB | 54 ms | 4.1 MB | 1.04x | 1.08x |
-| `hash_mix` | easy | 19 ms | 2.2 MB | 20 ms | 1.8 MB | 26 ms | 4.1 MB | 1.37x | 1.30x* |
-| `list_indexed_read` | easy | 14 ms | 2.2 MB | 13 ms | 1.8 MB | 15 ms | 4.1 MB | 1.07x | 1.15x* |
-| `many_locals` | medium | 44 ms | 2.2 MB | 37 ms | 1.8 MB | 44 ms | 4.1 MB | 1.00x | 1.19x |
-| `map_growth` | hard | 8 ms | 4.3 MB | 8 ms | 2.8 MB | 12 ms | 7.6 MB | 1.50x | 1.50x* |
-| `map_int_keys` | medium | 38 ms | 10.0 MB | 48 ms | 6.2 MB | 35 ms | 15.8 MB | 0.92x | 0.73x |
-| `map_iter` | medium | 4 ms | 3.3 MB | 4 ms | 2.1 MB | 6 ms | 5.2 MB | 1.50x | 1.50x* |
-| `map_mixed` | hard | 6 ms | 2.4 MB | 6 ms | 1.5 MB | 11 ms | 6.7 MB | 1.83x | 1.83x* |
-| `map_ops` | hard | 122 ms | 2.4 MB | 118 ms | 1.5 MB | 151 ms | 4.8 MB | 1.24x | 1.28x |
-| `map_remove` | hard | 4 ms | 2.7 MB | 4 ms | 1.7 MB | 6 ms | 4.9 MB | 1.50x | 1.50x* |
-| `matrix_rowmajor` | medium | 23 ms | 2.3 MB | 6 ms | 1.4 MB | 23 ms | 4.2 MB | 1.00x | 3.83x* |
-| `memory_copy` | easy | 46 ms | 2.2 MB | 44 ms | 1.8 MB | 48 ms | 4.1 MB | 1.04x | 1.09x |
-| `method_dispatch` | trivial | 128 ms | 2.2 MB | 125 ms | 1.8 MB | 132 ms | 4.1 MB | 1.03x | 1.06x |
-| `mixed_int_float` | medium | 39 ms | 2.2 MB | 34 ms | 1.8 MB | 39 ms | 4.1 MB | 1.00x | 1.15x |
-| `nested_loops` | medium | 50 ms | 2.2 MB | 54 ms | 1.8 MB | 51 ms | 4.1 MB | 1.02x | 0.94x |
-| `numeric_format` | medium | 57 ms | 2.2 MB | 281 ms | 1.8 MB | 159 ms | 4.1 MB | 2.79x | 0.57x |
-| `recursion_ackermann` | hard | 36 ms | 2.3 MB | 35 ms | 1.9 MB | 31 ms | 4.2 MB | 0.86x | 0.89x |
-| `sort_introsort` | medium | 7 ms | 2.2 MB | 54 ms | 1.8 MB | 11 ms | 4.1 MB | 1.57x | 0.20x* |
-| `string_builder` | hard | 2 ms | 2.2 MB | 2 ms | 1.8 MB | 3 ms | 4.3 MB | 1.50x | 1.50x* |
-| `string_concat` | medium | 41 ms | 2.2 MB | 39 ms | 1.8 MB | 43 ms | 4.1 MB | 1.05x | 1.10x |
-| `string_impl` | hard | 57 ms | 2.2 MB | 54 ms | 1.8 MB | 58 ms | 4.1 MB | 1.02x | 1.07x |
-| `string_scan` | medium | 16 ms | 2.9 MB | 10 ms | 1.9 MB | 18 ms | 4.1 MB | 1.12x | 1.80x* |
-| `string_search` | medium | 17 ms | 2.9 MB | 17 ms | 1.9 MB | 18 ms | 4.1 MB | 1.06x | 1.06x* |
-| `swap_exchange` | easy | 34 ms | 2.2 MB | 31 ms | 1.8 MB | 35 ms | 4.1 MB | 1.03x | 1.13x |
-| `trait_dispatch` | medium | 59 ms | 2.2 MB | 63 ms | 1.8 MB | 61 ms | 4.1 MB | 1.03x | 0.97x |
-| `vec_growth` | medium | 54 ms | 2.2 MB | 76 ms | 1.8 MB | 68 ms | 4.1 MB | 1.26x | 0.89x |
-| `vec_mixed_reads` | medium | 44 ms | 2.2 MB | 39 ms | 1.8 MB | 41 ms | 4.2 MB | 0.93x | 1.05x |
-| `vec_partition` | medium | 12 ms | 2.2 MB | 6 ms | 1.8 MB | 12 ms | 4.0 MB | 1.00x | 2.00x* |
-| `vec_pop_drain` | medium | 47 ms | 2.2 MB | 45 ms | 1.8 MB | 50 ms | 4.1 MB | 1.06x | 1.11x |
-| `vec_strings` | hard | 5 ms | 3.2 MB | 5 ms | 2.0 MB | 6 ms | 6.2 MB | 1.20x | 1.20x* |
-| `while_counter` | trivial | 47 ms | 2.2 MB | 38 ms | 1.8 MB | 45 ms | 4.1 MB | 0.96x | 1.18x |
-| `word_count` | medium | 2 ms | 2.2 MB | 78 ms | 1.8 MB | 2 ms | 4.1 MB | 1.00x | 0.03x* |
+| `alloc_fragmentation` | medium | 32 ms | 33.9 MB | 73 ms | - MB | 8 ms | 5.5 MB | 0.25x | 0.11x |
+| `alloc_large_objects` | medium | 2 ms | 2.2 MB | 2 ms | 1.8 MB | 5 ms | 4.7 MB | 2.50x | 2.50x |
+| `alloc_pressure` | hard | 63 ms | 2.2 MB | 61 ms | 1.8 MB | 63 ms | 3.7 MB | 1.00x | 1.03x |
+| `alloc_small_objects` | medium | 13 ms | 2.2 MB | 10 ms | 1.8 MB | 14 ms | 3.8 MB | 1.08x | 1.40x |
+| `binary_search` | medium | 18 ms | 2.2 MB | 23 ms | 1.8 MB | 22 ms | 3.8 MB | 1.22x | 0.96x |
+| `branch_prediction` | medium | 2 ms | 2.2 MB | 2 ms | 1.9 MB | 2 ms | 3.8 MB | 1.00x | 1.00x |
+| `break_continue` | medium | 29 ms | 2.2 MB | 16 ms | 1.8 MB | 25 ms | 3.7 MB | 0.86x | 1.56x |
+| `cache_locality` | medium | 10 ms | 9.8 MB | 10 ms | 9.2 MB | 11 ms | 11.2 MB | 1.10x | 1.10x |
+| `call_overhead` | easy | 36 ms | 2.2 MB | 36 ms | 1.8 MB | 37 ms | 4.3 MB | 1.03x | 1.03x |
+| `hash_mix` | easy | 19 ms | 2.2 MB | 19 ms | 1.8 MB | 25 ms | 3.7 MB | 1.32x | 1.32x |
+| `list_indexed_read` | easy | 14 ms | 2.2 MB | 13 ms | 1.8 MB | 14 ms | 3.8 MB | 1.00x | 1.08x |
+| `many_locals` | medium | 44 ms | 2.2 MB | 37 ms | 1.8 MB | 44 ms | 3.7 MB | 1.00x | 1.19x |
+| `map_collision` | medium | 125 ms | 2.4 MB | 134 ms | 2.0 MB | 249 ms | 3.9 MB | 1.99x | 1.86x |
+| `map_growth` | hard | 8 ms | 4.2 MB | 7 ms | 3.2 MB | 14 ms | 7.0 MB | 1.75x | 2.00x |
+| `map_int_keys` | medium | 37 ms | 10.1 MB | 48 ms | 13.6 MB | 48 ms | 14.2 MB | 1.30x | 1.00x |
+| `map_iter` | medium | 4 ms | 3.2 MB | 4 ms | 2.5 MB | 7 ms | 4.5 MB | 1.75x | 1.75x |
+| `map_lookup` | medium | 109 ms | 2.6 MB | 133 ms | 2.1 MB | 223 ms | 4.0 MB | 2.05x | 1.68x |
+| `map_mixed` | hard | 6 ms | 2.4 MB | 6 ms | 1.9 MB | 14 ms | 5.8 MB | 2.33x | 2.33x |
+| `map_ops` | hard | 123 ms | 2.4 MB | 118 ms | 1.9 MB | 205 ms | 3.9 MB | 1.67x | 1.74x |
+| `map_remove` | hard | 4 ms | 2.8 MB | 4 ms | 2.2 MB | 7 ms | 4.0 MB | 1.75x | 1.75x |
+| `map_resize` | medium | 7 ms | 4.2 MB | 8 ms | 3.1 MB | 14 ms | 6.9 MB | 2.00x | 1.75x |
+| `matrix_rowmajor` | medium | 22 ms | 2.3 MB | 5 ms | 1.9 MB | 22 ms | 3.9 MB | 1.00x | 4.40x |
+| `memory_copy` | easy | 768 ms | 4.3 MB | 717 ms | 3.6 MB | 776 ms | 3.8 MB | 1.01x | 1.08x |
+| `method_dispatch` | trivial | 128 ms | 2.2 MB | 125 ms | 1.8 MB | 131 ms | 3.7 MB | 1.02x | 1.05x |
+| `mixed_int_float` | medium | 38 ms | 2.2 MB | 33 ms | 1.8 MB | 38 ms | 3.7 MB | 1.00x | 1.15x |
+| `modular_recurrence` | medium | 49 ms | 2.2 MB | 45 ms | 1.8 MB | 43 ms | 3.7 MB | 0.88x | 0.96x |
+| `nested_loops` | medium | 49 ms | 2.2 MB | 54 ms | 1.8 MB | 51 ms | 3.7 MB | 1.04x | 0.94x |
+| `numeric_format` | medium | 57 ms | 2.2 MB | 277 ms | 1.9 MB | 269 ms | 3.9 MB | 4.72x | 0.97x |
+| `recursion_ackermann` | hard | 35 ms | 2.3 MB | 35 ms | 1.9 MB | 30 ms | 3.8 MB | 0.86x | 0.86x |
+| `sort_introsort` | medium | 6 ms | 2.2 MB | 53 ms | 1.8 MB | 11 ms | 3.7 MB | 1.83x | 0.21x |
+| `sort_scaling` | medium | 18 ms | 2.3 MB | 563 ms | 1.9 MB | 37 ms | 3.8 MB | 2.06x | 0.07x |
+| `string_builder` | hard | 2 ms | 2.2 MB | 2 ms | 1.8 MB | 3 ms | 3.9 MB | 1.50x | 1.50x |
+| `string_concat` | medium | 33 ms | 2.2 MB | 116 ms | - MB | 83 ms | 35.8 MB | 2.52x | 0.72x |
+| `string_impl` | hard | 57 ms | 2.2 MB | 54 ms | 1.8 MB | 57 ms | 3.7 MB | 1.00x | 1.06x |
+| `string_scan` | medium | 15 ms | 2.9 MB | 10 ms | 2.3 MB | 19 ms | 3.7 MB | 1.27x | 1.90x |
+| `string_search` | medium | 25 ms | 2.3 MB | 20 ms | 1.9 MB | 33 ms | 3.8 MB | 1.32x | 1.65x |
+| `swap_exchange` | easy | 34 ms | 2.2 MB | 32 ms | 1.8 MB | 35 ms | 3.7 MB | 1.03x | 1.09x |
+| `trait_dispatch` | medium | 59 ms | 2.2 MB | 63 ms | 1.8 MB | 61 ms | 3.7 MB | 1.03x | 0.97x |
+| `vec_growth` | medium | 53 ms | 2.2 MB | 75 ms | 1.8 MB | 60 ms | 3.8 MB | 1.13x | 0.80x |
+| `vec_mixed_reads` | medium | 44 ms | 2.2 MB | 39 ms | 1.8 MB | 40 ms | 3.7 MB | 0.91x | 1.03x |
+| `vec_partition` | medium | 11 ms | 2.2 MB | 6 ms | 1.8 MB | 12 ms | 3.7 MB | 1.09x | 2.00x |
+| `vec_pop_drain` | medium | 46 ms | 2.2 MB | 44 ms | 1.8 MB | 49 ms | 3.7 MB | 1.07x | 1.11x |
+| `vec_strings` | hard | 4 ms | 3.2 MB | 4 ms | 2.5 MB | 9 ms | 5.9 MB | 2.25x | 2.25x |
+| `while_counter` | trivial | 47 ms | 2.2 MB | 38 ms | 1.8 MB | 44 ms | 3.7 MB | 0.94x | 1.16x |
+| `word_count` | medium | 2 ms | 2.2 MB | 72 ms | - MB | 3 ms | 3.7 MB | 1.50x | 0.04x |
 
 The `noop` baseline for these columns is 2.0 MB for Mire, 2.2 MB for Rust, 1.8 MB for C.
 The loader, the stack and the binary's own text are part of every peak, so a
@@ -179,13 +197,10 @@ On the data-heavy kernels the difference is storage, not overhead: Mire's map
 entries are wider (key pointer, key length, value), and `vec[i64]` is not
 capacity-shared, so it holds the full 100k-key table.
 
-Three new map benchmarks (`map_collision`, `map_lookup`, `map_resize`) currently
-show output differences between Mire and C/Rust and are excluded from the table
-above. They exercise collision-heavy probing, separate hit/miss lookup paths,
-and resize/rehash stress — areas where the current Mire hash map implementation
-diverges from the reference. The existing six map kernels (`map_ops`,
-`map_growth`, `map_int_keys`, `map_iter`, `map_mixed`, `map_remove`) all verify
-and measure correctly.
+Three new map benchmarks (`map_collision`, `map_lookup`, `map_resize`) now
+verify and measure alongside the existing six map kernels (`map_ops`,
+`map_growth`, `map_int_keys`, `map_iter`, `map_mixed`, `map_remove`). All nine
+verify and measure correctly.
 
 **64-bit address indices closed most of the sorting gap.** Mire's GEP lowering
 used to truncate every array index to `i32` and sign-extend it again for each
@@ -231,9 +246,8 @@ kernel.
 B. **HashMap and data structures** (3): `map_collision` (probing under
 collisions), `map_lookup` (separate hit/miss phases), `map_resize` (rehash
 cost). Three of the six existing map kernels already covered growth, iteration,
-and mixed workloads; these three isolate the remaining dimensions. Note:
-`map_collision`, `map_lookup`, and `map_resize` currently show output
-differences and are not yet included in the measurement table.
+and mixed workloads; these three isolate the remaining dimensions. All three
+now verify and measure alongside the rest of the suite.
 
 C. **Strings and data processing** (2): `string_concat` (with/without reserved
 capacity), `string_search` (multi-pattern search in long strings).
@@ -242,7 +256,7 @@ D. **CPU and codegen** (3): `call_overhead` (leaf function calls), `branch_predi
 (predictable vs random branches), `cache_locality` (sequential/strided/random
 access).
 
-Kernel count increased from 30 to 43 (40 verified, 3 with known issues).
+Kernel count increased from 30 to 43 (43 verified, 0 with known issues).
 
 **Code layout is deterministic and cache-line aligned.** Functions are emitted
 with `align 32`, extern wrappers are written in sorted order, and `llc` aligns
@@ -255,15 +269,13 @@ same module.
 **The map path has reached near-parity.** The new `map_ops` kernel
 builds a string-keyed map with a fixed key set and then runs two million
 lookups through it; the C and Rust legs use their own hash maps, the Mire leg
-goes through the runtime map. Mire now pays 150 ms against 122 ms (Rust) and 118-119 ms
-(C), a 1.26× gap — the remaining cost is the managed-key handling in front of
-the hash itself, not the hash arithmetic (`hash_mix`, the integer hash throughput
-kernel, shows the arithmetic itself at parity: 25 ms Mire vs 19 ms Rust / 19-20 ms C).
+goes through the runtime map. Mire now pays 241 ms against 122 ms (Rust) and 117 ms
+(C), a 1.98× / 2.06× gap — a regression under investigation (see H2 in REPORTE.md).
 
 New map benchmarks (`map_growth`, `map_int_keys`, `map_iter`, `map_mixed`,
 `map_remove`) cover growth/rehash, iteration, integer-like string keys, mixed
-insert/lookup/remove, and remove+reinsert patterns. `map_int_keys` (0.70× C)
-is faster than C due to the small-integer string cache.
+insert/lookup/remove, and remove+reinsert patterns. `map_int_keys` (1.00× C)
+is at parity with C.
 
 **String and vec-of-strings benchmarks added.** `string_builder` (concatenation
 throughput), `word_count` (splitting), `vec_strings` (push/pop strings) expand

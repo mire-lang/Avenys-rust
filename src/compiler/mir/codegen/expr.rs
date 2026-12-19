@@ -835,6 +835,83 @@ pub(crate) fn compile_inst(inst: &MirInst, ctx: &mut LlvmCtx) -> InstCompile {
                     ),
                     None => format!("call {} {}({})", ll_ret, fn_cast, arg_strs.join(", ")),
                 }
+            } else if name_opt == Some("str.concat.literal.i64") {
+                // str::concat::literal::i64(prefix, value) — bypass the Mire
+                // wrapper and call the cached C runtime directly. Avoids the
+                // prologue/epilogue/env-pointer overhead of a Mire function
+                // call on the two-million-lookup map benchmark hot path.
+                if args.len() != 2 {
+                    return InstCompile::Normal(vec![]);
+                }
+                let (prefix, prefix_ty) = resolve_typed(&args[0], ctx);
+                let (value, value_ty) = resolve_typed(&args[1], ctx);
+                let prefix = if prefix_ty != "ptr" {
+                    let conv = tmp_extra(ctx, "ptr");
+                    extra.push(format!("{} = inttoptr {} {} to ptr", conv, prefix_ty, prefix));
+                    conv
+                } else {
+                    prefix
+                };
+                let value = if value_ty != "i64" {
+                    let conv = tmp_extra(ctx, "i64");
+                    extra.push(format!("{} = {} {} to i64", conv, value_ty, value));
+                    conv
+                } else {
+                    value
+                };
+                let result = tmp_result(ctx, "ptr", inst.result);
+                format!(
+                    "%t{} = call ptr @rt_string_concat_literal_i64(ptr {}, i64 {})",
+                    result, prefix, value
+                )
+            } else if name_opt == Some("map.get.i64") {
+                // map::get::i64(map, key) — call the flat single-probe C
+                // runtime directly, skipping the ~10-call generic chain.
+                if args.len() != 2 {
+                    return InstCompile::Normal(vec![]);
+                }
+                let (map_val, _) = resolve_typed(&args[0], ctx);
+                let (key_val, key_ty) = resolve_typed(&args[1], ctx);
+                let key_val = if key_ty != "ptr" {
+                    let conv = tmp_extra(ctx, "ptr");
+                    extra.push(format!("{} = inttoptr {} {} to ptr", conv, key_ty, key_val));
+                    conv
+                } else {
+                    key_val
+                };
+                let result = tmp_result(ctx, "i64", inst.result);
+                format!(
+                    "%t{} = call i64 @rt_maps_get_i64_fast(ptr {}, ptr {})",
+                    result, map_val, key_val
+                )
+            } else if name_opt == Some("map.set.i64") {
+                // map::set::i64(map, key, value) — call the flat C runtime
+                // directly, skipping the Mire wrapper prologue/epilogue.
+                if args.len() != 3 {
+                    return InstCompile::Normal(vec![]);
+                }
+                let (map_val, _) = resolve_typed(&args[0], ctx);
+                let (key_val, key_ty) = resolve_typed(&args[1], ctx);
+                let (value_val, value_ty) = resolve_typed(&args[2], ctx);
+                let key_val = if key_ty != "ptr" {
+                    let conv = tmp_extra(ctx, "ptr");
+                    extra.push(format!("{} = inttoptr {} {} to ptr", conv, key_ty, key_val));
+                    conv
+                } else {
+                    key_val
+                };
+                let value_val = if value_ty != "i64" {
+                    let conv = tmp_extra(ctx, "i64");
+                    extra.push(format!("{} = {} {} to i64", conv, value_ty, value_val));
+                    conv
+                } else {
+                    value_val
+                };
+                let result = tmp_result(ctx, "ptr", inst.result);
+                format!(
+                    "%t{} = call ptr @rt_maps_set_i64(ptr {}, ptr {}, i64 {})",
+                    result, map_val, key_val, value_val
+                )
             } else {
                 // Regular function call — prefix user-defined functions with @fn_
                 let is_void = matches!(ret_ty.data_type, DataType::None);
