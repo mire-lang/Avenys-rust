@@ -86,7 +86,7 @@ startup. `RSS` is the peak resident set size of one run of each leg, measured
 inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
 
 > **Advertencia (H2, pendiente de investigación):** `map_ops` (1.67× Rust /
-> 1.74× C) y `numeric_format` (4.64× Rust / 0.97× C) no reproducen los números
+> 1.75× C) y `numeric_format` (4.88× Rust / 1.00× C) no reproducen los números
 > publicados anteriormente (1.24× / 1.28× y 0.57× C respectivamente). La
 > `map_ops` mejoró de 1.98× a 1.67× tras bypassar el wrapper Mire en las
 > llamadas a `map.get.i64`/`map.set.i64`/`str.concat.literal.i64` desde el
@@ -118,7 +118,7 @@ inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
 | `map_iter` | medium | 4 ms | 3.2 MB | 4 ms | 2.5 MB | 7 ms | 4.5 MB | 1.75x | 1.75x |
 | `map_lookup` | medium | 109 ms | 2.6 MB | 133 ms | 2.1 MB | 223 ms | 4.0 MB | 2.05x | 1.68x |
 | `map_mixed` | hard | 6 ms | 2.4 MB | 6 ms | 1.9 MB | 14 ms | 5.8 MB | 2.33x | 2.33x |
-| `map_ops` | hard | 123 ms | 2.4 MB | 118 ms | 1.9 MB | 205 ms | 3.9 MB | 1.67x | 1.74x |
+| `map_ops` | hard | 123 ms | 2.4 MB | 117 ms | 1.9 MB | 205 ms | 3.9 MB | 1.67x | 1.75x |
 | `map_remove` | hard | 4 ms | 2.8 MB | 4 ms | 2.2 MB | 7 ms | 4.0 MB | 1.75x | 1.75x |
 | `map_resize` | medium | 7 ms | 4.2 MB | 8 ms | 3.1 MB | 14 ms | 6.9 MB | 2.00x | 1.75x |
 | `matrix_rowmajor` | medium | 22 ms | 2.3 MB | 5 ms | 1.9 MB | 22 ms | 3.9 MB | 1.00x | 4.40x |
@@ -127,12 +127,12 @@ inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
 | `mixed_int_float` | medium | 38 ms | 2.2 MB | 33 ms | 1.8 MB | 38 ms | 3.7 MB | 1.00x | 1.15x |
 | `modular_recurrence` | medium | 49 ms | 2.2 MB | 45 ms | 1.8 MB | 43 ms | 3.7 MB | 0.88x | 0.96x |
 | `nested_loops` | medium | 49 ms | 2.2 MB | 54 ms | 1.8 MB | 51 ms | 3.7 MB | 1.04x | 0.94x |
-| `numeric_format` | medium | 57 ms | 2.2 MB | 277 ms | 1.9 MB | 269 ms | 3.9 MB | 4.72x | 0.97x |
+| `numeric_format` | medium | 58 ms | 2.2 MB | 283 ms | 1.9 MB | 283 ms | 3.8 MB | 4.88x | 1.00x |
 | `recursion_ackermann` | hard | 35 ms | 2.3 MB | 35 ms | 1.9 MB | 30 ms | 3.8 MB | 0.86x | 0.86x |
 | `sort_introsort` | medium | 6 ms | 2.2 MB | 53 ms | 1.8 MB | 11 ms | 3.7 MB | 1.83x | 0.21x |
 | `sort_scaling` | medium | 18 ms | 2.3 MB | 563 ms | 1.9 MB | 37 ms | 3.8 MB | 2.06x | 0.07x |
 | `string_builder` | hard | 2 ms | 2.2 MB | 2 ms | 1.8 MB | 3 ms | 3.9 MB | 1.50x | 1.50x |
-| `string_concat` | medium | 33 ms | 2.2 MB | 116 ms | - MB | 83 ms | 35.8 MB | 2.52x | 0.72x |
+| `string_concat` | medium | 33 ms | 2.2 MB | 108 ms | - MB | 82 ms | 35.8 MB | 2.48x | 0.76x |
 | `string_impl` | hard | 57 ms | 2.2 MB | 54 ms | 1.8 MB | 57 ms | 3.7 MB | 1.00x | 1.06x |
 | `string_scan` | medium | 15 ms | 2.9 MB | 10 ms | 2.3 MB | 19 ms | 3.7 MB | 1.27x | 1.90x |
 | `string_search` | medium | 25 ms | 2.3 MB | 20 ms | 1.9 MB | 33 ms | 3.8 MB | 1.32x | 1.65x |
