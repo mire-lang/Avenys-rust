@@ -1,15 +1,70 @@
 # Changelog
 
+## 4.4.60 - 2026-12-21
+
+### Added
+- **The recovered `map_i64_keys` kernel is part of the benchmark suite.**
+  The kernel inserts and looks up 100,000 scalar `i64` keys through the
+  runtime dictionary scalar-key entry points (`rt_dict_set_i64`,
+  `rt_dict_get_i64`) without string formatting or string hashing. Its Mire,
+  Rust and C legs all produce `855000` under `verify`, and the suite now
+  covers 53 comparison kernels (54 including the `noop` startup baseline).
+- **The float-formatting link edge has a regression test.** The compiler test
+  suite checks that `rt_format_f64` and `rt_format_f32` select
+  `core/numeric_format.c`, and that `minimal_runtime_c_files` pulls that module
+  in through `core/strings.c` and `std/output/output.c`.
+- **Integer format and parse checks cover the i64 limits.** The new
+  `scripts/test-runtime-integer-format.sh` smoke formats and reads back small
+  negative values through `INT64_MIN`, and checks parse whitespace, signs and
+  saturation.
+
+### Changed
+- **The managed allocator skips its lock until a thread exists.** A program
+  that has not started a thread has the one thread it was given, so taking and
+  releasing the allocator mutex on every string was pure overhead. The first
+  thread spawn raises the flag through `rt_runtime_mark_threaded()` before
+  `pthread_create`, and the WASM and minimal allocators provide the same hook.
+- **The hot managed allocator paths are flattened for tcc.** `rt_managed_alloc`,
+  `rt_managed_free` and `rt_managed_ensure_managed` no longer bounce through
+  helper frames that tcc does not inline, and the managed check reads the
+  header directly once the pointer shape matches. Together with the lock
+  bypass, `str_concat_chain` moves from 1484 ms to 889 ms (1.77x Rust / 1.51x
+  C, RSS 613.8 MB to 3.8 MB) and `map_ops` from 204 ms to 138 ms (1.13x Rust /
+  1.18x C).
+- **Integer formatting writes directly into the managed string.**
+  `rt_i64_to_string` sizes the block from the decimal range, writes digits
+  with a two-digit table and a reciprocal multiply for division by 100, and
+  keeps the 0-9999 cache; it no longer uses a stack buffer and reversal.
+  Every decimal range is covered, so short negative values get their own
+  sign and digits instead of an uninitialized prefix.
+  `rt_string_to_i64` parses digits with a precomputed cutoff and saturates at
+  the i64 limits like `strtoll`, while `rt_string_concat` reads managed header
+  lengths directly. `numeric_format` moves from 283 ms to 124 ms (2.18x Rust /
+  0.45x C) and `i64_to_str_1M` from 136 ms to 64 ms (2.13x Rust / 0.46x C).
+- **Two benchmark legs are aligned with the reference workloads.**
+  `binary_tree_traversal` allocates its 1M-node pool once as the C and Rust
+  legs do (moving from 35 ms / 34.2 MB RSS to the same range as C), and
+  `str_concat_chain` keeps the intermediate concatenation in a named binding
+  like the C leg's temporary buffer, so every step releases the previous
+  string. The section H2 warning is resolved: the remaining gaps were runtime
+  allocation and conversion costs, not kernel mismatches.
+
+### Documentation
+- **Benchmarks and release metadata are updated for 4.4.60.** The version is
+  bumped across the manifest, lockfile, `owl.toml` and documentation headers;
+  `bench/README.md` records all 53 verified kernels with fresh timings, RSS and
+  the completed H2 outcome.
+
 ## 4.4.59 - 2026-12-21
 
 ### Added
-- **The benchmark suite adds seven kernels and reaches 50 verified kernels.**
+- **The benchmark suite adds seven kernels and reaches 52 verified kernels.**
   `i64_to_str_1M` (integer and string round trips), `str_concat_chain`
   (ten-part concatenation chain), `string_build_large` (progressive 100 KB
   build), `alloc_many_small` (1M allocations of 16-64 bytes),
   `ffi_roundtrip` (10M libc `abs` calls), `binary_tree_traversal`
   (1M-node linked traversal) and `matrix_multiply_small` (100x100 matrix,
-  1000 iterations). Each kernel has Mire, Rust and C legs and all 50 verify.
+  1000 iterations). Each kernel has Mire, Rust and C legs and all 52 verify.
 
 ### Changed
 - **Hot map and string calls bypass the catalog wrapper.** The backend lowers

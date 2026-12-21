@@ -1,6 +1,6 @@
 # Mire Language Reference
 
-Version: **4.4.59**
+Version: **4.4.60**
 
 For the modularized documentation with topic-by-topic indexes, see [docs/README.md](docs/README.md).
 

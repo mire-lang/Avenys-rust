@@ -75,9 +75,10 @@ borrow are all the same machine type.
 ## Verification
 
 `cargo test --release` runs the library, CLI, and doc-test suites. The
-benchmark suite in `bench/` holds twelve kernels that each exist twice, once
-in Mire and once in Rust, performing the same computation. `verify` asserts
-that both produce identical output before any measurement is reported, because a
+benchmark suite in `bench/` holds 53 comparison kernels (plus a `noop`
+startup baseline) that each exist three times, once in Mire, once in Rust
+and once in C, performing the same computation. `verify` asserts that they
+produce identical output before any measurement is reported, because a
 comparison between programs that do the same work measures nothing.
 
 A same-session baseline matters: rerun `verify` and `measure` after a runtime or

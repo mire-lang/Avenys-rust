@@ -1,4 +1,4 @@
-# Avenys v4.4.59
+# Avenys v4.4.60
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -275,6 +275,13 @@ compiler when a block does not build.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 
+### v4.4.60 - 2026-12-21
+**The recovered map kernel returns and the string runtime gets faster**
+- **The benchmark suite covers 53 verified comparison kernels.** The recovered `map_i64_keys` kernel exercises 100,000 scalar i64 inserts and lookups in Mire, Rust and C, and `verify` passes across the whole suite (53 comparison kernels plus the `noop` startup baseline).
+- **The managed allocator skips its lock until a thread is spawned.** The first thread raises `rt_runtime_mark_threaded()` before `pthread_create`; the alloc/free/ensure-managed paths are also flattened for tcc. `str_concat_chain` moves from 1484 ms / 613.8 MB RSS to 889 ms / 3.8 MB, `map_ops` from 204 ms to 138 ms (1.13× Rust / 1.18× C).
+- **Integer formatting and parsing avoid buffers and divisions.** `rt_i64_to_string` writes digits directly into the managed block with a reciprocal `/100` path, and `rt_string_to_i64` parses with a precomputed cutoff; `numeric_format` moves from 283 ms to 124 ms (2.18× Rust / 0.45× C) and `i64_to_str_1M` from 136 ms to 64 ms.
+- **The H2 gap is resolved.** The measured cost was the runtime allocation and conversion paths, not the kernels; the refreshed benchmark table and notes record the outcome. `binary_tree_traversal` aligns its node pool with the C and Rust legs (35 ms / 34.2 MB to 8 ms / 19.0 MB).
+
 ### v4.4.59 - 2026-12-21
 **The compiler is checked, a value is owned where it is kept, and the benchmark suite grows**
 - **The language is checked before it is lowered.** The parser knows the forms the language has now, the types of the program are known before the code is written, and the compiler checks the program and lowers it. The forms of the language have tests of their own, and the contracts of the runtime are checked on their own.
@@ -282,7 +289,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 - **A value is owned where it is kept.** A struct field that holds an owned pointer was freed by the scope that owned the field and by the scope that owns the value, so the same allocation was given back twice: the field keeps the value alive until its owner lets go of it. A slot that holds a counted value — a string, an atomic — owns one reference of its own, and the owner owns the other.
 - **The runtime does what its documentation says.** The text of a float reads back as the same float, the growth of a map leaves the map as it was when it fails, a managed string is known by its mark and not by the address of its bytes, a count that does not fit gives up instead of growing a block without an end, a write to the standard streams writes everything or says that it did not, the descriptor behind the standard input is the descriptor of the standard input, and the managed allocator is safe to share between threads.
 - **The examples of the documentation are compiled.** Every ```` ```mire ```` block of `SYNTAX.md` and of `docs/**` is built on its own, and a block that does not build is reported with the file, the line and the diagnostic of the compiler.
-- **The benchmark suite covers seven more workloads and 50 kernels verify.** `i64_to_str_1M`, `str_concat_chain`, `string_build_large`, `alloc_many_small`, `ffi_roundtrip`, `binary_tree_traversal` and `matrix_multiply_small` measure string round trips, concatenation chains, progressive builds, small allocations, FFI overhead, pointer chasing and cache locality, in Mire, Rust and C.
+- **The benchmark suite covers seven more workloads and 52 kernels verify.** `i64_to_str_1M`, `str_concat_chain`, `string_build_large`, `alloc_many_small`, `ffi_roundtrip`, `binary_tree_traversal` and `matrix_multiply_small` measure string round trips, concatenation chains, progressive builds, small allocations, FFI overhead, pointer chasing and cache locality, in Mire, Rust and C.
 - **Hot map and string calls bypass the catalog wrapper.** `map.get.i64`, `map.set.i64` and `str.concat.literal.i64` are lowered to direct calls into the runtime; `map_ops` goes from 1.98× to 1.65× the Rust leg.
 
 ### v4.4.58 - 2026-12-09
