@@ -2,7 +2,7 @@
 
 > Common questions about Avenys, Mire, and the toolchain.
 
-Version: **4.4.58**
+Version: **4.4.59**
 Status: **Stable**
 Date: **2026-12-09**
 

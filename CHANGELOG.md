@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## 4.4.59 - 2026-12-21
 
 ### Added
+- **The benchmark suite adds seven kernels and reaches 50 verified kernels.**
+  `i64_to_str_1M` (integer and string round trips), `str_concat_chain`
+  (ten-part concatenation chain), `string_build_large` (progressive 100 KB
+  build), `alloc_many_small` (1M allocations of 16-64 bytes),
+  `ffi_roundtrip` (10M libc `abs` calls), `binary_tree_traversal`
+  (1M-node linked traversal) and `matrix_multiply_small` (100x100 matrix,
+  1000 iterations). Each kernel has Mire, Rust and C legs and all 50 verify.
+
+### Changed
+- **Hot map and string calls bypass the catalog wrapper.** The backend lowers
+  `map.get.i64`, `map.set.i64` and `str.concat.literal.i64` to direct calls
+  into `rt_maps_get_i64_fast`, `rt_maps_set_i64` and
+  `rt_string_concat_literal_i64`. `map_ops` moves from 244 ms to 204 ms
+  (1.98x to 1.65x the Rust leg).
 - **A function name is a function value.** `set f = add` binds a value that
   can be called (`f(2 3)`) and handed to another function. The value is a
   closure with an empty environment, and it carries the signature the

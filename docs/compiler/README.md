@@ -2,7 +2,7 @@
 
 > Avenys compiler command-line interface, configuration, and pipeline internals.
 
-Version: **4.4.58**
+Version: **4.4.59**
 Status: **Stable**
 Date: **2026-12-09**
 

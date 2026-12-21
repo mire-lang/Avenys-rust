@@ -2,7 +2,7 @@
 
 > Runtime tiers, verified symbol reference, and configuration.
 
-Version: **4.4.58**
+Version: **4.4.59**
 Status: **Stable**
 Date: **2026-12-09**
 

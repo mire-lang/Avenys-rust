@@ -1,4 +1,4 @@
-# Avenys v4.4.58
+# Avenys v4.4.59
 
 **A compiled, ownership-aware systems language with an LLVM backend.**
 
@@ -275,13 +275,15 @@ compiler when a block does not build.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release notes.
 
-### Unreleased - 2026-12-16
-**The compiler is checked, and a value is owned where it is kept**
+### v4.4.59 - 2026-12-21
+**The compiler is checked, a value is owned where it is kept, and the benchmark suite grows**
 - **The language is checked before it is lowered.** The parser knows the forms the language has now, the types of the program are known before the code is written, and the compiler checks the program and lowers it. The forms of the language have tests of their own, and the contracts of the runtime are checked on their own.
 - **The build reports what it is doing.** The compilation prints the tree of the modules it follows, the time each step took and an estimate of the whole. `MIRE_BUILD_UI=never` (or `0`) turns it off, and the cache is the one of the caller: a build that was given `--cache-dir` opens that directory and not the one of the environment.
 - **A value is owned where it is kept.** A struct field that holds an owned pointer was freed by the scope that owned the field and by the scope that owns the value, so the same allocation was given back twice: the field keeps the value alive until its owner lets go of it. A slot that holds a counted value — a string, an atomic — owns one reference of its own, and the owner owns the other.
 - **The runtime does what its documentation says.** The text of a float reads back as the same float, the growth of a map leaves the map as it was when it fails, a managed string is known by its mark and not by the address of its bytes, a count that does not fit gives up instead of growing a block without an end, a write to the standard streams writes everything or says that it did not, the descriptor behind the standard input is the descriptor of the standard input, and the managed allocator is safe to share between threads.
 - **The examples of the documentation are compiled.** Every ```` ```mire ```` block of `SYNTAX.md` and of `docs/**` is built on its own, and a block that does not build is reported with the file, the line and the diagnostic of the compiler.
+- **The benchmark suite covers seven more workloads and 50 kernels verify.** `i64_to_str_1M`, `str_concat_chain`, `string_build_large`, `alloc_many_small`, `ffi_roundtrip`, `binary_tree_traversal` and `matrix_multiply_small` measure string round trips, concatenation chains, progressive builds, small allocations, FFI overhead, pointer chasing and cache locality, in Mire, Rust and C.
+- **Hot map and string calls bypass the catalog wrapper.** `map.get.i64`, `map.set.i64` and `str.concat.literal.i64` are lowered to direct calls into the runtime; `map_ops` goes from 1.98× to 1.65× the Rust leg.
 
 ### v4.4.58 - 2026-12-09
 **The documentation describes the language as it is**
