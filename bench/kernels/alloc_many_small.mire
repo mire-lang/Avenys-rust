@@ -1,0 +1,19 @@
+// A11: many small allocations. Difficulty: medium.
+// Allocates 1M small blocks (16-64 bytes) and frees them. Measures the
+// managed allocator's overhead vs raw malloc/free.
+extern fn rt_alloc: (size :i64) :ptr lib "c"
+extern fn rt_free: (p :ptr) lib "c"
+
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set i = 0 :i64 mut
+    while i < 1000000 {
+        set sz = (seed + i) % 48 + 16
+        set p = rt_alloc(sz)
+        rt_free(p)
+        set seed = (seed + sz) % 1000003
+        set i += 1
+    }
+    dasu(str(seed))
+    return 0 :i32
+}

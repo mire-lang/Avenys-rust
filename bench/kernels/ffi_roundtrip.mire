@@ -1,0 +1,16 @@
+// F1: FFI roundtrip. Difficulty: easy.
+// Calls a trivial C function 10M times from Mire. Measures the FFI call
+// overhead (argument passing, return value, context switch). Uses libc abs
+// as the callee since it is already linked into every Mire program.
+extern fn abs: (x :i64) :i64 lib "c"
+
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set i = 0 :i64 mut
+    while i < 10000000 {
+        set seed = abs(seed)
+        set i += 1
+    }
+    dasu(str(seed))
+    return 0 :i32
+}

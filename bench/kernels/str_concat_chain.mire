@@ -1,0 +1,21 @@
+// C2: string concat chain. Difficulty: medium.
+// Concatenates 10 short strings in a chain, 1M iterations. Measures
+// rt_string_concat and managed-string refcount traffic on the concat path.
+load mire::str
+
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set i = 0 :i64 mut
+    while i < 1000000 {
+        set s = "" mut
+        set j = 0 :i64 mut
+        while j < 10 {
+            set s = str::concat(s str::concat::literal::i64("part" j))
+            set j += 1
+        }
+        set seed = (seed + str::len(s)) % 1000003
+        set i += 1
+    }
+    dasu(str(seed))
+    return 0 :i32
+}

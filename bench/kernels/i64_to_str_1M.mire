@@ -1,0 +1,18 @@
+// A10: integer-to-text round trip, 1M iterations. Difficulty: medium.
+// Converts 1M integers to strings and parses them back. Measures the i64<->str
+// conversion path without the 2M-iteration overhead of numeric_format.
+load mire::str
+
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set i = 0 :i64 mut
+    while i < 1000000 {
+        set n = (seed + i) % 1000000
+        set s = str::from::i64(n)
+        set back = str::to::i64(s)
+        set seed = (seed + back + str::len(s)) % 1000003
+        set i += 1
+    }
+    dasu(str(seed))
+    return 0 :i32
+}

@@ -75,20 +75,18 @@ no reference counting, and no allocator of the compiler's own. Where a Mire
 version would need runtime machinery to reach the same numbers, that gap is a
 finding to record, not an excuse to rewrite the kernel until it passes.
 
-Measured December 19, 2026, with Rust 1.99.1 (`-C opt-level=3`), C
+Measured December 21, 2026, with Rust 1.99.1 (`-C opt-level=3`), C
 (`cc -O3 -march=native`), and Avenys 4.4.58 (`-O3`, `--cpu native`), best of seven
-runs. Output verification passed for **43 of 43 kernels** across all available
-legs immediately beforehand — including `map_collision`, `map_lookup`, `map_resize`
-and `string_concat`, which previously accumulated in `seed` instead of `acc` and
-have been corrected to match the Rust/C legs. Values are machine-specific; runs
-are not pinned to a CPU, and sub-25 ms results (`*`) are dominated by process
-startup. `RSS` is the peak resident set size of one run of each leg, measured
-inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
+runs. Output verification passed for **50 of 50 kernels** across all available
+legs immediately beforehand. Values are machine-specific; runs are not pinned to a
+CPU, and sub-25 ms results (`*`) are dominated by process startup. `RSS` is the
+peak resident set size of one run of each leg, measured inside the process, not
+`ru_maxrss` from a launcher (see *Memory* below).
 
-> **Advertencia (H2, pendiente de investigación):** `map_ops` (1.67× Rust /
-> 1.75× C) y `numeric_format` (4.88× Rust / 1.00× C) no reproducen los números
-> publicados anteriormente (1.24× / 1.28× y 0.57× C respectivamente). La
-> `map_ops` mejoró de 1.98× a 1.67× tras bypassar el wrapper Mire en las
+> **Advertencia (H2, pendiente de investigación):** `map_ops` (1.65x Rust /
+> 1.71x C) y `numeric_format` (4.56x Rust / 0.97x C) no reproducen los números
+> publicados anteriormente (1.24x / 1.28x y 0.57x C respectivamente). La
+> `map_ops` mejoró de 1.98x a 1.65x tras bypassar el wrapper Mire en las
 > llamadas a `map.get.i64`/`map.set.i64`/`str.concat.literal.i64` desde el
 > backend Rust (compilador avenys). El cuello restante es la allocación de
 > managed strings en `str::concat::literal::i64` (2M allocs en el bucle de
@@ -112,13 +110,13 @@ inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
 | `hash_mix` | easy | 19 ms | 2.2 MB | 19 ms | 1.8 MB | 25 ms | 3.7 MB | 1.32x | 1.32x |
 | `list_indexed_read` | easy | 14 ms | 2.2 MB | 13 ms | 1.8 MB | 14 ms | 3.8 MB | 1.00x | 1.08x |
 | `many_locals` | medium | 44 ms | 2.2 MB | 37 ms | 1.8 MB | 44 ms | 3.7 MB | 1.00x | 1.19x |
-| `map_collision` | medium | 125 ms | 2.4 MB | 134 ms | 2.0 MB | 249 ms | 3.9 MB | 1.99x | 1.86x |
+| `map_collision` | medium | 127 ms | 2.4 MB | 135 ms | 2.0 MB | 248 ms | 3.9 MB | 1.95x | 1.84x |
 | `map_growth` | hard | 8 ms | 4.2 MB | 7 ms | 3.2 MB | 14 ms | 7.0 MB | 1.75x | 2.00x |
 | `map_int_keys` | medium | 37 ms | 10.1 MB | 48 ms | 13.6 MB | 48 ms | 14.2 MB | 1.30x | 1.00x |
 | `map_iter` | medium | 4 ms | 3.2 MB | 4 ms | 2.5 MB | 7 ms | 4.5 MB | 1.75x | 1.75x |
-| `map_lookup` | medium | 109 ms | 2.6 MB | 133 ms | 2.1 MB | 223 ms | 4.0 MB | 2.05x | 1.68x |
+| `map_lookup` | medium | 110 ms | 2.7 MB | 135 ms | 2.1 MB | 224 ms | 4.0 MB | 2.04x | 1.66x |
 | `map_mixed` | hard | 6 ms | 2.4 MB | 6 ms | 1.9 MB | 14 ms | 5.8 MB | 2.33x | 2.33x |
-| `map_ops` | hard | 123 ms | 2.4 MB | 117 ms | 1.9 MB | 205 ms | 3.9 MB | 1.67x | 1.75x |
+| `map_ops` | hard | 124 ms | 2.4 MB | 119 ms | 1.9 MB | 204 ms | 3.9 MB | 1.65x | 1.71x |
 | `map_remove` | hard | 4 ms | 2.8 MB | 4 ms | 2.2 MB | 7 ms | 4.0 MB | 1.75x | 1.75x |
 | `map_resize` | medium | 7 ms | 4.2 MB | 8 ms | 3.1 MB | 14 ms | 6.9 MB | 2.00x | 1.75x |
 | `matrix_rowmajor` | medium | 22 ms | 2.3 MB | 5 ms | 1.9 MB | 22 ms | 3.9 MB | 1.00x | 4.40x |
@@ -145,6 +143,13 @@ inside the process, not `ru_maxrss` from a launcher (see *Memory* below).
 | `vec_strings` | hard | 4 ms | 3.2 MB | 4 ms | 2.5 MB | 9 ms | 5.9 MB | 2.25x | 2.25x |
 | `while_counter` | trivial | 47 ms | 2.2 MB | 38 ms | 1.8 MB | 44 ms | 3.7 MB | 0.94x | 1.16x |
 | `word_count` | medium | 2 ms | 2.2 MB | 72 ms | - MB | 3 ms | 3.7 MB | 1.50x | 0.04x |
+| `alloc_many_small` | medium | 9 ms | 2.2 MB | 8 ms | 1.8 MB | 13 ms | 3.7 MB | 1.44x | 1.62x |
+| `binary_tree_traversal` | medium | 6 ms | 9.8 MB | 7 ms | 17.0 MB | 35 ms | 34.2 MB | 5.83x | 5.00x |
+| `ffi_roundtrip` | easy | 2 ms | 2.2 MB | 5 ms | 1.8 MB | 20 ms | 3.7 MB | 10.00x | 4.00x |
+| `i64_to_str_1M` | medium | 30 ms | 2.2 MB | 141 ms | 1.9 MB | 136 ms | 3.9 MB | 4.53x | 0.96x |
+| `matrix_multiply_small` | hard | 261 ms | 2.3 MB | 285 ms | 2.0 MB | 556 ms | 3.9 MB | 2.13x | 1.95x |
+| `str_concat_chain` | medium | 504 ms | 2.2 MB | 594 ms | 1.8 MB | 1484 ms | 613.8 MB | 2.94x | 2.50x |
+| `string_build_large` | hard | 7 ms | 2.4 MB | 83 ms | 2.0 MB | 175 ms | 3.8 MB | 25.00x | 2.11x |
 
 The `noop` baseline for these columns is 2.0 MB for Mire, 2.2 MB for Rust, 1.8 MB for C.
 The loader, the stack and the binary's own text are part of every peak, so a
@@ -256,7 +261,15 @@ D. **CPU and codegen** (3): `call_overhead` (leaf function calls), `branch_predi
 (predictable vs random branches), `cache_locality` (sequential/strided/random
 access).
 
-Kernel count increased from 30 to 43 (43 verified, 0 with known issues).
+Kernel count increased from 30 to 50 (50 verified, 0 with known issues).
+
+E. **December 2026 additions** (7): `i64_to_str_1M` (integer↔string round trip),
+`str_concat_chain` (10-part string concatenation chain), `string_build_large`
+(progressive 100KB string build), `alloc_many_small` (1M small allocs/frees),
+`ffi_roundtrip` (10M libc `abs` calls through FFI), `binary_tree_traversal`
+(1M-node linked list traversal), `matrix_multiply_small` (100×100 × 1000
+iterations). These exercise string handling, allocation, FFI overhead, pointer
+chasing, and cache locality — paths not covered by the original suite.
 
 **Code layout is deterministic and cache-line aligned.** Functions are emitted
 with `align 32`, extern wrappers are written in sorted order, and `llc` aligns

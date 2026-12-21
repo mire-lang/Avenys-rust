@@ -1,0 +1,28 @@
+// B5: binary tree traversal. Difficulty: hard.
+// Builds a degenerate tree (linked list) of 1M nodes and traverses it
+// recursively. Measures pointer-chasing overhead and recursive call cost.
+extern fn rt_alloc: (size :i64) :ptr lib "c"
+
+pub fn list_sum: (node_ptr :i64) :i64 {
+    if node_ptr == 0 { return 0 }
+    set node = (node_ptr :ptr)
+    set val = node[0]
+    set next = node[1]
+    return val + list_sum(next)
+}
+
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set prev = 0 :i64 mut
+    set i = 0 :i64 mut
+    while i < 1000000 {
+        set node = rt_alloc(16) mut
+        set node[0] = i            // value = i
+        set node[1] = (prev :i64)  // next = previous node (ptr as i64)
+        set prev = (node :i64)     // store ptr as i64
+        set i += 1
+    }
+    set total = list_sum(prev)
+    dasu(str(total))
+    return 0 :i32
+}

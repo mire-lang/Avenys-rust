@@ -1,0 +1,58 @@
+// B6: matrix multiply small. Difficulty: medium.
+// Multiplies 100x100 matrices, 1000 iterations. Measures cache locality
+// and nested loop performance.
+pub fn main: () :i32 {
+    set seed = SEED_OPACA mut
+    set n = 100 :i64 mut
+    // Allocate three 100x100 matrices (row-major)
+    set a = rt_alloc(100 * 100 * 8) mut
+    set b = rt_alloc(100 * 100 * 8) mut
+    set c = rt_alloc(100 * 100 * 8) mut
+    // Initialize a and b
+    set i = 0 :i64 mut
+    while i < 100 {
+        set j = 0 :i64 mut
+        while j < 100 {
+            set a[(i * 100 + j)] = (i + j) % 97
+            set b[(i * 100 + j)] = (i * 2 + j) % 97
+            set c[(i * 100 + j)] = 0
+            set j += 1
+        }
+        set i += 1
+    }
+    // Multiply: c = a * b
+    set iter = 0 :i64 mut
+    while iter < 1000 {
+        set i = 0 :i64 mut
+        while i < 100 {
+            set j = 0 :i64 mut
+            while j < 100 {
+                set sum = 0 :i64 mut
+                set k = 0 :i64 mut
+                while k < 100 {
+                    set sum = sum + a[(i * 100 + k)] * b[(k * 100 + j)]
+                    set k += 1
+                }
+                set c[(i * 100 + j)] = sum
+                set j += 1
+            }
+            set i += 1
+        }
+        set iter += 1
+    }
+    // Checksum: sum of all elements in c
+    set acc = 0 :i64 mut
+    set i = 0 :i64 mut
+    while i < 100 {
+        set j = 0 :i64 mut
+        while j < 100 {
+            set acc = (acc + c[(i * 100 + j)]) % 1000003
+            set j += 1
+        }
+        set i += 1
+    }
+    dasu(str(acc))
+    return 0 :i32
+}
+
+extern fn rt_alloc: (size :i64) :ptr lib "c"
