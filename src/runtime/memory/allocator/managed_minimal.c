@@ -188,6 +188,7 @@ void rt_managed_free(char *value) {
 }
 
 void rt_managed_cleanup_all(void) {}
+void rt_runtime_mark_threaded(void) {}
 int rt_managed_is_managed(const char *value) { (void)value; return 0; }
 int rt_managed_contains(const char *value) { (void)value; return 0; }
 void rt_managed_register(char *value) { (void)value; }

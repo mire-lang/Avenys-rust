@@ -23,8 +23,21 @@ char *rt_string_copy(const char *value) {
 char *rt_string_concat(const char *left, const char *right) {
     if (left == NULL) left = "";
     if (right == NULL) right = "";
-    size_t llen = str_byte_len(left);
-    size_t rlen = str_byte_len(right);
+    // tcc does not inline str_byte_len, and this is the hot path of every
+    // concatenation: ask the managed test once per side and read the header
+    // directly when it answers yes.
+    size_t llen;
+    if (rt_managed_is_managed(left)) {
+        llen = ((MireManagedString *)(left - offsetof(MireManagedString, data)))->len;
+    } else {
+        llen = strlen(left);
+    }
+    size_t rlen;
+    if (rt_managed_is_managed(right)) {
+        rlen = ((MireManagedString *)(right - offsetof(MireManagedString, data)))->len;
+    } else {
+        rlen = strlen(right);
+    }
     char *out = rt_managed_alloc(llen + rlen);
     if (out == NULL) return rt_managed_from_slice("", 0);
     memcpy(out, left, llen);
@@ -155,7 +168,7 @@ char *rt_string_append_owned(char *value, const char *suffix) {
 char *rt_i64_to_string(int64_t value) {
     // Fast integer-to-string using two-digit lookup table to avoid division.
     // This is significantly faster than the division loop for small integers.
-    static const char digits[201] =
+    static const char digits_tbl[201] =
         "00010203040506070809"
         "10111213141516171819"
         "20212223242526272829"
@@ -190,38 +203,68 @@ char *rt_i64_to_string(int64_t value) {
         return rt_managed_from_slice(cache[value], cache_len[value]);
     }
 
-    char buf[21];
-    int n = 0;
     int neg = value < 0;
     // Negating INT64_MIN would overflow; convert through its unsigned
     // magnitude the same way rt_i128_to_string does.
     uint64_t u = neg ? (uint64_t)(-(value + 1)) + 1 : (uint64_t)value;
 
-    // Format two digits at a time
+    // The number of digits is known from the ranges of the decimal values.
+    // Sizing the block once lets the digits be written straight into it,
+    // without a stack buffer, a reversal and a second copy.
+    int digits;
+    if (u < 10ULL) digits = 1;
+    else if (u < 100ULL) digits = 2;
+    else if (u < 1000ULL) digits = 3;
+    else if (u < 10000ULL) digits = 4;
+    else if (u < 100000ULL) digits = 5;
+    else if (u < 1000000ULL) digits = 6;
+    else if (u < 10000000ULL) digits = 7;
+    else if (u < 100000000ULL) digits = 8;
+    else if (u < 1000000000ULL) digits = 9;
+    else if (u < 10000000000ULL) digits = 10;
+    else if (u < 100000000000ULL) digits = 11;
+    else if (u < 1000000000000ULL) digits = 12;
+    else if (u < 10000000000000ULL) digits = 13;
+    else if (u < 100000000000000ULL) digits = 14;
+    else if (u < 1000000000000000ULL) digits = 15;
+    else if (u < 10000000000000000ULL) digits = 16;
+    else if (u < 100000000000000000ULL) digits = 17;
+    else if (u < 1000000000000000000ULL) digits = 18;
+    else if (u < 10000000000000000000ULL) digits = 19;
+    else digits = 20;
+
+    size_t total = (size_t)digits + (size_t)neg;
+    char *out = rt_managed_alloc(total);
+    if (out == NULL) return rt_managed_from_slice("", 0);
+
+    char *end = out + total;
+    *end = '\0';
+    char *p = end;
     while (u >= 100) {
-        uint64_t q = u / 100;
-        uint64_t r = u % 100;
-        buf[n++] = digits[r * 2 + 1];
-        buf[n++] = digits[r * 2];
+        uint64_t q;
+        if (u <= 4294967295ULL) {
+            // floor(2^37 / 100) rounded up, exact for every 32-bit value.
+            // tcc turns `u / 100` into a 64-bit div instruction; the
+            // multiply and shift are a few cycles instead.
+            q = ((uint64_t)(uint32_t)u * 1374389535ULL) >> 37;
+        } else {
+            q = u / 100;
+        }
+        uint64_t r = u - q * 100;
+        p -= 2;
+        p[0] = digits_tbl[r * 2];
+        p[1] = digits_tbl[r * 2 + 1];
         u = q;
     }
-    // Handle remaining 1-2 digits
     if (u >= 10) {
-        buf[n++] = digits[u * 2 + 1];
-        buf[n++] = digits[u * 2];
+        p -= 2;
+        p[0] = digits_tbl[u * 2];
+        p[1] = digits_tbl[u * 2 + 1];
     } else {
-        buf[n++] = (char)('0' + (int)u);
+        *--p = (char)('0' + (int)u);
     }
-
-    if (neg) buf[n++] = '-';
-
-    // Reverse the buffer (digits were written least-significant first)
-    for (int i = 0; i < n / 2; i++) {
-        char tmp = buf[i];
-        buf[i] = buf[n - 1 - i];
-        buf[n - 1 - i] = tmp;
-    }
-    return rt_managed_from_slice(buf, (size_t)n);
+    if (neg) *--p = '-';
+    return out;
 }
 
 char *rt_bool_to_string(int64_t value) {
@@ -540,9 +583,37 @@ int64_t rt_string_to_i64(const char *value) {
     if (!value) return 0;
     // `strings::to::i64` documents atoll semantics: optional leading
     // whitespace, an optional sign, then digits until the first non-digit.
-    // strtoll has exactly those semantics and saturates on overflow instead of
-    // wrapping, which is safer than atoll's undefined behaviour.
-    return (int64_t)strtoll(value, NULL, 10);
+    // The digits are accumulated here instead of through strtoll, which has
+    // to probe the locale and the base of the number on every call. On
+    // overflow the answer saturates at the limits of i64, as strtoll does.
+    const char *p = value;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\v' || *p == '\f') p++;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') { p++; }
+    if (*p < '0' || *p > '9') return 0;
+
+    // INT64_MAX has 19 digits and INT64_MAX + 1 has the same cutoff with a
+    // last digit of 8. Spelling both out keeps a 64-bit division out of
+    // every parse; the cutoff is the first 18 digits of the limit.
+    uint64_t cutoff = 922337203685477580ULL;
+    unsigned last = neg ? 8U : 7U;
+    uint64_t acc = 0;
+    int overflow = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned digit = (unsigned)(*p - '0');
+        if (!overflow) {
+            if (acc > cutoff || (acc == cutoff && digit > last)) overflow = 1;
+            else acc = acc * 10 + digit;
+        }
+        p++;
+    }
+    if (overflow) return neg ? INT64_MIN : INT64_MAX;
+    if (neg) {
+        if (acc == (uint64_t)INT64_MAX + 1) return INT64_MIN;
+        return -(int64_t)acc;
+    }
+    return (int64_t)acc;
 }
 
 int64_t rt_f64_to_i64(double value) {

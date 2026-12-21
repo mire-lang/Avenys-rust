@@ -13,13 +13,16 @@ pub fn list_sum: (node_ptr :i64) :i64 {
 
 pub fn main: () :i32 {
     set seed = SEED_OPACA mut
+    set pool = rt_alloc(1000000 * 16) mut
+    set base = (pool :i64)
     set prev = 0 :i64 mut
     set i = 0 :i64 mut
     while i < 1000000 {
-        set node = rt_alloc(16) mut
-        set node[0] = i            // value = i
-        set node[1] = (prev :i64)  // next = previous node (ptr as i64)
-        set prev = (node :i64)     // store ptr as i64
+        set node = base + i * 16
+        set node_ptr = (node :ptr) mut
+        set node_ptr[0] = i            // value = i
+        set node_ptr[1] = prev         // next = previous node (ptr as i64)
+        set prev = node
         set i += 1
     }
     set total = list_sum(prev)

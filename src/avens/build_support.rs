@@ -1746,6 +1746,44 @@ mod runtime_source_tests {
     }
 
     #[test]
+    fn float_formatting_is_linked_when_float_strings_are_used() {
+        // rt_format_f64 and rt_format_f32 live in core/numeric_format.c.
+        // strings.c and output.c call them, so a build that formats a float
+        // must pull the module in through their dependency edges; a missing
+        // edge is the undefined reference the symbol failure reported.
+        for symbol in ["rt_format_f64", "rt_format_f32"] {
+            assert_eq!(
+                runtime_symbol_to_c_file(symbol),
+                Some("core/numeric_format.c"),
+                "{symbol} must select the numeric_format module"
+            );
+            let files = minimal_runtime_c_files(&HashSet::from([symbol.to_string()]));
+            assert!(
+                files.iter().any(|file| file == "core/numeric_format.c"),
+                "{symbol} must link core/numeric_format.c"
+            );
+        }
+        let via_strings =
+            minimal_runtime_c_files(&HashSet::from(["rt_f64_to_string".to_string()]));
+        assert!(via_strings.iter().any(|file| file == "core/strings.c"));
+        assert!(
+            via_strings
+                .iter()
+                .any(|file| file == "core/numeric_format.c"),
+            "strings.c formatting a float must pull numeric_format.c"
+        );
+        let via_output =
+            minimal_runtime_c_files(&HashSet::from(["rt_io_write_f64".to_string()]));
+        assert!(via_output.iter().any(|file| file == "std/output/output.c"));
+        assert!(
+            via_output
+                .iter()
+                .any(|file| file == "core/numeric_format.c"),
+            "output.c formatting a float must pull numeric_format.c"
+        );
+    }
+
+    #[test]
     fn runtime_symbol_providers_use_the_runtime_module_layout() {
         assert_eq!(
             runtime_symbol_to_c_file("rt_i64_to_string"),
@@ -1809,6 +1847,7 @@ mod runtime_source_tests {
 
         for expected in [
             "core/strings.c",
+            "core/numeric_format.c",
             "core/time.c",
             "core/machine.c",
             "core/font.c",

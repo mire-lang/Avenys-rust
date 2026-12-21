@@ -1,0 +1,27 @@
+// M11: map with integer keys. Difficulty: medium.
+// Inserts 100000 scalar integer keys and looks them up again, measuring the
+// scalar-key dictionary path without string formatting or string hashing.
+// The public map module only exposes string keys, so the kernel reaches the
+// runtime dictionary's scalar-key entry points directly (key_kind = 1).
+extern fn rt_dict_set_i64: (dict :ptr, key_kind :i64, value_kind :i64, key_i64 :i64, key_ptr :ptr, value :i64) :ptr lib "c"
+extern fn rt_dict_get_i64: (dict :ptr, key_kind :i64, key_i64 :i64, key_ptr :ptr, default_value :i64) :i64 lib "c"
+extern fn rt_dict_free: (dict :ptr) lib "c"
+
+pub fn main: () :i32 {
+    set nullp = (0 :ptr)
+    set m = (0 :ptr) mut
+    set i = 0 :i64 mut
+    while i < 100000 {
+        set m = rt_dict_set_i64(m, 1, 1, i, nullp, i * 13 + 17)
+        set i += 1
+    }
+    set acc = 0 :i64 mut
+    set i = 0 :i64 mut
+    while i < 100000 {
+        set acc = (acc + rt_dict_get_i64(m, 1, i, nullp, 0)) % 1000003
+        set i += 1
+    }
+    dasu(str(acc))
+    rt_dict_free(m)
+    return 0 :i32
+}

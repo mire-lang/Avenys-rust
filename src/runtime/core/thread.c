@@ -36,12 +36,16 @@ static void *closure_thread_start(void *arg) {
     return (void *)result;
 }
 
+// The allocator stops taking its lock once a program can have more than one
+// thread. Marking it before pthread_create keeps the allocation that hands
+// the closure to the new thread safe as well.
 int64_t rt_thread_spawn_closure(void *fn_ptr, void *env_ptr) {
     void **closure = (void **)rt_malloc((int64_t)(sizeof(void *) * 2));
     if (!closure) return -1;
     closure[0] = fn_ptr;
     closure[1] = env_ptr;
     pthread_t tid;
+    rt_runtime_mark_threaded();
     if (pthread_create(&tid, NULL, closure_thread_start, closure) != 0) {
         free(closure);
         return -1;

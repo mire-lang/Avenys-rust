@@ -117,6 +117,7 @@ char *rt_managed_printf_i64(const char *fmt, long long value);
 char *rt_managed_printf_f64(const char *fmt, double value);
 void  rt_managed_free(char *value);           // decrements refcount, frees when 0
 void  rt_managed_cleanup_all(void);           // releases the entire arena
+void  rt_runtime_mark_threaded(void);         // stops the allocator skipping its lock
 int   rt_managed_is_managed(const char *value);
 size_t rt_managed_len(const char *value);
 int   rt_managed_contains(const char *data_ptr);

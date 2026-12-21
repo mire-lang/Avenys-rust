@@ -25,12 +25,24 @@
 
 #if defined(__wasm__)
 
+static int runtime_has_threads = 0;
 static void allocator_lock_take(void) {}
 static void allocator_lock_give(void) {}
+void rt_runtime_mark_threaded(void) {}
 
 #else
 
 static pthread_mutex_t allocator_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// A program that has not started a thread has the one thread it was given:
+// taking and releasing the lock on every string is pure overhead there. The
+// flag is raised before the first thread is created, so a thread can never
+// run beside the one that raised it without the lock. The value is written
+// before pthread_create, which supplies the barrier that makes it visible to
+// the new thread.
+static volatile int runtime_has_threads = 0;
+
+void rt_runtime_mark_threaded(void) { runtime_has_threads = 1; }
 
 static void allocator_lock_take(void) { pthread_mutex_lock(&allocator_lock); }
 static void allocator_lock_give(void) { pthread_mutex_unlock(&allocator_lock); }
@@ -180,11 +192,13 @@ int rt_managed_is_managed(const char *data_ptr) {
     size_t data_offset = offsetof(MireManagedString, data);
     if (offset < data_offset) return 0;
     size_t header_offset = offset - data_offset;
-    // The header of the block has to be inside the arena.
+    // The header of the block has to be inside the arena and at the start of
+    // a sixteen-byte block; read it directly instead of calling out through
+    // rt_string_header(), which is a real call under tcc.
     if (header_offset + sizeof(MireManagedString) > arena_pos) return 0;
-    // The blocks of the arena are laid out in multiples of sixteen bytes.
     if (header_offset % 16 != 0) return 0;
-    const MireManagedString *hdr = rt_string_header(data_ptr);
+    const MireManagedString *hdr =
+        (const MireManagedString *)(arena_base + header_offset);
     if (hdr->magic != MIRE_STR_MAGIC) return 0;
     if ((hdr->flags & MIRE_STR_MANAGED) == 0) return 0;
     if (hdr->len > hdr->cap) return 0;
@@ -272,28 +286,34 @@ char *rt_strdup_raw_n(const char *src, size_t len) {
 
 // ── Arena allocation with size-class free lists ────────────────────────
 
-// The allocation itself, with the lock of the allocator held.
-static char *managed_alloc_locked(size_t len) {
+// The allocation itself. tcc does not inline helpers and every call costs
+// real instructions on the string path, so the body lives in the public
+// function instead of behind a `managed_alloc_locked` frame.
+char *rt_managed_alloc(size_t len) {
+    int locked = runtime_has_threads;
+    if (locked) allocator_lock_take();
+
     // This function is compiled by tcc, which does not inline the `static
-    // inline` helpers below: every one of them became a real call on the
+    // inline` helpers: every one of them became a real call on the
     // numeric_format path (two million round trips). The growth-cap loop,
     // size-class index and free-list pop are written out here so an
-    // allocation stays a single call from the caller.
+    // allocation stays one function.
     //
     // The growth of the capacity has to notice that it does not fit. The
     // count arrives as an unsigned number, and a length that was negative
     // became the largest number there is: the loop grew the capacity until
     // it wrapped around to zero, and the program hung in it.
+    char *out = NULL;
     size_t cap = 16;
     while (cap < len) {
         size_t next = cap + (cap >> 1);
-        if (next <= cap) return NULL; // the size does not fit
+        if (next <= cap) goto done; // the size does not fit
         cap = next;
     }
     size_t total = sizeof(MireManagedString) + cap + 1;
-    if (total < cap) return NULL; // the size does not fit
+    if (total < cap) goto done; // the size does not fit
     total = (total + 15) & ~(size_t)15;
-    if (total < cap + 16) return NULL; // the alignment wrapped around
+    if (total < cap + 16) goto done; // the alignment wrapped around
 
     int idx;
     if (total <= 32) {
@@ -339,11 +359,12 @@ static char *managed_alloc_locked(size_t len) {
         mem_alloc_bytes += total;
         mem_current_bytes += total;
         if (mem_current_bytes > mem_peak_bytes) mem_peak_bytes = mem_current_bytes;
-        return header->data;
+        out = header->data;
+        goto done;
     }
 
-    if (!arena_base && !arena_ensure_initialized()) return NULL;
-    if (arena_pos + total > arena_cap) return NULL;
+    if (!arena_base && !arena_ensure_initialized()) goto done;
+    if (arena_pos + total > arena_cap) goto done;
     MireManagedString *header = (MireManagedString *)(arena_base + arena_pos);
     arena_pos += total;
     header->len = len;
@@ -358,16 +379,10 @@ static char *managed_alloc_locked(size_t len) {
     mem_alloc_bytes += total;
     mem_current_bytes += total;
     if (mem_current_bytes > mem_peak_bytes) mem_peak_bytes = mem_current_bytes;
+    out = header->data;
 
-    return header->data;
-}
-
-// The allocation, with the lock of the allocator held while the block is
-// taken and released.
-char *rt_managed_alloc(size_t len) {
-    allocator_lock_take();
-    char *out = managed_alloc_locked(len);
-    allocator_lock_give();
+done:
+    if (locked) allocator_lock_give();
     return out;
 }
 
@@ -385,7 +400,25 @@ char *rt_managed_from_cstr(const char *src) {
 
 char *rt_managed_ensure_managed(char *ptr) {
     if (ptr == NULL) return rt_managed_from_slice("", 0);
-    if (rt_managed_contains(ptr)) return ptr;
+    // The fast path is a managed string, which is what every runtime
+    // function that returns a string just handed over. The shape test is
+    // written out here because every string-returning call reaches it, and a
+    // call to rt_managed_is_managed is another tcc frame on that path.
+    if (arena_base && ptr >= arena_base) {
+        size_t offset = (size_t)(ptr - arena_base);
+        if (offset >= offsetof(MireManagedString, data)) {
+            size_t header_offset = offset - offsetof(MireManagedString, data);
+            if (header_offset % 16 == 0
+                && header_offset + sizeof(MireManagedString) <= arena_pos) {
+                const MireManagedString *hdr =
+                    (const MireManagedString *)(arena_base + header_offset);
+                if (hdr->magic == MIRE_STR_MAGIC
+                    && (hdr->flags & MIRE_STR_MANAGED) != 0
+                    && hdr->len <= hdr->cap)
+                    return ptr;
+            }
+        }
+    }
     return rt_managed_from_cstr(ptr);
 }
 
@@ -424,35 +457,39 @@ void rt_managed_retain(char *data_ptr) {
     // reference to the same string at the same time counted one reference
     // twice, and the string was released while the other thread still had
     // it.
-    allocator_lock_take();
+    int locked = runtime_has_threads;
+    if (locked) allocator_lock_take();
     if (rt_managed_is_managed(data_ptr)) {
-        MireManagedString *hdr = rt_string_header(data_ptr);
+        MireManagedString *hdr = (MireManagedString *)(data_ptr - offsetof(MireManagedString, data));
         if (hdr->refs > 0) {
             hdr->refs++;
         }
     }
-    allocator_lock_give();
+    if (locked) allocator_lock_give();
 }
 
-// The release of a string, with the lock of the allocator held.
-static void managed_free_locked(char *value) {
-    // Flattened for the same reason as rt_managed_alloc: tcc turns every
-    // `static inline` helper into a real call. A drop to zero refs is the
-    // common case for the temporary strings numeric_format creates, so the
-    // managed check, size class and free-list push are written out here.
-    if (!value || !arena_base) return;
-    if (value < arena_base) return;
+// The release of a string. Flattened for the same reason as
+// rt_managed_alloc: tcc turns every `static inline` helper and static
+// function call into real instructions. A drop to zero refs is the common
+// case for the temporary strings numeric_format creates, so the managed
+// check, size class and free-list push are written out here.
+void rt_managed_free(char *value) {
+    int locked = runtime_has_threads;
+    if (locked) allocator_lock_take();
+
+    if (!value || !arena_base) goto done;
+    if (value < arena_base) goto done;
     size_t offset = (size_t)(value - arena_base);
-    if (offset < offsetof(MireManagedString, data) || offset >= arena_pos) return;
+    if (offset < offsetof(MireManagedString, data) || offset >= arena_pos) goto done;
     MireManagedString *hdr = (MireManagedString *)(value - offsetof(MireManagedString, data));
     // The mark of the allocator: a pointer into the middle of a string has
     // no header in front of it, and the release must not touch the bytes of
     // the string as if they were a reference count.
-    if (hdr->magic != MIRE_STR_MAGIC) return;
-    if (!(hdr->flags & MIRE_STR_MANAGED)) return;
-    if (hdr->refs <= 0) return;
+    if (hdr->magic != MIRE_STR_MAGIC) goto done;
+    if (!(hdr->flags & MIRE_STR_MANAGED)) goto done;
+    if (hdr->refs <= 0) goto done;
     hdr->refs--;
-    if (hdr->refs != 0) return;
+    if (hdr->refs != 0) goto done;
 
     // Add to free list for reuse.
     size_t total = sizeof(MireManagedString) + hdr->cap + 1;
@@ -478,16 +515,13 @@ static void managed_free_locked(char *value) {
     mem_free_bytes += total;
     if (mem_current_bytes >= 0 && (uint64_t)mem_current_bytes >= total)
         mem_current_bytes -= (int64_t)total;
-}
 
-void rt_managed_free(char *value) {
-    allocator_lock_take();
-    managed_free_locked(value);
-    allocator_lock_give();
+done:
+    if (locked) allocator_lock_give();
 }
 
 void rt_managed_cleanup_all(void) {
-    allocator_lock_take();
+    if (runtime_has_threads) allocator_lock_take();
     if (arena_base) {
         arena_release(arena_base, ARENA_MAX_SIZE);
         arena_base = NULL;
@@ -497,7 +531,7 @@ void rt_managed_cleanup_all(void) {
     for (int i = 0; i < NUM_SIZE_CLASSES; i++) {
         free_lists[i] = NULL;
     }
-    allocator_lock_give();
+    if (runtime_has_threads) allocator_lock_give();
 }
 
 // ── Memory statistics ────────────────────────────────────────────────────

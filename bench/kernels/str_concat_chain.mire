@@ -10,7 +10,8 @@ pub fn main: () :i32 {
         set s = "" mut
         set j = 0 :i64 mut
         while j < 10 {
-            set s = str::concat(s str::concat::literal::i64("part" j))
+            set part = str::concat::literal::i64("part" j)
+            set s = str::concat(s part)
             set j += 1
         }
         set seed = (seed + str::len(s)) % 1000003
