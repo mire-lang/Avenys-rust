@@ -1000,7 +1000,13 @@ fn compile_file_inner(
     let final_ir = if matches!(options.opt_level, OptLevel::O0) {
         ir
     } else {
-        optimize_ir(&ir, options.opt_level, source_filename)?
+        optimize_ir(
+            &ir,
+            options.opt_level,
+            source_filename,
+            options.c_defs.target.as_deref(),
+            options.c_defs.cpu.as_deref(),
+        )?
     };
     let phase_llvm = build_start.elapsed().as_millis() as u64;
     progress_phase(

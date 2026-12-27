@@ -45,7 +45,24 @@ fn apply_size_attribute(ir: &str, attribute: &str) -> String {
     out
 }
 
-pub(super) fn optimize_ir(ir: &str, opt_level: OptLevel, source_filename: &str) -> Result<String> {
+fn optimizer_target_args(target: Option<&str>, cpu: Option<&str>) -> Vec<String> {
+    let mut args = Vec::with_capacity(4);
+    if let Some(target) = target {
+        args.extend(["--mtriple".to_string(), target.to_string()]);
+    }
+    if let Some(cpu) = cpu {
+        args.extend(["--mcpu".to_string(), cpu.to_string()]);
+    }
+    args
+}
+
+pub(super) fn optimize_ir(
+    ir: &str,
+    opt_level: OptLevel,
+    source_filename: &str,
+    target: Option<&str>,
+    cpu: Option<&str>,
+) -> Result<String> {
     let ir = match opt_level.size_attribute() {
         Some(attribute) => apply_size_attribute(ir, attribute),
         None => ir.to_string(),
@@ -54,6 +71,7 @@ pub(super) fn optimize_ir(ir: &str, opt_level: OptLevel, source_filename: &str) 
     command
         .arg("-S")
         .arg(opt_level.as_opt_flag())
+        .args(optimizer_target_args(target, cpu))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut child = command.spawn().map_err(|err| {
@@ -1065,4 +1083,27 @@ pub(super) fn llvm_version() -> Result<String> {
         }));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod optimizer_target_tests {
+    use super::optimizer_target_args;
+
+    #[test]
+    fn optimizer_receives_the_selected_target_and_cpu() {
+        assert_eq!(
+            optimizer_target_args(Some("aarch64-unknown-linux-gnu"), Some("neoverse-n1")),
+            [
+                "--mtriple",
+                "aarch64-unknown-linux-gnu",
+                "--mcpu",
+                "neoverse-n1"
+            ]
+        );
+    }
+
+    #[test]
+    fn generic_optimizer_keeps_the_portable_default() {
+        assert!(optimizer_target_args(None, None).is_empty());
+    }
 }
