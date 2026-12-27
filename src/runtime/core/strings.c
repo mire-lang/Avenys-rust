@@ -155,6 +155,8 @@ char *rt_string_append_owned(char *value, const char *suffix) {
     if (suffix == NULL) return value;
     size_t vlen = str_byte_len(value);
     size_t slen = str_byte_len(suffix);
+    if (slen > SIZE_MAX - vlen) return rt_managed_from_slice("", 0);
+    if (rt_managed_try_append_owned(value, suffix, slen)) return value;
     char *result = rt_managed_alloc(vlen + slen);
     if (result == NULL) {
         return rt_string_concat(value, suffix);

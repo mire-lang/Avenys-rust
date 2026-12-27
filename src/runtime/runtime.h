@@ -142,6 +142,7 @@ void rt_mem_reset_stats(void);
 // Prints memory statistics to stdout (called via atexit on program exit).
 void rt_print_mem_stats(void);
 void  rt_managed_retain(char *data_ptr);      // increments refcount
+int64_t rt_managed_try_append_owned(char *value, const char *suffix, size_t suffix_len);
 
 // Raw strings use the PAL allocator and must be released with pal_free().
 char *rt_strdup_raw(const char *src);

@@ -1,6 +1,8 @@
 // Rebinding across managed allocator size-class boundaries must not reuse a
 // smaller free block for a larger string.
 load kioto::strings
+load mire::str
+extern fn rt_mem_alloc_count: () :i64 lib "c"
 
 @[test]
 pub fn managed_string_growth_crosses_capacity_classes: () :bool {
@@ -15,4 +17,17 @@ pub fn managed_string_growth_crosses_capacity_classes: () :bool {
     if strings::char::at(value 4095) != 120 { return false }
     if strings::char::at(value 8191) != 120 { return false }
     return true
+}
+
+@[test]
+pub fn owned_string_append_preserves_bytes: () :bool {
+    set value = str::concat("mire" "-") mut
+    set alloc_before = rt_mem_alloc_count()
+    set value = str::push::str(value "managed")
+    set alloc_after_reuse = rt_mem_alloc_count()
+    set value = str::push::str(value "-append")
+    return strings::len(value) == 19
+        && strings::substr(value 0 19) == "mire-managed-append"
+        && alloc_after_reuse == alloc_before
+        && rt_mem_alloc_count() > alloc_after_reuse
 }

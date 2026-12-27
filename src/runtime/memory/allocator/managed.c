@@ -394,6 +394,37 @@ char *rt_managed_from_slice(const char *src, size_t len) {
     return out;
 }
 
+// Reuse spare capacity when a string has exactly one owner. The reference
+// count check and append share the allocator lock once the runtime has
+// started threads, so a concurrent retain cannot turn this into mutation of
+// a shared string.
+int64_t rt_managed_try_append_owned(char *value, const char *suffix, size_t suffix_len) {
+    if (!value) return 0;
+    int locked = runtime_has_threads;
+    if (locked) allocator_lock_take();
+
+    int64_t appended = 0;
+    if (rt_managed_is_managed(value)) {
+        MireManagedString *header =
+            (MireManagedString *)(value - offsetof(MireManagedString, data));
+        if (header->refs == 1 && suffix_len <= header->cap - header->len) {
+            size_t new_len = header->len + suffix_len;
+            if (suffix_len > 0) memmove(value + header->len, suffix, suffix_len);
+            header->len = new_len;
+            header->utf8_cp = 0;
+            header->flags &= ~MIRE_STR_UTF8_KNOWN;
+            value[new_len] = '\0';
+            // The Mire caller releases the consumed argument after assigning
+            // the returned owner. Keep one reference for that returned value.
+            header->refs++;
+            appended = 1;
+        }
+    }
+
+    if (locked) allocator_lock_give();
+    return appended;
+}
+
 char *rt_managed_from_cstr(const char *src) {
     return rt_managed_from_slice(src, strlen(src));
 }
