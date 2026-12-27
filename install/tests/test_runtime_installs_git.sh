@@ -58,6 +58,11 @@ for selected_manager in apt-get pacman dnf zypper; do
         cat "$INSTALL_LOG" >&2
         exit 1
     fi
+    if ! grep -qE '(^|[[:space:]])llvm([[:space:]]|$)' "$INSTALL_LOG"; then
+        printf 'runtime dependencies for %s did not include LLVM tools\n' "$selected_manager" >&2
+        cat "$INSTALL_LOG" >&2
+        exit 1
+    fi
 done
 
-echo "runtime installer includes git and C headers for apt, pacman, dnf, and zypper"
+echo "runtime installer includes git, C headers, and LLVM tools for apt, pacman, dnf, and zypper"

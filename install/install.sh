@@ -7,7 +7,7 @@ set -euo pipefail
 # ============================================================
 #
 # QUICK INSTALLS (latest working versions):
-#   Quick install (mire + owl + kioto):
+#   Quick install (mire + owl + kioto + ilogical):
 #   curl -fsSL https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/install.sh | bash -s -- --mireup
 #
 #   Install mire compiler only:
@@ -79,10 +79,16 @@ set -euo pipefail
 DEFAULT_MIRE_VERSION="v4.4.44"
 DEFAULT_OWL_VERSION="v1.6.12"
 DEFAULT_KIOTO_VERSION="Kioto-V3.0.0"
+DEFAULT_OWL_SOURCE_REF="fix/owl-dependency-resolve-segfault"
+DEFAULT_MIRE_LIB_REF="feature/pal-handle-table"
+DEFAULT_ILOGICAL_REF="fix/platform-layer-in-mire"
 
 MIRE_VERSION="${MIRE_VERSION:-$DEFAULT_MIRE_VERSION}"
 OWL_VERSION="${OWL_VERSION:-$DEFAULT_OWL_VERSION}"
 KIOTO_VERSION="${KIOTO_VERSION:-$DEFAULT_KIOTO_VERSION}"
+OWL_SOURCE_REF="${OWL_SOURCE_REF:-$DEFAULT_OWL_SOURCE_REF}"
+MIRE_LIB_REF="${MIRE_LIB_REF:-$DEFAULT_MIRE_LIB_REF}"
+ILOGICAL_REF="${ILOGICAL_REF:-$DEFAULT_ILOGICAL_REF}"
 
 SCRIPT_URL="${MIRE_INSTALL_SCRIPT_URL:-https://raw.githubusercontent.com/mire-lang/Avenys-rust/main/install/install.sh}"
 
@@ -188,13 +194,14 @@ Usage:
   install.sh [options]
 
 Options:
-  --mireup              Quick default install (mire + owl + kioto)
+  --mireup              Quick default install (mire + owl + kioto + ilogical)
   --interactive         Interactive menu to select components
   --from-source         Build everything from source
   --compiler            Install Mire compiler
   --owl                 Install Owl package manager
   --kioto               Install Kioto library
   --mire                Install Mire standard library
+  --ilogical            Install Ilogical standard library
   --sdl                 Install SDL library
   --sqlite              Install SQLite library
   --wasm                Install WASM library
@@ -206,6 +213,9 @@ Environment Variables:
   MIRE_VERSION=vX.Y.Z   Specific mire version to install (default: v4.4.44)
   OWL_VERSION=vX.Y.Z    Specific owl version to install (default: v1.6.12)
   KIOTO_VERSION=branch  Specific kioto branch/tag (default: Kioto-V3.0.0)
+  OWL_SOURCE_REF=branch Owl source branch for --from-source
+  MIRE_LIB_REF=branch   Mire library source branch
+  ILOGICAL_REF=branch   Ilogical source branch
 
 Examples:
   # Quick install (mire + owl + kioto) - latest versions
@@ -232,6 +242,7 @@ INSTALL_COMPILER=0
 INSTALL_OWL=0
 INSTALL_KIOTO=0
 INSTALL_MIRE=0
+INSTALL_ILOGICAL=0
 INSTALL_SDL=0
 INSTALL_SQLITE=0
 INSTALL_WASM=0
@@ -240,13 +251,14 @@ NO_PROFILE="${NO_PROFILE:-0}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --mireup) MIREUP=1; INSTALL_COMPILER=1; INSTALL_OWL=1; INSTALL_KIOTO=1; shift ;;
+        --mireup) MIREUP=1; INSTALL_COMPILER=1; INSTALL_OWL=1; INSTALL_KIOTO=1; INSTALL_MIRE=1; INSTALL_ILOGICAL=1; shift ;;
         --interactive) INTERACTIVE=1; shift ;;
         --from-source) FROM_SOURCE=1; shift ;;
         --compiler) INSTALL_COMPILER=1; shift ;;
         --owl) INSTALL_OWL=1; shift ;;
         --kioto) INSTALL_KIOTO=1; shift ;;
         --mire) INSTALL_MIRE=1; shift ;;
+        --ilogical) INSTALL_ILOGICAL=1; shift ;;
         --sdl) INSTALL_SDL=1; shift ;;
         --sqlite) INSTALL_SQLITE=1; shift ;;
         --wasm) INSTALL_WASM=1; shift ;;
@@ -289,6 +301,7 @@ if [ "$INTERACTIVE" = "1" ]; then
     printf "  5) SDL (library)\n"
     printf "  6) SQLite (library)\n"
     printf "  7) WASM (library)\n"
+    printf "  8) Ilogical standard library\n"
     printf "\n"
     printf "Enter numbers (e.g. 1 2 3 or 1,2,3): "
     if ! exec 3</dev/tty 2>/dev/null; then
@@ -306,6 +319,7 @@ if [ "$INTERACTIVE" = "1" ]; then
     INSTALL_OWL=0
     INSTALL_KIOTO=0
     INSTALL_MIRE=0
+    INSTALL_ILOGICAL=0
     INSTALL_SDL=0
     INSTALL_SQLITE=0
     INSTALL_WASM=0
@@ -318,6 +332,7 @@ if [ "$INTERACTIVE" = "1" ]; then
             5) INSTALL_SDL=1 ;;
             6) INSTALL_SQLITE=1 ;;
             7) INSTALL_WASM=1 ;;
+            8) INSTALL_ILOGICAL=1 ;;
         esac
     done
     printf "\n"
@@ -367,7 +382,7 @@ install_deps() {
                 ;;
             runtime)
                 $SUDO apt-get install -y -qq \
-                    git libc6-dev libsodium23 libzstd-dev libarchive-dev zlib1g-dev tcc libtcc-dev libsqlite3-dev
+                    git libc6-dev llvm libsodium23 libzstd-dev libarchive-dev zlib1g-dev tcc libtcc-dev libsqlite3-dev
                 ;;
         esac
     elif command -v pacman >/dev/null 2>&1; then
@@ -377,7 +392,7 @@ install_deps() {
                     libsodium zlib zstd libarchive tcc patchelf
                 ;;
             runtime)
-                $SUDO pacman -S --needed --noconfirm git glibc libsodium zlib zstd libarchive tcc sqlite
+                $SUDO pacman -S --needed --noconfirm git glibc llvm libsodium zlib zstd libarchive tcc sqlite
                 ;;
         esac
     elif command -v dnf >/dev/null 2>&1; then
@@ -403,7 +418,7 @@ install_deps() {
                 fi
                 ;;
             runtime)
-                $SUDO dnf install -y git glibc-devel zlib zstd libarchive sqlite 2>/dev/null || true
+                $SUDO dnf install -y git glibc-devel llvm zlib zstd libarchive sqlite 2>/dev/null || true
                 # Install tcc from source if not available
                 if ! command -v tcc >/dev/null 2>&1; then
                     start_spinner "Installing tcc from source"
@@ -426,7 +441,7 @@ install_deps() {
                     libarchive-devel patchelf
                 ;;
             runtime)
-                $SUDO zypper install -y git glibc-devel libsodium zlib zstd libarchive tcc sqlite
+                $SUDO zypper install -y git glibc-devel llvm libsodium zlib zstd libarchive tcc sqlite
                 ;;
         esac
     fi
@@ -440,6 +455,32 @@ install_rust() {
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         export PATH="$HOME/.cargo/bin:$PATH"
         stop_spinner 0 "Rust toolchain installed"
+    fi
+}
+
+# Expose versioned LLVM binaries in the install prefix when a distro does not
+# provide unversioned `opt` and `llc` commands. Mire invokes both tools by name
+# when it compiles programs, so finding only `opt-23` is not sufficient.
+ensure_llvm_tools() {
+    local tool root candidate missing=""
+    mkdir -p "$BIN_DIR"
+    for tool in opt llc; do
+        if command -v "$tool" >/dev/null 2>&1; then
+            continue
+        fi
+        candidate=""
+        for root in "$@"; do
+            if [ -x "$root/$tool" ]; then candidate="$root/$tool"; fi
+        done
+        if [ -n "$candidate" ]; then
+            ln -sfn "$candidate" "$BIN_DIR/$tool"
+        else
+            missing="$missing $tool"
+        fi
+    done
+    if [ -n "$missing" ]; then
+        log_error "LLVM tools not found:$missing (install the llvm package)"
+        return 1
     fi
 }
 
@@ -460,22 +501,20 @@ configure_mor_registry() {
     # the commit that carries it, so an offline install gets the same tree the
     # published index describes.
     if ! curl -fsSL "$index_url" -o "$mor_dir/index.toml"; then
-        cat > "$mor_dir/index.toml" << 'EOF'
+        cat > "$mor_dir/index.toml" << EOF
 [[packages]]
 name = "mire"
 version = "2.1.5-beta"
 method = "clone"
 repo = "mire-lang/mire-lib"
-ref = "feature/pal-handle-table"
-commit = "094394cabd0558d53013a0c2036c6a2ed0d9c5e8"
+ref = "$MIRE_LIB_REF"
 
 [[packages]]
 name = "kioto"
 version = "3.1.1"
 method = "clone"
 repo = "mire-lang/Kioto"
-ref = "Kioto-V3.0.0"
-commit = "c7675c666393bd0dbf88c9a2d2d29955077b6e62"
+ref = "$KIOTO_VERSION"
 
 [[packages]]
 name = "sdl"
@@ -503,11 +542,10 @@ commit = "7c9777e42f245e62ac58d79744ce85bbaa80d942"
 
 [[packages]]
 name = "ilogical"
-version = "0.1.1"
+version = "0.2.0"
 method = "clone"
 repo = "mire-lang/ilogical"
-ref = "fix/platform-layer-in-mire"
-commit = "e4ef5b6884491eb3d2cb14a7e4a7783f992b12a7"
+ref = "$ILOGICAL_REF"
 EOF
     fi
     curl -fsSL "$meta_url" -o "$mor_dir/registry.json" 2>/dev/null || true
@@ -738,6 +776,9 @@ install_libraries_via_owl() {
     if [ "$INSTALL_MIRE" = "1" ] || [ "$MIREUP" = "1" ]; then
         install_via_owl mire || install_libraries_direct mire
     fi
+    if [ "$INSTALL_ILOGICAL" = "1" ] || [ "$MIREUP" = "1" ]; then
+        install_via_owl ilogical || install_libraries_direct ilogical
+    fi
 }
 
 # Function to install libraries directly (fallback)
@@ -748,7 +789,8 @@ install_libraries_direct() {
     for lib in "$@"; do
         case "$lib" in
             kioto) url="https://github.com/mire-lang/Kioto/archive/refs/heads/${KIOTO_VERSION}.tar.gz" ;;
-            mire) url="https://github.com/mire-lang/mire-lib/archive/refs/heads/feature/pal-handle-table.tar.gz" ;;
+            mire) url="https://github.com/mire-lang/mire-lib/archive/refs/heads/${MIRE_LIB_REF}.tar.gz" ;;
+            ilogical) url="https://github.com/mire-lang/ilogical/archive/refs/heads/${ILOGICAL_REF}.tar.gz" ;;
             *) log_warn "No direct source fallback is configured for $lib"; failed=1; continue ;;
         esac
         destination="$OWL_HOME/libs/$lib"
@@ -802,6 +844,7 @@ if [ "$FROM_SOURCE" = "1" ]; then
     printf "%s%s%s\n" "${BOLD}${YELLOW}=== Building from source ===${NC}" "" ""
     printf "\n"
     install_deps "build"
+    ensure_llvm_tools /usr/lib/llvm-*/bin /usr/lib64/llvm-*/bin
     install_rust
     
     TMPDIR_SRC=$(mktemp -d)
@@ -809,20 +852,24 @@ if [ "$FROM_SOURCE" = "1" ]; then
     
     printf "Cloning repositories...\n"
     start_spinner "Cloning Avenys-rust"
-    git clone --depth 1 https://github.com/mire-lang/Avenys-rust avenys 2>/dev/null || true
+    git clone --depth 1 --branch main https://github.com/mire-lang/Avenys-rust avenys
     stop_spinner 0 "Cloned Avenys-rust"
     
     start_spinner "Cloning owl"
-    git clone --depth 1 https://github.com/mire-lang/owl owl 2>/dev/null || true
+    git clone --depth 1 --branch "$OWL_SOURCE_REF" https://github.com/mire-lang/owl owl
     stop_spinner 0 "Cloned owl"
     
     start_spinner "Cloning Kioto"
-    git clone --depth 1 https://github.com/mire-lang/Kioto kioto 2>/dev/null || true
+    git clone --depth 1 --branch "$KIOTO_VERSION" https://github.com/mire-lang/Kioto kioto
     stop_spinner 0 "Cloned Kioto"
     
     start_spinner "Cloning mire-lib"
-    git clone --depth 1 https://github.com/mire-lang/mire-lib mire-lib 2>/dev/null || true
+    git clone --depth 1 --branch "$MIRE_LIB_REF" https://github.com/mire-lang/mire-lib mire
     stop_spinner 0 "Cloned mire-lib"
+
+    start_spinner "Cloning ilogical"
+    git clone --depth 1 --branch "$ILOGICAL_REF" https://github.com/mire-lang/ilogical ilogical
+    stop_spinner 0 "Cloned ilogical"
     
     if [ -d avenys ]; then
         printf "\n"
@@ -848,6 +895,7 @@ if [ "$FROM_SOURCE" = "1" ]; then
             chmod +x "$BIN_DIR/mire"
             mkdir -p "$PREFIX/lib/mire"
             cp -r src/runtime "$PREFIX/lib/mire/" 2>/dev/null || true
+            cp -r src/pal "$PREFIX/lib/mire/" 2>/dev/null || true
             log_success "mire compiler built and installed"
         fi
         cd ..
@@ -859,14 +907,21 @@ if [ "$FROM_SOURCE" = "1" ]; then
         export PATH="$BIN_DIR:$PATH"
         if command -v mire >/dev/null 2>&1; then
             cd owl
-            mkdir -p "$OWL_HOME/libs/kioto" "$OWL_HOME/libs/mire"
-            cp -r ../kioto/* "$OWL_HOME/libs/kioto/" 2>/dev/null || true
-            cp -r ../mire-lib/* "$OWL_HOME/libs/mire/" 2>/dev/null || true
+            mkdir -p "$OWL_HOME/libs/kioto" "$OWL_HOME/libs/mire" "$OWL_HOME/libs/ilogical"
+            cp -a ../kioto/. "$OWL_HOME/libs/kioto/"
+            cp -a ../mire/. "$OWL_HOME/libs/mire/"
+            cp -a ../ilogical/. "$OWL_HOME/libs/ilogical/"
+            owl_entry=$(sed -n 's/^entry = "\(.*\)"/\1/p' owl.toml | head -1)
+            owl_source_version=$(sed -n 's/^version = "\(.*\)"/\1/p' owl.toml | head -1)
+            if [ -z "$owl_entry" ] || [ -z "$owl_source_version" ]; then
+                log_error "owl source manifest is missing project entry or version"
+                exit 1
+            fi
             cat > native/mire-config.toml << CFGEOF
 [project]
 name = "owl"
-version = "$OWL_VERSION"
-entry = "code/main.mire"
+version = "$owl_source_version"
+entry = "$owl_entry"
 
 [build]
 profile = "release"
@@ -884,14 +939,27 @@ sources = []
 link-dirs = []
 cflags = []
 CFGEOF
-            mire build code/main.mire --release -O3 --lib-dir "$OWL_HOME/libs" --config native/mire-config.toml 2>/dev/null || true
-            if [ -f bin/main ] || [ -f bin/release/main ]; then
-                [ -f bin/release/main ] && cp bin/release/main "$BIN_DIR/owl" || cp bin/main "$BIN_DIR/owl"
-                chmod +x "$BIN_DIR/owl"
-                fix_binary_rpath "$BIN_DIR/owl" "$PREFIX/lib/mire"
-                log_success "owl built and installed"
+            if ! mire build "$owl_entry" --release -O3 --no-analysis-cache \
+                --lib-dir "$TMPDIR_SRC" --config native/mire-config.toml; then
+                log_error "owl source build failed"
+                exit 1
             fi
+            owl_binary=""
+            for candidate in bin/main bin/release/main; do
+                if [ -x "$candidate" ]; then owl_binary="$candidate"; break; fi
+            done
+            if [ -z "$owl_binary" ]; then
+                log_error "owl build completed without producing its executable"
+                exit 1
+            fi
+            cp "$owl_binary" "$BIN_DIR/owl"
+            chmod +x "$BIN_DIR/owl"
+            fix_binary_rpath "$BIN_DIR/owl" "$PREFIX/lib/mire"
+            log_success "owl built and installed"
             cd ..
+        else
+            log_error "mire compiler is unavailable; cannot build owl"
+            exit 1
         fi
     fi
     
@@ -900,6 +968,9 @@ CFGEOF
 else
     # Download from releases
     install_deps "runtime"
+    if [ "$INSTALL_COMPILER" = "1" ] || [ "$MIREUP" = "1" ]; then
+        ensure_llvm_tools /usr/lib/llvm-*/bin /usr/lib64/llvm-*/bin
+    fi
     
     printf "\n"
     if [ "$INSTALL_COMPILER" = "1" ] || [ "$MIREUP" = "1" ]; then
@@ -918,6 +989,7 @@ else
         requested_libraries=()
         if [ "$INSTALL_KIOTO" = "1" ] || [ "$MIREUP" = "1" ]; then requested_libraries+=(kioto); fi
         if [ "$INSTALL_MIRE" = "1" ] || [ "$MIREUP" = "1" ]; then requested_libraries+=(mire); fi
+        if [ "$INSTALL_ILOGICAL" = "1" ] || [ "$MIREUP" = "1" ]; then requested_libraries+=(ilogical); fi
         if [ "$INSTALL_SDL" = "1" ]; then requested_libraries+=(sdl); fi
         if [ "$INSTALL_SQLITE" = "1" ]; then requested_libraries+=(sqlite); fi
         if [ "$INSTALL_WASM" = "1" ]; then requested_libraries+=(wasm); fi
