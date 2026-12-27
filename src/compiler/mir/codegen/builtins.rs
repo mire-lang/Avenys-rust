@@ -140,7 +140,12 @@ pub(crate) fn runtime_extern_decls() -> Vec<String> {
         "declare i64 @rt_mem_available()".to_string(),
         "declare i64 @rt_mem_process()".to_string(),
         "declare i1 @rt_random_fill(ptr, i64)".to_string(),
-        "declare ptr @rt_alloc(i64)".to_string(),
+        // rt_alloc is a malloc-like allocator: every successful call returns
+        // fresh storage that cannot alias an allocation still owned by the
+        // caller. Preserve that contract in LLVM IR so the optimizer can
+        // vectorize loops over independent allocations without weakening the
+        // runtime's bounds or ownership checks.
+        "declare noalias ptr @rt_alloc(i64)".to_string(),
         "declare void @rt_free(ptr)".to_string(),
         // ── Safety (spans) ────────────────────────────────────────────
         "declare void @rt_panic(ptr)".to_string(),

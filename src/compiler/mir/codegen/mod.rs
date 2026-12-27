@@ -90,6 +90,15 @@ pub fn mir_to_llvm_with_filename(
             .map(|param| c_type_str(param, &program.struct_types))
             .collect();
         let sig = params.join(", ");
+        // rt_alloc is malloc-like: each successful call returns a fresh block.
+        // Keep the allocator's no-alias contract even when it arrives through
+        // a source-level `extern fn` declaration, so LLVM can optimize accesses
+        // to independent allocations.
+        let ret = if ext.name == "rt_alloc" {
+            format!("noalias {ret}")
+        } else {
+            ret
+        };
         extern_decls.push(format!("declare {} @{}({})", ret, ext.name, sig));
     }
     // `vec::push` is lowered inline, so nothing in the program's extern list
@@ -646,5 +655,27 @@ mod flush_order_tests {
             1,
             "one dasu call must produce one flush:\n{ir}"
         );
+    }
+
+    #[test]
+    fn rt_alloc_extern_keeps_its_noalias_return_contract() {
+        use crate::compiler::mir::MirExternFunction;
+
+        let program = MirProgram {
+            functions: Vec::new(),
+            entry_point: None,
+            extern_functions: vec![MirExternFunction {
+                name: "rt_alloc".to_string(),
+                lib_name: "c".to_string(),
+                params: vec![DataType::I64],
+                return_type: DataType::Function,
+            }],
+            extern_libs: Vec::new(),
+            struct_types: HashMap::new(),
+            globals: HashMap::new(),
+            c_trampolines: Vec::new(),
+        };
+        let (ir, _) = mir_to_llvm(&program);
+        assert!(ir.contains("declare noalias ptr @rt_alloc(i64)"), "{ir}");
     }
 }
