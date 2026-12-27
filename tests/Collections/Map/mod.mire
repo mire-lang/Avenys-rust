@@ -1,6 +1,7 @@
 // Map insert, lookup, remove, and multi-key tracking
 load mire::map
 load mire::vec
+load mire::str
 
 @[test]
 pub fn map_insert_lookup_remove_single: () :bool {
@@ -26,6 +27,19 @@ pub fn map_multiple_keys_values_len: () :bool {
 
     // Verifies multiple keys, len, keys, and values access
     return len_val == 2 && vec::len(keys) == 2 && vec::len(stored) == 2
+}
+
+@[test]
+pub fn map_lookup_with_generated_integer_key: () :bool {
+    set values = {} :map[str i64] mut
+    set negative = str::concat::literal::i64("lookup_" -42)
+    set minimum = str::concat::literal::i64("lookup_" -9223372036854775807 - 1)
+    set values = map::set::i64(values negative 17)
+    set values = map::set::i64(values minimum 23)
+
+    return map::get::i64(values str::concat::literal::i64("lookup_" -42)) == 17
+        && map::get::i64(values str::concat::literal::i64("lookup_" -9223372036854775807 - 1)) == 23
+        && map::get::i64(values str::concat::literal::i64("missing_" -42)) == 0
 }
 
 @[test]

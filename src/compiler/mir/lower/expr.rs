@@ -1152,6 +1152,36 @@ impl MirLower {
                     loc,
                 )
             }
+            Expression::Call { name, args, .. }
+                if name == "map.get.i64"
+                    && args.len() == 2
+                    && matches!(
+                        &args[1],
+                        Expression::Call { name, args, .. }
+                            if name == "str.concat.literal.i64"
+                                && args.len() == 2
+                                && matches!(extract_data_type(&args[1]), DataType::I64)
+                    ) =>
+            {
+                let Expression::Call { args: key_args, .. } = &args[1] else {
+                    unreachable!("guard matched a literal integer key call");
+                };
+                let map = self.lower_expression(&args[0]);
+                let prefix = self.lower_expression(&key_args[0]);
+                let value = self.lower_expression(&key_args[1]);
+                let result = self.new_temp();
+                let last = self.current_block;
+                self.func.blocks[last].push(
+                    Some(result),
+                    MirOp::Call(
+                        MirValue::Global("rt_maps_get_i64_literal".to_string()),
+                        vec![map, prefix, value],
+                        MirType { data_type: DataType::I64 },
+                    ),
+                    loc,
+                );
+                MirValue::temp(result)
+            }
             Expression::Call {
                 name,
                 args,

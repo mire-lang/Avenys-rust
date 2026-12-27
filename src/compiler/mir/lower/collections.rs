@@ -172,6 +172,38 @@ pub(crate) fn lower_index_read(
 
     let loc = expression_location(target).to_tuple();
     let target_val = lower.lower_expression(target);
+
+    // Fuse the common one-use generated string key into the map probe. The
+    // runtime hashes `prefix + decimal(i64)` without materializing that key.
+    if matches!(key_type, DataType::Str)
+        && !is_pointer_valued_type(&result_type)
+        && matches!(result_type, DataType::I64 | DataType::I32 | DataType::U32)
+        && let Expression::Call { name, args, .. } = index
+        && name == "str.concat.literal.i64"
+        && args.len() == 2
+    {
+        let prefix = lower.lower_expression(&args[0]);
+        let value_type = extract_data_type(&args[1]);
+        let value = lower.lower_expression(&args[1]);
+        let value = coerce_index_to_i64(lower, value, &value_type);
+        let result = lower.new_temp();
+        let last = lower.current_block;
+        lower.func.blocks[last].push(
+            Some(result),
+            MirOp::Call(
+                MirValue::Global("rt_maps_get_i64_literal".to_string()),
+                vec![target_val, prefix, value],
+                MirType { data_type: DataType::I64 },
+            ),
+            loc,
+        );
+        return Some(narrow_scalar_result(
+            lower,
+            MirValue::temp(result),
+            &result_type,
+        ));
+    }
+
     let index_val = lower.lower_expression(index);
     let key_kind = data_type_to_kind(&key_type);
     let key_i64 = if key_kind >= 3 {

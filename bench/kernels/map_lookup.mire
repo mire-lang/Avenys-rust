@@ -17,16 +17,14 @@ pub fn main: () :i32 {
     // Phase 1: lookup hit (all keys exist)
     set i = 0 :i64 mut
     while i < 1000000 {
-        set k = str::concat::literal::i64("lookup_key" i % 4096)
-        set v = map::get::i64(m k)
+        set v = map::get::i64(m str::concat::literal::i64("lookup_key" i % 4096))
         set acc = (acc + v) % 1000003
         set i += 1
     }
     // Phase 2: lookup miss (keys don't exist)
     set i = 0 :i64 mut
     while i < 1000000 {
-        set k = str::concat::literal::i64("missing_key" i % 4096)
-        set v = map::get::i64(m k)
+        set v = map::get::i64(m str::concat::literal::i64("missing_key" i % 4096))
         set acc = (acc + v) % 1000003
         set i += 1
     }

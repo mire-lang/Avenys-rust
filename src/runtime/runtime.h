@@ -465,6 +465,8 @@ void   *rt_dicts_set_with_kind(void *dict, const char *key, void *value, int64_t
 int64_t rt_maps_len(void *map);
 void   *rt_maps_get(void *map, const char *key);
 int64_t rt_maps_get_i64(void *map, const char *key);
+int64_t rt_maps_get_i64_fast(void *map, const char *key);
+int64_t rt_maps_get_i64_literal(void *map, const char *prefix, int64_t value);
 void   *rt_maps_set(void *map, const char *key, void *value);
 void   *rt_maps_set_i64(void *map, const char *key, int64_t value);
 void   *rt_maps_set_with_kind(void *map, const char *key, void *value, int64_t value_kind);

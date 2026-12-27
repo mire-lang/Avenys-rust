@@ -487,6 +487,69 @@ int64_t rt_maps_get_i64_fast(void *map, const char *key) {
     }
     return 0;
 }
+
+// Fused lookup for `map::get::i64(map, str::concat::literal::i64(prefix, n))`.
+// Hash and compare the virtual concatenation directly, so a hot lookup does
+// not allocate a managed string just to throw it away after the probe.
+int64_t rt_maps_get_i64_literal(void *map, const char *prefix, int64_t value) {
+    MireDict *dict = (MireDict *)map;
+    if (!prefix) prefix = "";
+
+    // Keep unusual map shapes on the established generic path.
+    if (!dict || dict->key_kind != MIRE_KIND_STR ||
+        dict->value_kind != MIRE_KIND_SCALAR || dict->key_size != 8 ||
+        dict->value_size != 8) {
+        char *key = rt_string_concat_literal_i64(prefix, value);
+        return rt_dict_get_i64(map, 3, 0, key, 0);
+    }
+    if (dict->bucket_cap <= 0) return 0;
+
+    char reversed[20];
+    char suffix[21];
+    uint64_t magnitude = value < 0
+        ? (uint64_t)(-(value + 1)) + 1
+        : (uint64_t)value;
+    size_t digits = 0;
+    do {
+        reversed[digits++] = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    size_t suffix_len = 0;
+    if (value < 0) suffix[suffix_len++] = '-';
+    while (digits != 0) suffix[suffix_len++] = reversed[--digits];
+
+    size_t prefix_len = rt_managed_is_managed(prefix)
+        ? rt_string_header(prefix)->len
+        : strlen(prefix);
+    size_t key_len = prefix_len + suffix_len;
+    uint64_t hash = 1469598103934665603ULL;
+    hash ^= (uint64_t)key_len;
+    hash *= 1099511628211ULL;
+    for (size_t i = 0; i < prefix_len; i++) {
+        hash ^= (uint64_t)(unsigned char)prefix[i];
+        hash *= 1099511628211ULL;
+    }
+    for (size_t i = 0; i < suffix_len; i++) {
+        hash ^= (uint64_t)(unsigned char)suffix[i];
+        hash *= 1099511628211ULL;
+    }
+
+    int64_t idx = dict->buckets[hash & (uint64_t)(dict->bucket_cap - 1)];
+    MireDictEntry *entries = dict->entries;
+    while (idx >= 0) {
+        MireDictEntry *entry = &entries[idx];
+        if ((uint64_t)entry->hash == hash && entry->key_i64 == (int64_t)key_len) {
+            const char *stored = *(const char **)(dict->key_storage + idx * dict->key_size);
+            if (memcmp(stored, prefix, prefix_len) == 0 &&
+                memcmp(stored + prefix_len, suffix, suffix_len) == 0) {
+                return *(const int64_t *)(dict->value_storage + idx * dict->value_size);
+            }
+        }
+        idx = entry->next;
+    }
+    return 0;
+}
+
 void   *rt_maps_set(void *map, const char *key, void *value) {
     return rt_dict_set_ptr(map, 3, map ? ((MireDict *)map)->value_kind : 3, 0, (void *)key, value);
 }
