@@ -19,8 +19,7 @@ pub fn main: () :i32 {
     set acc = 0 :i64 mut
     set i = 0 :i64 mut
     while i < 2000000 {
-        set k = str::concat::literal::i64("key" i % 1024)
-        set acc = (acc + map::get::i64(values k)) % 1000003
+        set acc = (acc + map::get::i64(values str::concat::literal::i64("key" i % 1024))) % 1000003
         set i += 1
     }
     dasu(str(acc))
