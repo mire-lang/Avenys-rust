@@ -19,16 +19,14 @@ fn main() {
     while iter < 1000 {
         let mut i = 0usize;
         while i < n {
-            let mut j = 0usize;
-            while j < n {
-                let mut sum: i64 = 0;
-                let mut k = 0usize;
-                while k < n {
-                    sum += a[i * n + k] * b[k * n + j];
-                    k += 1;
+            let mut k = 0usize;
+            while k < n {
+                let mut j = 0usize;
+                while j < n {
+                    c[i * n + j] += a[i * n + k] * b[k * n + j];
+                    j += 1;
                 }
-                c[i * n + j] = sum;
-                j += 1;
+                k += 1;
             }
             i += 1;
         }

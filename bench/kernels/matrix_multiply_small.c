@@ -19,12 +19,10 @@ int main(void) {
     }
     for (int iter = 0; iter < 1000; iter++) {
         for (int i = 0; i < n; i++) {
-            for (int j = 0; j < n; j++) {
-                int64_t sum = 0;
-                for (int k = 0; k < n; k++) {
-                    sum += a[i * n + k] * b[k * n + j];
+            for (int k = 0; k < n; k++) {
+                for (int j = 0; j < n; j++) {
+                    c[i * n + j] += a[i * n + k] * b[k * n + j];
                 }
-                c[i * n + j] = sum;
             }
         }
     }

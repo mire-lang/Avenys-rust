@@ -25,16 +25,15 @@ pub fn main: () :i32 {
     while iter < 1000 {
         set i = 0 :i64 mut
         while i < 100 {
-            set j = 0 :i64 mut
-            while j < 100 {
-                set sum = 0 :i64 mut
-                set k = 0 :i64 mut
-                while k < 100 {
-                    set sum = sum + a[(i * 100 + k)] * b[(k * 100 + j)]
-                    set k += 1
+            set k = 0 :i64 mut
+            while k < 100 {
+                set j = 0 :i64 mut
+                while j < 100 {
+                    set index = i * 100 + j
+                    set c[index] = c[index] + a[(i * 100 + k)] * b[(k * 100 + j)]
+                    set j += 1
                 }
-                set c[(i * 100 + j)] = sum
-                set j += 1
+                set k += 1
             }
             set i += 1
         }
