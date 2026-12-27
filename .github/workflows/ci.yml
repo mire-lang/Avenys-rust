@@ -220,12 +220,20 @@ jobs:
           path: mire
           ref: feature/pal-handle-table
 
+      - name: Checkout ilogical (mire-lang/ilogical, platform-layer migration)
+        uses: actions/checkout@v4
+        with:
+          repository: mire-lang/ilogical
+          path: ilogical-src
+          ref: fix/platform-layer-in-mire
+
       - name: Setup owl dependencies
         run: |
           mkdir -p ~/.owl/modules ~/.owl/libs
           cp -r kioto-src ~/.owl/modules/kioto
           cp -a kioto-src ~/.owl/libs/kioto
           cp -a mire ~/.owl/libs/mire
+          cp -a ilogical-src ~/.owl/libs/ilogical
           cp -r kioto-src ./kioto
           # owl 1.2.4 declares its deps with `~`-relative paths, and this job
           # builds through a generated config that carries no [dependencies],
@@ -274,9 +282,12 @@ jobs:
 
       - name: Test owl
         working-directory: owl-src
+        env:
+          OWL_BIN: ${{ github.workspace }}/owl-src/bin/main
         run: |
           chmod +x bin/main
           ./bin/main -V
+          ./bin/main test -j 4 --release --verbose
           echo "owl build successful"
 
       - name: Upload owl artifact
