@@ -223,6 +223,7 @@ pub(crate) fn runtime_extern_decls() -> Vec<String> {
         // Literal-prefix integer concatenation with a small-int cache
         // (0..9999) built into the runtime.
         "declare ptr @rt_string_concat_literal_i64(ptr, i64)".to_string(),
+        "declare ptr @rt_string_append_literal_i64_owned(ptr, ptr, i64)".to_string(),
         "declare ptr @rt_dict_get_ptr(ptr, i64, i64, ptr, ptr)".to_string(),
         "declare ptr @rt_dict_set_ptr(ptr, i64, i64, i64, ptr, ptr)".to_string(),
         "declare i64 @rt_dict_has(ptr, i64, i64, ptr)".to_string(),

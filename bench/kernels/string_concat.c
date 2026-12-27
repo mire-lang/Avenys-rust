@@ -29,7 +29,8 @@ int main(void) {
         free(s);
     }
     // Scenario 2: with reserved capacity
-    char base[2048];
+    // The repeated prefix is 25 bytes and is written 100 times (2500 bytes).
+    char base[4096];
     char *p = base;
     for (int i = 0; i < 100; i++) {
         p += sprintf(p, "preallocated_base_string_");

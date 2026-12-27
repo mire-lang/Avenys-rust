@@ -1,7 +1,36 @@
 // String literals and ownership are checked without a host-side stub.
+load mire::str
 
 @[test]
 pub fn string_value: () :bool {
     set value = "mire"
     return value == "mire"
+}
+
+@[test]
+pub fn push_generated_integer_suffix: () :bool {
+    set value = "" mut
+    set value = str::push::str(value str::concat::literal::i64("part" -42))
+    set value = str::push::str(value str::concat::literal::i64("part" 5))
+    return value == "part-42part5"
+}
+
+@[test]
+pub fn push_generated_suffix_through_capacity_growth: () :bool {
+    set outer = 0 :i64 mut
+    set valid = true mut
+    while outer < 2 {
+        set value = "" mut
+        set index = 0 :i64 mut
+        while index < 10 {
+            set value = str::push::str(value str::concat::literal::i64("chunk" index))
+            set index += 1
+        }
+        if str::len(value) != 60
+            || value != "chunk0chunk1chunk2chunk3chunk4chunk5chunk6chunk7chunk8chunk9" {
+            set valid = false
+        }
+        set outer += 1
+    }
+    return valid
 }

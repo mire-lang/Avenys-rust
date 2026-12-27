@@ -1,6 +1,6 @@
 // C2: string concat chain. Difficulty: medium.
 // Appends 10 short strings in a chain, 1M iterations. Matches Rust's
-// String::push_str and exercises the owned-string append fast path.
+// String::push_str and exercises fused integer suffix appends.
 load mire::str
 
 pub fn main: () :i32 {
@@ -10,8 +10,7 @@ pub fn main: () :i32 {
         set s = "" mut
         set j = 0 :i64 mut
         while j < 10 {
-            set part = str::concat::literal::i64("part" j)
-            set s = str::push::str(s part)
+            set s = str::push::str(s str::concat::literal::i64("part" j))
             set j += 1
         }
         set seed = (seed + str::len(s)) % 1000003

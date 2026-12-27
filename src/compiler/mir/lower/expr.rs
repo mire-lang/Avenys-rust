@@ -1182,6 +1182,39 @@ impl MirLower {
                 );
                 MirValue::temp(result)
             }
+            Expression::Call { name, args, .. }
+                if name == "str.push.str"
+                    && args.len() == 2
+                    && matches!(
+                        &args[1],
+                        Expression::Call { name, args, .. }
+                            if name == "str.concat.literal.i64"
+                                && args.len() == 2
+                                && matches!(extract_data_type(&args[1]), DataType::I64)
+                    ) =>
+            {
+                let Expression::Call { args: suffix_args, .. } = &args[1] else {
+                    unreachable!("guard matched a literal integer suffix call");
+                };
+                let value = self.lower_expression(&args[0]);
+                let prefix = self.lower_expression(&suffix_args[0]);
+                let number = self.lower_expression(&suffix_args[1]);
+                let result = self.new_temp();
+                let last = self.current_block;
+                self.func.blocks[last].push(
+                    Some(result),
+                    MirOp::Call(
+                        MirValue::Global("rt_string_append_literal_i64_owned".to_string()),
+                        vec![value, prefix, number],
+                        MirType { data_type: DataType::Str },
+                    ),
+                    loc,
+                );
+                let resolved_name = self.resolve_call_name(name);
+                let params = self.callee_params(&resolved_name);
+                self.mark_moved_call_args(&params, args, 0);
+                MirValue::temp(result)
+            }
             Expression::Call {
                 name,
                 args,

@@ -163,7 +163,10 @@ pub(crate) fn resolve_named_call(
     // twice.
     if is_void {
         format!("call void {}({})", fn_name, arg_strs.join(", "))
-    } else if is_str_return && ll_ret == "ptr" {
+    } else if is_str_return
+        && ll_ret == "ptr"
+        && name != "rt_string_append_literal_i64_owned"
+    {
         // Regular function returning str: ensure result is managed (copy if literal)
         let raw_tmp = tmp_extra(ctx, "ptr");
         let result = tmp_result(ctx, "ptr", result_id);

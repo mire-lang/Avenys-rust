@@ -82,6 +82,48 @@ char *rt_string_concat_literal_i64(const char *prefix, int64_t value) {
     return rt_string_concat(prefix, vstr);
 }
 
+// Append a literal prefix plus an integer without allocating the intermediate
+// string normally produced by `str::concat::literal::i64`.
+char *rt_string_append_literal_i64_owned(char *value, const char *prefix, int64_t number) {
+    if (!prefix) prefix = "";
+    char reversed[20];
+    char suffix[256];
+    size_t digits = 0;
+    if (number >= 0 && number <= 9) {
+        reversed[digits++] = (char)('0' + number);
+    } else {
+        uint64_t magnitude = number < 0
+            ? (uint64_t)(-(number + 1)) + 1
+            : (uint64_t)number;
+        do {
+            reversed[digits++] = (char)('0' + magnitude % 10);
+            magnitude /= 10;
+        } while (magnitude != 0);
+    }
+
+    size_t suffix_len = 0;
+    if (number < 0) suffix[suffix_len++] = '-';
+    while (digits != 0) suffix[suffix_len++] = reversed[--digits];
+    size_t prefix_len = str_byte_len(prefix);
+    if (prefix_len < sizeof(suffix) - suffix_len) {
+        memmove(suffix + prefix_len, suffix, suffix_len);
+        if (prefix_len > 0) memcpy(suffix, prefix, prefix_len);
+        suffix_len += prefix_len;
+        suffix[suffix_len] = '\0';
+        if (value && rt_managed_try_append_owned(value, suffix, suffix_len)) {
+            // The assignment that receives this result releases its old
+            // value, exactly as the regular Mire wrapper does.
+            return value;
+        }
+        return rt_string_concat(value, suffix);
+    }
+
+    char *part = rt_string_concat_literal_i64(prefix, number);
+    char *result = rt_string_append_owned(value, part);
+    rt_managed_free(part);
+    return result;
+}
+
 __attribute__((noinline)) char *rt_string_concat_n(size_t count, const char *const *parts) {
     if (count == 0) return rt_managed_from_slice("", 0);
     if (count == 1) {

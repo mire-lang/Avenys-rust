@@ -158,6 +158,7 @@ MireManagedString *rt_string_header(const char *data);
 char *rt_string_copy(const char *value);
 char *rt_string_concat(const char *left, const char *right);
 char *rt_string_concat_literal_i64(const char *prefix, int64_t value);
+char *rt_string_append_literal_i64_owned(char *value, const char *prefix, int64_t number);
 char *rt_string_concat_n(size_t count, const char *const *parts);
 // Fast memory copy: lower to LLVM memcpy intrinsic
 void rt_memcpy_fast(void *dst, const void *src, int64_t size);
