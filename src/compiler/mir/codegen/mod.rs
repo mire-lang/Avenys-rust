@@ -48,6 +48,9 @@ pub(crate) struct LlvmCtx<'a> {
     /// `vec::push` results that `push_elide` proved fit inside the capacity of
     /// the vector they append to. Those pushes lower without a capacity test.
     pub(crate) unchecked_pushes: HashSet<usize>,
+    /// Dynamic-capacity proofs retain a null fallback so allocation failure
+    /// cannot turn a proven in-capacity append into a null pointer write.
+    pub(crate) null_checked_pushes: HashSet<usize>,
     /// The table of the slots the scopes of the current function own.
     ///
     /// The table is what the release of a scope reads: it holds the address of
@@ -168,6 +171,7 @@ pub fn mir_to_llvm_with_filename(
         current_func_name: None,
         mem_stats: std::env::var_os("MIRE_MEM_STATS").is_some(),
         unchecked_pushes: HashSet::new(),
+        null_checked_pushes: HashSet::new(),
         unwind_table: None,
         unwind_thunks: Vec::new(),
     };
@@ -264,7 +268,9 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
     ctx.param_types.clear();
     ctx.next_tmp = 0;
     ctx.next_extra = 0;
-    ctx.unchecked_pushes = push_elide::elided_pushes(func);
+    let push_elisions = push_elide::elided_pushes(func);
+    ctx.unchecked_pushes = push_elisions.unchecked;
+    ctx.null_checked_pushes = push_elisions.null_checked;
     // Every mire function receives an implicit environment pointer as its first argument.
     param_strs.push("ptr %env_ptr".to_string());
     for p in &func.params {

@@ -63,6 +63,8 @@ const VECTOR_USERS: &[&str] = &[
     "rt_vecs_last",
     "vec.sort",
     "rt_vecs_sort",
+    "vec.clone",
+    "rt_vecs_clone",
 ];
 
 fn callee_name(value: &MirValue) -> Option<&str> {
@@ -167,7 +169,12 @@ fn temps_used(op: &MirOp) -> Vec<usize> {
 }
 
 /// Push result temps that are safe to lower without a capacity check.
-pub(crate) fn elided_pushes(func: &MirFunction) -> HashSet<usize> {
+pub(crate) struct PushElisions {
+    pub unchecked: HashSet<usize>,
+    pub null_checked: HashSet<usize>,
+}
+
+pub(crate) fn elided_pushes(func: &MirFunction) -> PushElisions {
     let mut allocas = HashSet::new();
     for block in &func.blocks {
         for inst in &block.insts {
@@ -194,13 +201,16 @@ pub(crate) fn elided_pushes(func: &MirFunction) -> HashSet<usize> {
             if !WITH_CAPACITY.contains(&name) || args.len() != 1 {
                 continue;
             }
-            let MirValue::Const(MirConst::Int(capacity)) = &args[0] else {
-                continue;
+            let capacity = match &args[0] {
+                MirValue::Const(MirConst::Int(capacity))
+                    if *capacity > 0 && *capacity <= 1 << 20 =>
+                {
+                    Capacity::Constant(*capacity)
+                }
+                MirValue::Temp(_) => Capacity::Dynamic(args[0].clone()),
+                _ => continue,
             };
-            if *capacity < 1 || *capacity > 1 << 20 {
-                continue;
-            }
-            sites.push((*root, *capacity, block.id));
+            sites.push((*root, capacity, block.id));
         }
     }
     let roots: HashSet<usize> = sites.iter().map(|(root, _, _)| *root).collect();
@@ -222,13 +232,26 @@ pub(crate) fn elided_pushes(func: &MirFunction) -> HashSet<usize> {
         }
     }
 
-    let mut out = HashSet::new();
+    let mut unchecked = HashSet::new();
+    let mut null_checked = HashSet::new();
     for (root, capacity, alloc_block) in sites {
-        if let Some(pushes) = prove(func, root, capacity, &allocas, &writers, alloc_block) {
-            out.extend(pushes);
+        let is_dynamic = matches!(capacity, Capacity::Dynamic(_));
+        if let Some(pushes) = prove(func, root, &capacity, &allocas, &writers, alloc_block) {
+            unchecked.extend(pushes.iter().copied());
+            if is_dynamic {
+                null_checked.extend(pushes);
+            }
         }
     }
-    out
+    PushElisions {
+        unchecked,
+        null_checked,
+    }
+}
+
+enum Capacity {
+    Constant(i64),
+    Dynamic(MirValue),
 }
 
 /// Returns the push instructions reachable from `root` when they provably fit
@@ -236,7 +259,7 @@ pub(crate) fn elided_pushes(func: &MirFunction) -> HashSet<usize> {
 fn prove(
     func: &MirFunction,
     root: usize,
-    capacity: i64,
+    capacity: &Capacity,
     allocas: &HashSet<usize>,
     writers: &HashMap<usize, HashSet<usize>>,
     alloc_block: usize,
@@ -369,6 +392,56 @@ fn prove(
         }
     }
 
+    if let Capacity::Dynamic(dynamic_capacity) = capacity {
+        let dominators = cfg.dominators();
+        let mut pushes = Vec::new();
+        for block in &func.blocks {
+            for inst in &block.insts {
+                let MirOp::Call(callee, args, _) = &inst.op else {
+                    continue;
+                };
+                let Some(name) = callee_name(callee) else {
+                    continue;
+                };
+                if !is_push(name)
+                    || !matches!(args.first(), Some(MirValue::Temp(vector)) if temps.contains(vector))
+                {
+                    continue;
+                }
+                if !dominators
+                    .get(&block.id)
+                    .is_some_and(|set| set.contains(&alloc_block))
+                {
+                    return None;
+                }
+                pushes.push((inst.result?, block.id));
+            }
+        }
+        if pushes.len() != 1 {
+            return None;
+        }
+        let (push_result, push_block) = pushes[0];
+        let matching_loops: Vec<_> = loops
+            .iter()
+            .filter(|lp| lp.blocks.contains(&push_block) && !lp.blocks.contains(&alloc_block))
+            .collect();
+        if matching_loops.len() != 1 {
+            return None;
+        }
+        let lp = matching_loops[0];
+        let limit = cfg.dynamic_unit_loop_limit(lp.header, &lp.blocks)?;
+        if cfg.symbolic_value(dynamic_capacity, &lp.blocks)?
+            != cfg.symbolic_value(&limit, &lp.blocks)?
+        {
+            return None;
+        }
+        return Some(vec![push_result]);
+    }
+
+    let Capacity::Constant(capacity) = capacity else {
+        return None;
+    };
+
     let mut total: i64 = 0;
     let mut pushes = Vec::new();
     let dominators = cfg.dominators();
@@ -414,7 +487,7 @@ fn prove(
                 executions = executions.saturating_mul(bound.saturating_add(extra));
             }
             total = total.saturating_add(executions);
-            if total > capacity {
+            if total > *capacity {
                 return None;
             }
             if let Some(result) = inst.result {
@@ -725,5 +798,369 @@ impl<'a> ControlFlow<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Returns the limit for a canonical `i = 0; while i < limit; i += 1`
+    /// loop with one body block and no alternate path around the increment.
+    fn dynamic_unit_loop_limit(&self, header: usize, blocks: &HashSet<usize>) -> Option<MirValue> {
+        let MirTerminator::BrCond(condition, body, exit) = self.terminators.get(&header)? else {
+            return None;
+        };
+        let MirValue::Temp(condition) = condition else {
+            return None;
+        };
+        let MirOp::ICmp(MirCmp::Lt, MirValue::Temp(index), limit) = &self.defs.get(condition)?.op
+        else {
+            return None;
+        };
+        if !matches!(limit, MirValue::Temp(_) | MirValue::Const(MirConst::Int(_))) {
+            return None;
+        }
+        if !blocks.contains(body) || blocks.contains(exit) {
+            return None;
+        }
+        let load = self.defs.get(index)?;
+        let MirOp::Load(MirValue::Temp(index_slot), _) = load.op else {
+            return None;
+        };
+
+        // The loop proof depends on the counter changing only through the
+        // checked increment below. A pointer escape could mutate the slot
+        // without appearing as another Store in MIR.
+        for block in &self.blocks {
+            if !blocks.contains(&block.id) {
+                continue;
+            }
+            for inst in &block.insts {
+                if temps_used(&inst.op).contains(&index_slot)
+                    && !matches!(&inst.op,
+                        MirOp::Load(MirValue::Temp(slot), _) if *slot == index_slot
+                    )
+                    && !matches!(&inst.op,
+                        MirOp::Store(MirValue::Temp(slot), _) if *slot == index_slot
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+
+        let body_blocks: Vec<_> = blocks
+            .iter()
+            .copied()
+            .filter(|block| *block != header)
+            .collect();
+        if body_blocks.len() != 1
+            || !matches!(self.terminators.get(&body_blocks[0]), Some(MirTerminator::Br(target)) if *target == header)
+        {
+            return None;
+        }
+
+        let mut initial_stores = 0;
+        let mut increments = 0;
+        for block in &self.blocks {
+            for inst in &block.insts {
+                let MirOp::Store(MirValue::Temp(slot), value) = &inst.op else {
+                    continue;
+                };
+                if *slot != index_slot {
+                    continue;
+                }
+                if blocks.contains(&block.id) {
+                    let MirValue::Temp(next) = value else {
+                        return None;
+                    };
+                    let MirOp::Add(left, right) = &self.defs.get(next)?.op else {
+                        return None;
+                    };
+                    let step = matches!((left, right),
+                    (MirValue::Temp(loaded), MirValue::Const(MirConst::Int(1))) if {
+                        matches!(self.defs.get(loaded).map(|inst| &inst.op),
+                            Some(MirOp::Load(MirValue::Temp(slot), _)) if *slot == index_slot)
+                    }) || matches!((left, right),
+                    (MirValue::Const(MirConst::Int(1)), MirValue::Temp(loaded)) if {
+                        matches!(self.defs.get(loaded).map(|inst| &inst.op),
+                            Some(MirOp::Load(MirValue::Temp(slot), _)) if *slot == index_slot)
+                    });
+                    if !step {
+                        return None;
+                    }
+                    increments += 1;
+                } else if matches!(value, MirValue::Const(MirConst::Int(0))) {
+                    initial_stores += 1;
+                } else {
+                    return None;
+                }
+            }
+        }
+        (initial_stores == 1 && increments == 1).then(|| limit.clone())
+    }
+
+    /// Produces a deliberately small symbolic form for integer expressions
+    /// used as allocation capacities and loop limits. A stack load is stable
+    /// only when its slot is not written anywhere in the loop body.
+    fn symbolic_value(&self, value: &MirValue, loop_blocks: &HashSet<usize>) -> Option<String> {
+        fn visit(
+            cfg: &ControlFlow<'_>,
+            value: &MirValue,
+            loop_blocks: &HashSet<usize>,
+            seen: &mut HashSet<usize>,
+        ) -> Option<String> {
+            match value {
+                MirValue::Const(MirConst::Int(value)) => Some(format!("i:{value}")),
+                MirValue::Temp(temp) => {
+                    if !seen.insert(*temp) {
+                        return None;
+                    }
+                    let result = match &cfg.defs.get(temp)?.op {
+                        MirOp::Load(MirValue::Temp(slot), _) => {
+                            let changed_in_loop = cfg.blocks.iter().any(|block| {
+                                loop_blocks.contains(&block.id)
+                                    && block.insts.iter().any(|inst| {
+                                        temps_used(&inst.op).contains(slot)
+                                            && !matches!(&inst.op,
+                                                MirOp::Load(MirValue::Temp(dst), _) if dst == slot
+                                            )
+                                    })
+                            });
+                            (!changed_in_loop).then(|| format!("load:{slot}"))
+                        }
+                        MirOp::Add(a, b) => binary(cfg, "add", a, b, loop_blocks, seen),
+                        MirOp::Sub(a, b) => binary(cfg, "sub", a, b, loop_blocks, seen),
+                        MirOp::Mul(a, b) => binary(cfg, "mul", a, b, loop_blocks, seen),
+                        MirOp::SDiv(a, b) => binary(cfg, "sdiv", a, b, loop_blocks, seen),
+                        MirOp::SRem(a, b) => binary(cfg, "srem", a, b, loop_blocks, seen),
+                        MirOp::Shl(a, b) => binary(cfg, "shl", a, b, loop_blocks, seen),
+                        MirOp::Shr(a, b) => binary(cfg, "shr", a, b, loop_blocks, seen),
+                        _ => None,
+                    };
+                    seen.remove(temp);
+                    result
+                }
+                _ => None,
+            }
+        }
+
+        fn binary(
+            cfg: &ControlFlow<'_>,
+            op: &str,
+            left: &MirValue,
+            right: &MirValue,
+            loop_blocks: &HashSet<usize>,
+            seen: &mut HashSet<usize>,
+        ) -> Option<String> {
+            Some(format!(
+                "{op}({},{})",
+                visit(cfg, left, loop_blocks, seen)?,
+                visit(cfg, right, loop_blocks, seen)?
+            ))
+        }
+
+        visit(self, value, loop_blocks, &mut HashSet::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ControlFlow, elided_pushes};
+    use crate::compiler::mir::{
+        DataType, MirBlock, MirCmp, MirConst, MirFunction, MirInst, MirOp, MirTerminator, MirType,
+        MirValue,
+    };
+
+    fn dynamic_capacity_loop(step: i64) -> MirFunction {
+        let i64_ty = MirType {
+            data_type: DataType::I64,
+        };
+        let ptr_ty = MirType {
+            data_type: DataType::List,
+        };
+        let c = |value| MirValue::Const(MirConst::Int(value));
+        MirFunction {
+            name: "main".into(),
+            params: Vec::new(),
+            ret_type: DataType::None,
+            body_hash: 0,
+            noinline: false,
+            unwind_scopes: Vec::new(),
+            blocks: vec![
+                MirBlock {
+                    id: 0,
+                    label: "entry".into(),
+                    insts: vec![
+                        MirInst {
+                            result: Some(0),
+                            op: MirOp::Alloca(ptr_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(1),
+                            op: MirOp::Alloca(i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(2),
+                            op: MirOp::Alloca(i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: None,
+                            op: MirOp::Store(MirValue::Temp(2), c(1024)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(3),
+                            op: MirOp::Load(MirValue::Temp(2), i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(4),
+                            op: MirOp::SDiv(MirValue::Temp(3), c(8)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(5),
+                            op: MirOp::Call(
+                                MirValue::Global("vec.with.capacity.i64".into()),
+                                vec![MirValue::Temp(4)],
+                                ptr_ty.clone(),
+                            ),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: None,
+                            op: MirOp::Store(MirValue::Temp(0), MirValue::Temp(5)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: None,
+                            op: MirOp::Store(MirValue::Temp(1), c(0)),
+                            loc: (1, 1),
+                        },
+                    ],
+                    terminator: MirTerminator::Br(1),
+                },
+                MirBlock {
+                    id: 1,
+                    label: "header".into(),
+                    insts: vec![
+                        MirInst {
+                            result: Some(6),
+                            op: MirOp::Load(MirValue::Temp(1), i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(7),
+                            op: MirOp::Load(MirValue::Temp(2), i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(8),
+                            op: MirOp::SDiv(MirValue::Temp(7), c(8)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(9),
+                            op: MirOp::ICmp(MirCmp::Lt, MirValue::Temp(6), MirValue::Temp(8)),
+                            loc: (1, 1),
+                        },
+                    ],
+                    terminator: MirTerminator::BrCond(MirValue::Temp(9), 2, 3),
+                },
+                MirBlock {
+                    id: 2,
+                    label: "body".into(),
+                    insts: vec![
+                        MirInst {
+                            result: Some(10),
+                            op: MirOp::Load(MirValue::Temp(0), ptr_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(11),
+                            op: MirOp::Call(
+                                MirValue::Global("vec.push.i64".into()),
+                                vec![MirValue::Temp(10), c(7)],
+                                ptr_ty.clone(),
+                            ),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: None,
+                            op: MirOp::Store(MirValue::Temp(0), MirValue::Temp(11)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(12),
+                            op: MirOp::Load(MirValue::Temp(1), i64_ty.clone()),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: Some(13),
+                            op: MirOp::Add(MirValue::Temp(12), c(step)),
+                            loc: (1, 1),
+                        },
+                        MirInst {
+                            result: None,
+                            op: MirOp::Store(MirValue::Temp(1), MirValue::Temp(13)),
+                            loc: (1, 1),
+                        },
+                    ],
+                    terminator: MirTerminator::Br(1),
+                },
+                MirBlock {
+                    id: 3,
+                    label: "exit".into(),
+                    insts: Vec::new(),
+                    terminator: MirTerminator::Ret(None),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn dynamic_capacity_equal_to_unit_loop_bound_elides_push_check() {
+        let func = dynamic_capacity_loop(1);
+        let cfg = ControlFlow::new(&func);
+        let loops = cfg.natural_loops();
+        assert_eq!(loops.len(), 1);
+        let limit = cfg.dynamic_unit_loop_limit(loops[0].header, &loops[0].blocks);
+        assert!(limit.is_some());
+        assert_eq!(
+            cfg.symbolic_value(&MirValue::Temp(4), &loops[0].blocks),
+            cfg.symbolic_value(&limit.unwrap(), &loops[0].blocks)
+        );
+        let pushes = elided_pushes(&func);
+        assert!(pushes.unchecked.contains(&11));
+        assert!(pushes.null_checked.contains(&11));
+    }
+
+    #[test]
+    fn dynamic_capacity_does_not_elide_a_non_unit_loop() {
+        assert!(
+            !elided_pushes(&dynamic_capacity_loop(2))
+                .unchecked
+                .contains(&11)
+        );
+    }
+
+    #[test]
+    fn dynamic_capacity_rejects_escaped_loop_state() {
+        let mut func = dynamic_capacity_loop(1);
+        func.blocks[2].insts.insert(
+            0,
+            MirInst {
+                result: Some(14),
+                op: MirOp::Call(
+                    MirValue::Global("mutate".into()),
+                    vec![MirValue::Temp(1), MirValue::Temp(2)],
+                    MirType {
+                        data_type: DataType::None,
+                    },
+                ),
+                loc: (1, 1),
+            },
+        );
+        assert!(!elided_pushes(&func).unchecked.contains(&11));
     }
 }

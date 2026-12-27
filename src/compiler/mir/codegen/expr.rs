@@ -1454,30 +1454,85 @@ fn compile_vec_push_i64(inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) ->
         .map(|r| ctx.unchecked_pushes.contains(&r))
         .unwrap_or(false);
     if unchecked {
+        let null_checked = inst
+            .result
+            .is_some_and(|r| ctx.null_checked_pushes.contains(&r));
+        if !null_checked {
+            let data_tmp = tmp_extra(ctx, "ptr");
+            let len_tmp = tmp_extra(ctx, "i64");
+            let slot_tmp = tmp_extra(ctx, "ptr");
+            let new_len_tmp = tmp_extra(ctx, "i64");
+            return InstCompile::Normal(vec![
+                format!("{} = load i64, ptr {}", len_tmp, vec_s),
+                format!("{} = getelementptr ptr, ptr {}, i64 1", data_tmp, vec_s),
+                format!(
+                    "{} = getelementptr i64, ptr {}, i64 {}",
+                    slot_tmp, data_tmp, len_tmp
+                ),
+                format!("store i64 {}, ptr {}", val_s, slot_tmp),
+                format!("{} = add i64 {}, 1", new_len_tmp, len_tmp),
+                format!("store i64 {}, ptr {}", new_len_tmp, vec_s),
+                format!("{} = getelementptr i8, ptr {}, i64 0", result, vec_s),
+            ]);
+        }
+
+        let slow_bb = ctx.next_extra;
+        ctx.next_extra += 1;
+        let fast_bb = ctx.next_extra;
+        ctx.next_extra += 1;
+        let merge_bb = ctx.next_extra;
+        ctx.next_extra += 1;
+        let slow_label = format!("bb_push_null_{}", slow_bb);
+        let fast_label = format!("bb_push_proven_{}", fast_bb);
+        let merge_label = format!("bb_push_proven_merge_{}", merge_bb);
+        let slow_ref = format!("%{}", slow_label);
+        let fast_ref = format!("%{}", fast_label);
+        let merge_ref = format!("%{}", merge_label);
+        let is_null = tmp_extra(ctx, "i1");
+        let before = vec![format!("{} = icmp eq ptr {}, null", is_null, vec_s)];
+        let term = format!("br i1 {}, label {}, label {}", is_null, slow_ref, fast_ref);
+
         let data_tmp = tmp_extra(ctx, "ptr");
         let len_tmp = tmp_extra(ctx, "i64");
         let slot_tmp = tmp_extra(ctx, "ptr");
         let new_len_tmp = tmp_extra(ctx, "i64");
-        let mut lines = Vec::new();
-        lines.push(format!("{} = load i64, ptr {}", len_tmp, vec_s));
-        lines.push(format!(
-            "{} = getelementptr ptr, ptr {}, i64 1",
-            data_tmp, vec_s
-        ));
-        lines.push(format!(
-            "{} = getelementptr i64, ptr {}, i64 {}",
-            slot_tmp, data_tmp, len_tmp
-        ));
-        lines.push(format!("store i64 {}, ptr {}", val_s, slot_tmp));
-        lines.push(format!("{} = add i64 {}, 1", new_len_tmp, len_tmp));
-        lines.push(format!("store i64 {}, ptr {}", new_len_tmp, vec_s));
-        // The result is the same pointer the caller passed in. `getelementptr
-        // ... i64 0` is a zero-offset copy of it; LLVM folds the two together.
-        lines.push(format!(
-            "{} = getelementptr i8, ptr {}, i64 0",
-            result, vec_s
-        ));
-        return InstCompile::Normal(lines);
+        let fast_lines = vec![
+            format!("{} = load i64, ptr {}", len_tmp, vec_s),
+            format!("{} = getelementptr ptr, ptr {}, i64 1", data_tmp, vec_s),
+            format!(
+                "{} = getelementptr i64, ptr {}, i64 {}",
+                slot_tmp, data_tmp, len_tmp
+            ),
+            format!("store i64 {}, ptr {}", val_s, slot_tmp),
+            format!("{} = add i64 {}, 1", new_len_tmp, len_tmp),
+            format!("store i64 {}, ptr {}", new_len_tmp, vec_s),
+        ];
+        let grown_tmp = tmp_extra(ctx, "ptr");
+        let slow_lines = vec![format!(
+            "{} = call ptr @{}(ptr {}, i64 {})",
+            grown_tmp, VEC_GROW_PUSH_I64, vec_s, val_s
+        )];
+        let merge_lines = vec![format!(
+            "{} = phi ptr [ {}, {} ], [ {}, {} ]",
+            result, vec_s, fast_ref, grown_tmp, slow_ref
+        )];
+        return InstCompile::Split {
+            before,
+            term,
+            successors: vec![
+                (
+                    fast_label,
+                    fast_lines,
+                    Some(format!("br label {}", merge_ref)),
+                ),
+                (
+                    slow_label,
+                    slow_lines,
+                    Some(format!("br label {}", merge_ref)),
+                ),
+                (merge_label, merge_lines, None),
+            ],
+        };
     }
 
     let slow_bb = ctx.next_extra;
