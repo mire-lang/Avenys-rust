@@ -42,18 +42,17 @@ if [[ ! -d "$MIRE_LIB_DIR" ]]; then
   exit 1
 fi
 MSSEC=7
-# Store options in an array: zsh does not split an unquoted scalar into words,
-# so a string would pass `-C opt-level=3` as one argument.
-RUST_OPT=(-C opt-level=3)
 # The C leg is the reference: same computation, C library only, no language
 # runtime. A separate compiler binary is used so a regression in one toolchain
 # cannot silently move all three legs together.
 C_COMPILER=${C_COMPILER:-cc}
 CFLAGS=(-O3 -march=native -std=c11)
-# The C leg tunes for the host with -march=native. Telling LLVM the same
-# thing is the only way the two legs measure the same code: left on its
-# generic x86-64 baseline llc cannot emit andn/shrx/rorx/lzcnt or any
-# vector instruction, which is a handicap the C leg does not carry.
+# All three legs target the host CPU by default. Rust used to stay on its
+# generic baseline while C and Mire used native instructions, which made the
+# comparison inconsistent. Override RUST_CPU when MIRE_CPU names a CPU Rust
+# does not recognize.
+RUST_CPU=${RUST_CPU:-native}
+RUST_OPT=(-C opt-level=3 -C "target-cpu=$RUST_CPU")
 MIRE_CPU="${MIRE_CPU:-native}"
 # An array, for the same reason RUST_OPT is one: zsh does not split an
 # unquoted scalar into words, so "--cpu native" would arrive as one argument.
