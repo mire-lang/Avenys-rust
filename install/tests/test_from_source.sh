@@ -83,11 +83,11 @@ test -x "$tmp/prefix/bin/owl"
 test -f "$tmp/home/.owl/libs/kioto/owl.toml"
 test -f "$tmp/home/.owl/libs/mire/owl.toml"
 test -f "$tmp/home/.owl/libs/ilogical/owl.toml"
-"$tmp/prefix/bin/owl" --version | rg -q 'Owl v1.6.99-test'
-rg -q -- '--branch fix/owl-dependency-resolve-segfault' "$tmp/git.log"
-rg -q -- '--branch Kioto-V3.0.0' "$tmp/git.log"
-rg -q -- '--branch feature/pal-handle-table' "$tmp/git.log"
-rg -q -- '--branch fix/platform-layer-in-mire' "$tmp/git.log"
-rg -q 'owl built and installed' "$tmp/install.log"
+"$tmp/prefix/bin/owl" --version | grep -Fq 'Owl v1.6.99-test'
+grep -Fq -- '--branch fix/owl-dependency-resolve-segfault' "$tmp/git.log"
+grep -Fq -- '--branch Kioto-V3.0.0' "$tmp/git.log"
+grep -Fq -- '--branch feature/pal-handle-table' "$tmp/git.log"
+grep -Fq -- '--branch fix/platform-layer-in-mire' "$tmp/git.log"
+grep -Fq 'owl built and installed' "$tmp/install.log"
 
 echo "source installer builds Owl from its manifest and installs all required libraries"

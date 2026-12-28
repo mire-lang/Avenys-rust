@@ -44,9 +44,9 @@ chmod +x "$tmp/mocks/sudo" "$tmp/mocks/apt-get" "$tmp/mocks/curl"
 printf '4\n' | script -qec \
     "HOME='$tmp/home' MIRE_PREFIX='$tmp/prefix' PATH='$tmp/mocks:/usr/bin:/bin' bash '$installer_dir/install.sh' --interactive" \
     /dev/null >"$tmp/interactive.log"
-rg -q '4\) Mire standard library' "$tmp/interactive.log"
-rg -q 'mire installed from source' "$tmp/interactive.log"
-rg -q 'Installation Complete' "$tmp/interactive.log"
+grep -Fq '4) Mire standard library' "$tmp/interactive.log"
+grep -Fq 'mire installed from source' "$tmp/interactive.log"
+grep -Fq 'Installation Complete' "$tmp/interactive.log"
 test -f "$tmp/home/.owl/libs/mire/owl.toml"
 test ! -L "$tmp/home/.owl/libs/mire/mire@2.1.5-beta"
 test -L "$tmp/home/.owl/libs/mire/package-manifest.link"
@@ -55,8 +55,8 @@ mkdir -p "$tmp/ilogical-home"
 printf '8\n' | script -qec \
     "HOME='$tmp/ilogical-home' MIRE_PREFIX='$tmp/ilogical-prefix' PATH='$tmp/mocks:/usr/bin:/bin' bash '$installer_dir/install.sh' --interactive" \
     /dev/null >"$tmp/ilogical-interactive.log"
-rg -q '8\) Ilogical standard library' "$tmp/ilogical-interactive.log"
-rg -q 'ilogical installed from source' "$tmp/ilogical-interactive.log"
+grep -Fq '8) Ilogical standard library' "$tmp/ilogical-interactive.log"
+grep -Fq 'ilogical installed from source' "$tmp/ilogical-interactive.log"
 test -f "$tmp/ilogical-home/.owl/libs/ilogical/owl.toml"
 
 if HOME="$tmp/home" MIRE_PREFIX="$tmp/non-tty-prefix" PATH="/usr/bin:/bin" \
@@ -64,6 +64,6 @@ if HOME="$tmp/home" MIRE_PREFIX="$tmp/non-tty-prefix" PATH="/usr/bin:/bin" \
     echo "interactive mode unexpectedly accepted stdin without a terminal" >&2
     exit 1
 fi
-rg -q 'Interactive mode needs a terminal' "$tmp/non-tty.log"
+grep -Fq 'Interactive mode needs a terminal' "$tmp/non-tty.log"
 
 echo "interactive Mire installer tests passed"
