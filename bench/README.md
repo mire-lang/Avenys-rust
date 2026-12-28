@@ -105,6 +105,16 @@ process startup. `RSS` is the peak resident set size of one run of each leg,
 measured inside the process, not `ru_maxrss` from a launcher (see *Memory*
 below).
 
+**Codegen update, December 28, 2026.** A fresh compiler build added a
+conservative cached-length path for a fresh vector appended to in a canonical
+unit-step loop. The vector header is still updated after each successful push,
+and the allocation-failure path remains intact. In the full best-of-seven run,
+`vec_growth` measured 59 ms in Mire, 56 ms in Rust, and 81 ms in C (1.37x
+faster than C, 1.05x the Rust time). `bench/run.sh verify` matched all 54
+kernels; `cargo test` passed 385 library tests and 22 CLI tests. This change is
+in MIR code generation and does not modify either runtime implementation. The
+table below remains the December 21 snapshot.
+
 > **H2 resolved (4.4.60).** The gap on `map_ops` and `numeric_format` was in
 > the runtime paths, not in the kernels: `map_ops` paid for managed-string
 > allocation in `str::concat::literal::i64` on every lookup, and

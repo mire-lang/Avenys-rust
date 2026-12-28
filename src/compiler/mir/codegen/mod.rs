@@ -51,6 +51,12 @@ pub(crate) struct LlvmCtx<'a> {
     /// Dynamic-capacity proofs retain a null fallback so allocation failure
     /// cannot turn a proven in-capacity append into a null pointer write.
     pub(crate) null_checked_pushes: HashSet<usize>,
+    /// Pushes whose vector length is proven to track a fresh-vector lifetime.
+    /// The associated stack slot is promoted to SSA by LLVM, while the actual
+    /// vector header remains updated for all observable reads.
+    pub(crate) cached_push_lengths: HashMap<usize, String>,
+    /// Per-allocation stack slots used by `cached_push_lengths`.
+    cached_length_slots: HashMap<usize, String>,
     /// The table of the slots the scopes of the current function own.
     ///
     /// The table is what the release of a scope reads: it holds the address of
@@ -172,6 +178,8 @@ pub fn mir_to_llvm_with_filename(
         mem_stats: std::env::var_os("MIRE_MEM_STATS").is_some(),
         unchecked_pushes: HashSet::new(),
         null_checked_pushes: HashSet::new(),
+        cached_push_lengths: HashMap::new(),
+        cached_length_slots: HashMap::new(),
         unwind_table: None,
         unwind_thunks: Vec::new(),
     };
@@ -271,6 +279,20 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
     let push_elisions = push_elide::elided_pushes(func);
     ctx.unchecked_pushes = push_elisions.unchecked;
     ctx.null_checked_pushes = push_elisions.null_checked;
+    ctx.cached_push_lengths.clear();
+    ctx.cached_length_slots.clear();
+    let mut cached_roots: Vec<_> = push_elisions.cached_length.values().copied().collect();
+    cached_roots.sort_unstable();
+    cached_roots.dedup();
+    for root in cached_roots {
+        let slot = tmp_extra(ctx, "ptr");
+        ctx.cached_length_slots.insert(root, slot);
+    }
+    for (push, root) in push_elisions.cached_length {
+        if let Some(slot) = ctx.cached_length_slots.get(&root) {
+            ctx.cached_push_lengths.insert(push, slot.clone());
+        }
+    }
     // Every mire function receives an implicit environment pointer as its first argument.
     param_strs.push("ptr %env_ptr".to_string());
     for p in &func.params {
@@ -315,6 +337,11 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
     // stack every iteration and are never freed until the function returns.
     // Hoist every alloca to the entry block so loop-local locals allocate once.
     let mut hoisted_allocas: Vec<String> = Vec::new();
+    let mut cache_slots: Vec<_> = ctx.cached_length_slots.values().collect();
+    cache_slots.sort();
+    for slot in cache_slots {
+        hoisted_allocas.push(format!("  {} = alloca i64, align 8", slot));
+    }
     for block in &func.blocks {
         for inst in &block.insts {
             if matches!(inst.op, MirOp::Alloca(_)) {
@@ -389,6 +416,11 @@ pub(crate) fn compile_function_to_llvm(func: &MirFunction, ctx: &mut LlvmCtx) ->
                         if !line.is_empty() {
                             parts.push(format!("  {}", line));
                         }
+                    }
+                    if let Some(root) = inst.result
+                        && let Some(slot) = ctx.cached_length_slots.get(&root)
+                    {
+                        parts.push(format!("  store i64 0, ptr {}", slot));
                     }
                 }
                 InstCompile::Split {

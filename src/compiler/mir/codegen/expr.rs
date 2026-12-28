@@ -1442,6 +1442,14 @@ fn compile_vec_push_i64(inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) ->
     let (val_s, _) = resolve_typed(&args[1], ctx);
     let result = format!("%t{}", tmp_result(ctx, "ptr", inst.result));
 
+    if let Some(cache_slot) = inst
+        .result
+        .and_then(|push| ctx.cached_push_lengths.get(&push))
+        .cloned()
+    {
+        return compile_cached_vec_push_i64(&vec_s, &val_s, &result, &cache_slot, ctx);
+    }
+
     // `push_elide` proves that this push cannot exceed the capacity of the
     // vector it appends to (its allocation site reserved at least as many
     // elements as the push site can execute). In that case the capacity load,
@@ -1619,6 +1627,113 @@ fn compile_vec_push_i64(inst: &MirInst, ctx: &mut LlvmCtx, args: &[MirValue]) ->
                 slow_lines,
                 Some(format!("br label {}", merge_ref)),
             ),
+            (merge_label, merge_lines, None),
+        ],
+    }
+}
+
+/// Lower a push whose vector is only appended to in a canonical loop.
+///
+/// The loop-local cached length is a stack slot that LLVM promotes to an SSA
+/// phi. The public vector header is still written on every successful append,
+/// preserving `len`, `get`, and any later call's view of the vector. The slow
+/// path updates the cache from the old value and resets it if allocation
+/// fails, matching the runtime's null-result behavior.
+fn compile_cached_vec_push_i64(
+    vec_s: &str,
+    val_s: &str,
+    result: &str,
+    cache_slot: &str,
+    ctx: &mut LlvmCtx,
+) -> InstCompile {
+    let cache_len = tmp_extra(ctx, "i64");
+    let is_null = tmp_extra(ctx, "i1");
+    let check_bb = ctx.next_extra;
+    ctx.next_extra += 1;
+    let slow_bb = ctx.next_extra;
+    ctx.next_extra += 1;
+    let fast_bb = ctx.next_extra;
+    ctx.next_extra += 1;
+    let merge_bb = ctx.next_extra;
+    ctx.next_extra += 1;
+
+    let check_label = format!("bb_push_cached_check_{}", check_bb);
+    let slow_label = format!("bb_push_cached_grow_{}", slow_bb);
+    let fast_label = format!("bb_push_cached_fast_{}", fast_bb);
+    let merge_label = format!("bb_push_cached_merge_{}", merge_bb);
+    let check_ref = format!("%{}", check_label);
+    let slow_ref = format!("%{}", slow_label);
+    let fast_ref = format!("%{}", fast_label);
+    let merge_ref = format!("%{}", merge_label);
+    let before = vec![
+        format!("{} = load i64, ptr {}", cache_len, cache_slot),
+        format!("{} = icmp eq ptr {}, null", is_null, vec_s),
+    ];
+    let term = format!("br i1 {}, label {}, label {}", is_null, slow_ref, check_ref);
+
+    let cap_ptr = tmp_extra(ctx, "ptr");
+    let capacity = tmp_extra(ctx, "i64");
+    let full = tmp_extra(ctx, "i1");
+    let check_lines = vec![
+        format!("{} = getelementptr ptr, ptr {}, i64 -1", cap_ptr, vec_s),
+        format!("{} = load i64, ptr {}", capacity, cap_ptr),
+        format!("{} = icmp sge i64 {}, {}", full, cache_len, capacity),
+    ];
+    let check_term = format!("br i1 {}, label {}, label {}", full, slow_ref, fast_ref);
+
+    let data = tmp_extra(ctx, "ptr");
+    let slot = tmp_extra(ctx, "ptr");
+    let next_len = tmp_extra(ctx, "i64");
+    let fast_lines = vec![
+        format!("{} = getelementptr i64, ptr {}, i64 1", data, vec_s),
+        format!(
+            "{} = getelementptr i64, ptr {}, i64 {}",
+            slot, data, cache_len
+        ),
+        format!("store i64 {}, ptr {}", val_s, slot),
+        format!("{} = add i64 {}, 1", next_len, cache_len),
+        format!("store i64 {}, ptr {}", next_len, vec_s),
+        format!("store i64 {}, ptr {}", next_len, cache_slot),
+    ];
+    let fast_term = format!("br label {}", merge_ref);
+
+    let grown = tmp_extra(ctx, "ptr");
+    let input_was_null = tmp_extra(ctx, "i1");
+    let base_len = tmp_extra(ctx, "i64");
+    let grown_len = tmp_extra(ctx, "i64");
+    let failed = tmp_extra(ctx, "i1");
+    let cache_after = tmp_extra(ctx, "i64");
+    let slow_lines = vec![
+        format!(
+            "{} = call ptr @{}(ptr {}, i64 {})",
+            grown, VEC_GROW_PUSH_I64, vec_s, val_s
+        ),
+        format!("{} = icmp eq ptr {}, null", input_was_null, vec_s),
+        format!(
+            "{} = select i1 {}, i64 0, i64 {}",
+            base_len, input_was_null, cache_len
+        ),
+        format!("{} = add i64 {}, 1", grown_len, base_len),
+        format!("{} = icmp eq ptr {}, null", failed, grown),
+        format!(
+            "{} = select i1 {}, i64 0, i64 {}",
+            cache_after, failed, grown_len
+        ),
+        format!("store i64 {}, ptr {}", cache_after, cache_slot),
+    ];
+    let slow_term = format!("br label {}", merge_ref);
+    let merge_lines = vec![format!(
+        "{} = phi ptr [ {}, {} ], [ {}, {} ]",
+        result, vec_s, fast_ref, grown, slow_ref
+    )];
+
+    InstCompile::Split {
+        before,
+        term,
+        successors: vec![
+            (check_label, check_lines, Some(check_term)),
+            (slow_label, slow_lines, Some(slow_term)),
+            (fast_label, fast_lines, Some(fast_term)),
             (merge_label, merge_lines, None),
         ],
     }

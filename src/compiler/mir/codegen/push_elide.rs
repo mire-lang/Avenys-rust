@@ -172,6 +172,11 @@ fn temps_used(op: &MirOp) -> Vec<usize> {
 pub(crate) struct PushElisions {
     pub unchecked: HashSet<usize>,
     pub null_checked: HashSet<usize>,
+    /// Pushes in a canonical loop over a fresh, otherwise-unmodified vector.
+    /// The map value is the allocation instruction that initializes a cached
+    /// length slot. Codegen keeps that slot in SSA after LLVM's mem2reg pass,
+    /// avoiding a heap load of `vec.len` on every iteration.
+    pub cached_length: HashMap<usize, usize>,
 }
 
 pub(crate) fn elided_pushes(func: &MirFunction) -> PushElisions {
@@ -243,10 +248,294 @@ pub(crate) fn elided_pushes(func: &MirFunction) -> PushElisions {
             }
         }
     }
+    let cached_length = cached_length_pushes(func, &allocas);
     PushElisions {
         unchecked,
         null_checked,
+        cached_length,
     }
+}
+
+/// Proves that one push site is the only operation on a fresh vector in a
+/// canonical unit-step loop. The cached count is initialized at the vector
+/// allocation and updated by every push, including the allocation-failure
+/// path. Vector headers are still written on every successful push, so reads
+/// outside the loop observe the same length as before.
+fn cached_length_pushes(func: &MirFunction, allocas: &HashSet<usize>) -> HashMap<usize, usize> {
+    let cfg = ControlFlow::new(func);
+    let loops = cfg.natural_loops();
+    let dominators = cfg.dominators();
+    let mut result = HashMap::new();
+
+    for block in &func.blocks {
+        for allocation in &block.insts {
+            let (Some(root), MirOp::Call(callee, args, _)) = (allocation.result, &allocation.op)
+            else {
+                continue;
+            };
+            if callee_name(callee) != Some("rt_list_create")
+                || !matches!(args.as_slice(), [MirValue::Const(MirConst::Int(cap)), MirValue::Const(MirConst::Int(8))] if *cap >= 4)
+            {
+                continue;
+            }
+
+            let mut temps = HashSet::from([root]);
+            let mut carriers = HashSet::new();
+            let mut push_sites = Vec::new();
+            let mut vector_users = Vec::new();
+
+            // Follow only pointer-preserving local stores, loads and pushes.
+            // Every other operation that observes the pointer either has a
+            // known non-escaping vector API or rejects this optimization.
+            loop {
+                let mut changed = false;
+                for user_block in &func.blocks {
+                    for (inst_index, inst) in user_block.insts.iter().enumerate() {
+                        match &inst.op {
+                            MirOp::Store(destination, value) => {
+                                if matches!(value, MirValue::Const(MirConst::None)) {
+                                    continue;
+                                }
+                                if let MirValue::Temp(value) = value
+                                    && temps.contains(value)
+                                {
+                                    let MirValue::Temp(carrier) = destination else {
+                                        return result;
+                                    };
+                                    if !allocas.contains(carrier) {
+                                        return result;
+                                    }
+                                    changed |= carriers.insert(*carrier);
+                                } else if let MirValue::Temp(carrier) = destination
+                                    && carriers.contains(carrier)
+                                    && !matches!(value, MirValue::Temp(value) if temps.contains(value))
+                                {
+                                    return result;
+                                }
+                                if let MirValue::Temp(destination) = destination
+                                    && temps.contains(destination)
+                                {
+                                    return result;
+                                }
+                            }
+                            MirOp::Load(MirValue::Temp(carrier), _) if carriers.contains(carrier) => {
+                                let locally_null = user_block.insts[..inst_index]
+                                    .iter()
+                                    .rev()
+                                    .find_map(|previous| match &previous.op {
+                                        MirOp::Store(
+                                            MirValue::Temp(stored),
+                                            MirValue::Const(MirConst::None),
+                                        ) if stored == carrier => Some(true),
+                                        MirOp::Store(MirValue::Temp(stored), _)
+                                            if stored == carrier =>
+                                        {
+                                            Some(false)
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or(false);
+                                if !locally_null
+                                    && let Some(value) = inst.result
+                                {
+                                    changed |= temps.insert(value);
+                                }
+                            }
+                            MirOp::Load(MirValue::Temp(pointer), _) if temps.contains(pointer) => {
+                                return result;
+                            }
+                            MirOp::Call(callee, args, _) => {
+                                let carries_vector = args
+                                    .iter()
+                                    .any(|arg| matches!(arg, MirValue::Temp(value) if temps.contains(value)));
+                                if !carries_vector {
+                                    continue;
+                                }
+                                let Some(name) = callee_name(callee) else {
+                                    return result;
+                                };
+                                if !VECTOR_USERS.contains(&name) {
+                                    return result;
+                                }
+                                vector_users.push((user_block.id, name, inst.result));
+                                if is_push(name) {
+                                    let Some(push_result) = inst.result else {
+                                        return result;
+                                    };
+                                    changed |= temps.insert(push_result);
+                                    if !push_sites.contains(&(push_result, user_block.id)) {
+                                        push_sites.push((push_result, user_block.id));
+                                    }
+                                }
+                            }
+                            MirOp::Copy(MirValue::Temp(value)) if temps.contains(value) => {
+                                if let Some(copy) = inst.result {
+                                    changed |= temps.insert(copy);
+                                }
+                            }
+                            MirOp::Phi(values, _) => {
+                                if values.iter().any(|(value, _)| {
+                                    matches!(value, MirValue::Temp(value) if temps.contains(value))
+                                }) {
+                                    if let Some(phi) = inst.result {
+                                        changed |= temps.insert(phi);
+                                    }
+                                }
+                            }
+                            MirOp::Drop(MirValue::Temp(value), _) if temps.contains(value) => {
+                                vector_users.push((user_block.id, "drop", None));
+                            }
+                            _ if temps_used(&inst.op).iter().any(|value| temps.contains(value)) => {
+                                return result;
+                            }
+                            _ => {}
+                        }
+
+                        if temps_used(&inst.op)
+                            .iter()
+                            .any(|value| carriers.contains(value))
+                        {
+                            let direct_load = matches!(&inst.op,
+                                MirOp::Load(MirValue::Temp(carrier), _) if carriers.contains(carrier));
+                            let direct_store = matches!(&inst.op,
+                                MirOp::Store(MirValue::Temp(carrier), _) if carriers.contains(carrier));
+                            if !direct_load && !direct_store {
+                                return result;
+                            }
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            if carriers.is_empty() || push_sites.len() != 1 {
+                continue;
+            }
+            let (push_result, push_block_id) = push_sites[0];
+            let matching: Vec<_> = loops
+                .iter()
+                .filter(|lp| lp.blocks.contains(&push_block_id) && !lp.blocks.contains(&block.id))
+                .collect();
+            if matching.len() != 1 {
+                continue;
+            }
+            let lp = matching[0];
+            if cfg.dynamic_unit_loop_limit(lp.header, &lp.blocks).is_none()
+                || !dominators
+                    .get(&lp.header)
+                    .is_some_and(|set| set.contains(&block.id))
+            {
+                continue;
+            }
+
+            // The one push must be in the loop's sole body block, and it must
+            // use the current value loaded from a local vector carrier.
+            let body: Vec<_> = lp
+                .blocks
+                .iter()
+                .copied()
+                .filter(|id| *id != lp.header)
+                .collect();
+            if body.as_slice() != [push_block_id] {
+                continue;
+            }
+            let Some(push_block) = func.blocks.iter().find(|block| block.id == push_block_id)
+            else {
+                continue;
+            };
+            let Some(push_index) = push_block
+                .insts
+                .iter()
+                .position(|inst| inst.result == Some(push_result))
+            else {
+                continue;
+            };
+            let push_inst = push_block
+                .insts
+                .get(push_index);
+            let Some(MirInst {
+                op: MirOp::Call(_, args, _),
+                ..
+            }) = push_inst
+            else {
+                continue;
+            };
+            let Some(MirValue::Temp(vector_value)) = args.first() else {
+                continue;
+            };
+            if !matches!(cfg.defs.get(vector_value).map(|inst| &inst.op),
+                Some(MirOp::Load(MirValue::Temp(carrier), _)) if carriers.contains(carrier))
+            {
+                continue;
+            }
+            let Some(MirOp::Load(MirValue::Temp(vector_carrier), _)) =
+                cfg.defs.get(vector_value).map(|inst| &inst.op)
+            else {
+                continue;
+            };
+            let vector_carrier = *vector_carrier;
+            if !push_block.insts[push_index + 1..].iter().any(|inst| {
+                matches!(
+                    &inst.op,
+                    MirOp::Store(MirValue::Temp(carrier), MirValue::Temp(value))
+                        if *carrier == vector_carrier && *value == push_result
+                )
+            }) {
+                continue;
+            }
+            // No other vector operation may run in the loop. Outside it,
+            // users are allowed only when control cannot reach this loop
+            // again without passing through the allocation site first.
+            if vector_users.iter().any(|(user_block, name, _)| {
+                if *user_block == push_block_id && is_push(name) {
+                    return false;
+                }
+                if lp.blocks.contains(user_block) || *user_block == block.id {
+                    return true;
+                }
+                cfg.reaches_without(*user_block, lp.header, block.id)
+            }) {
+                continue;
+            }
+
+            // A null store is harmless in the loop body when it implements
+            // move semantics immediately before the push. Outside the loop it
+            // must happen before the fresh allocation, or the cache would
+            // describe a vector the carrier no longer holds.
+            let allocation_index = block
+                .insts
+                .iter()
+                .position(|inst| inst.result == Some(root));
+            let nulls_vector_before_loop = carriers.iter().any(|carrier| {
+                func.blocks.iter().any(|candidate| {
+                    candidate.insts.iter().enumerate().any(|(index, inst)| {
+                        if !matches!(
+                            &inst.op,
+                            MirOp::Store(
+                                MirValue::Temp(stored),
+                                MirValue::Const(MirConst::None)
+                            ) if stored == carrier
+                        ) || lp.blocks.contains(&candidate.id)
+                        {
+                            return false;
+                        }
+                        if candidate.id == block.id {
+                            return allocation_index.is_some_and(|root_index| index > root_index);
+                        }
+                        cfg.reaches_without(candidate.id, lp.header, block.id)
+                    })
+                })
+            });
+            if nulls_vector_before_loop {
+                continue;
+            }
+            result.insert(push_result, root);
+        }
+    }
+
+    result
 }
 
 enum Capacity {
@@ -800,6 +1089,28 @@ impl<'a> ControlFlow<'a> {
         }
     }
 
+    /// True if `start` can reach `target` without passing through `blocked`.
+    /// This distinguishes a vector read after an outer-loop iteration from a
+    /// read that occurs between allocation and the push loop for the same
+    /// vector instance.
+    fn reaches_without(&self, start: usize, target: usize, blocked: usize) -> bool {
+        if start == blocked {
+            return false;
+        }
+        let mut pending = vec![start];
+        let mut seen = HashSet::new();
+        while let Some(block) = pending.pop() {
+            if block == target {
+                return true;
+            }
+            if block == blocked || !seen.insert(block) {
+                continue;
+            }
+            pending.extend(self.successors.get(&block).into_iter().flatten().copied());
+        }
+        false
+    }
+
     /// Returns the limit for a canonical `i = 0; while i < limit; i += 1`
     /// loop with one body block and no alternate path around the increment.
     fn dynamic_unit_loop_limit(&self, header: usize, blocks: &HashSet<usize>) -> Option<MirValue> {
@@ -962,11 +1273,12 @@ impl<'a> ControlFlow<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ControlFlow, elided_pushes};
+    use super::{ControlFlow, cached_length_pushes, elided_pushes};
     use crate::compiler::mir::{
         DataType, MirBlock, MirCmp, MirConst, MirFunction, MirInst, MirOp, MirTerminator, MirType,
         MirValue,
     };
+    use std::collections::HashSet;
 
     fn dynamic_capacity_loop(step: i64) -> MirFunction {
         let i64_ty = MirType {
@@ -1116,6 +1428,93 @@ mod tests {
                 },
             ],
         }
+    }
+
+    fn growing_vector_loop(step: i64) -> MirFunction {
+        let mut func = dynamic_capacity_loop(step);
+        let allocation = func.blocks[0]
+            .insts
+            .iter_mut()
+            .find(|inst| inst.result == Some(5))
+            .unwrap();
+        allocation.op = MirOp::Call(
+            MirValue::Global("rt_list_create".into()),
+            vec![
+                MirValue::Const(MirConst::Int(4)),
+                MirValue::Const(MirConst::Int(8)),
+            ],
+            MirType {
+                data_type: DataType::List,
+            },
+        );
+        func
+    }
+
+    #[test]
+    fn fresh_vector_push_loop_tracks_its_length_instead_of_loading_the_header() {
+        let func = growing_vector_loop(1);
+        let cached = cached_length_pushes(&func, &HashSet::from([0, 1, 2]));
+        assert_eq!(cached.get(&11), Some(&5));
+    }
+
+    #[test]
+    fn fresh_vector_push_loop_rejects_non_unit_induction() {
+        let func = growing_vector_loop(2);
+        assert!(cached_length_pushes(&func, &HashSet::from([0, 1, 2])).is_empty());
+    }
+
+    #[test]
+    fn fresh_vector_push_loop_rejects_reads_inside_the_loop() {
+        let mut func = growing_vector_loop(1);
+        func.blocks[2].insts.insert(
+            1,
+            MirInst {
+                result: Some(14),
+                op: MirOp::Call(
+                    MirValue::Global("vec.len".into()),
+                    vec![MirValue::Temp(10)],
+                    MirType {
+                        data_type: DataType::I64,
+                    },
+                ),
+                loc: (1, 1),
+            },
+        );
+        assert!(cached_length_pushes(&func, &HashSet::from([0, 1, 2])).is_empty());
+    }
+
+    #[test]
+    fn fresh_vector_push_loop_rejects_unstored_push_results() {
+        let mut func = growing_vector_loop(1);
+        func.blocks[2].insts.remove(2);
+        assert!(cached_length_pushes(&func, &HashSet::from([0, 1, 2])).is_empty());
+    }
+
+    #[test]
+    fn fresh_vector_push_loop_rejects_a_null_carrier_before_the_loop() {
+        let mut func = growing_vector_loop(1);
+        let allocation_store = func.blocks[0]
+            .insts
+            .iter()
+            .position(|inst| {
+                matches!(
+                    &inst.op,
+                    MirOp::Store(MirValue::Temp(0), MirValue::Temp(5))
+                )
+            })
+            .unwrap();
+        func.blocks[0].insts.insert(
+            allocation_store + 1,
+            MirInst {
+                result: None,
+                op: MirOp::Store(
+                    MirValue::Temp(0),
+                    MirValue::Const(MirConst::None),
+                ),
+                loc: (1, 1),
+            },
+        );
+        assert!(cached_length_pushes(&func, &HashSet::from([0, 1, 2])).is_empty());
     }
 
     #[test]
