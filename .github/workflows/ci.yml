@@ -111,6 +111,13 @@ jobs:
       - name: Test
         run: cargo test --release -j 2
 
+      - name: Test installers and uninstallers
+        run: |
+          bash -n install/install.sh install/uninstall.sh install/mire-up
+          for test in install/tests/*.sh; do
+            bash "$test"
+          done
+
       - name: Run modular Mire tests
         run: |
           rm -rf "$HOME/.owl/libs" /tmp/avenys-tests-cache
