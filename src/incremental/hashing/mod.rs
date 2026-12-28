@@ -1153,11 +1153,9 @@ mod tests {
         const ROUNDS: usize = 6;
 
         for round in 0..ROUNDS {
-            // Fixture lives under the repo's own tests directory (never /tmp),
-            // and is gitignored via tests/cache/.gitignore.
-            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("tests")
-                .join("cache")
+            // Keep generated fixture files in the platform temp directory so
+            // this test also works from read-only or quota-limited checkouts.
+            let root = std::env::temp_dir()
                 .join(format!("cold_{round}_{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).expect("fixture dir");

@@ -1708,14 +1708,11 @@ mod tests {
     //     the lock while a second thread created the lock directory again and
     //     began a second wipe.
 
-    /// Fixture root for the cache tests: `<repo>/tests/cache`, never /tmp, so
-    /// a failure leaves its evidence where the test suite lives. Everything in
-    /// there is ignored by git (see tests/cache/.gitignore).
+    /// Fixture root for the cache tests. Use the platform temp directory so
+    /// the suite works when the checkout is read-only or has a small quota.
     fn cache_fixture(tag: &str) -> PathBuf {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("cache")
-            .join(format!("{tag}_{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("mire_cache_fixture_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("cache fixture dir");
         root
